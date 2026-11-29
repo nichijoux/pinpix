@@ -1,0 +1,400 @@
+package app
+
+import (
+	"fmt"
+	"image"
+	"math"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"pinpix/internal/icons"
+	"pinpix/internal/stitch"
+	"pinpix/internal/winapi"
+)
+
+type scrollSession struct {
+	app      *App
+	mu       sync.Mutex
+	region   image.Rectangle
+	scale    float64
+	dir      stitch.Direction
+	stitcher *stitch.Stitcher
+	grabber  *winapi.ScreenGrabber
+
+	autoScroll bool
+	autoCrop   bool
+	closed     bool
+	stopCh     chan struct{}
+
+	previewBmp *ui.Bitmap
+	totalW     int
+	totalH     int
+	cropTop    int
+	cropBot    int
+
+	frameWin   *mygo.Window
+	previewWin *mygo.Window
+	barWin     *mygo.Window
+}
+
+// StartScrollSession begins live scrolling long-screenshot capture over physRect.
+func (a *App) StartScrollSession(physRect image.Rectangle, scale float64) {
+	if scale <= 0 {
+		scale = 1
+	}
+	a.mu.Lock()
+	if a.activeScroll != nil {
+		a.mu.Unlock()
+		return
+	}
+	a.mu.Unlock()
+
+	grab, err := winapi.NewScreenGrabber(physRect)
+	if err != nil {
+		a.ShowToast("无法启动长截图: " + err.Error())
+		return
+	}
+
+	s := &scrollSession{
+		app:      a,
+		region:   physRect,
+		scale:    scale,
+		dir:      stitch.Vertical,
+		stitcher: stitch.New(stitch.Vertical, a.settings.AutoCropScroll),
+		grabber:  grab,
+		autoCrop: a.settings.AutoCropScroll,
+		stopCh:   make(chan struct{}),
+		totalW:   physRect.Dx(),
+		totalH:   physRect.Dy(),
+	}
+
+	// Capture initial frame & hand focus back to target window underneath
+	if first, err := grab.GrabInto(nil); err == nil {
+		s.stitcher.AddFrame(first)
+		s.previewBmp = ui.NewBitmap(makeThumbnail(first, 220, 420))
+	}
+	cx := physRect.Min.X + physRect.Dx()/2
+	cy := physRect.Min.Y + physRect.Dy()/2
+	winapi.ActivateWindowAt(cx, cy)
+
+	mygo.RunOnMain(func() {
+		a.mu.Lock()
+		a.activeScroll = s
+		a.mu.Unlock()
+		s.openHUDWindows()
+	})
+	go s.pollLoop()
+}
+
+func (s *scrollSession) openHUDWindows() {
+	dipX := int(math.Round(float64(s.region.Min.X) / s.scale))
+	dipY := int(math.Round(float64(s.region.Min.Y) / s.scale))
+	dipW := max(40, int(math.Round(float64(s.region.Dx())/s.scale)))
+	dipH := max(40, int(math.Round(float64(s.region.Dy())/s.scale)))
+
+	// 1. Transparent click-through capture frame border
+	s.frameWin = mygo.NewWindow(mygo.WindowOptions{
+		Title:         "PinPix Scroll Frame",
+		X:             dipX - 2,
+		Y:             dipY - 2,
+		Width:         dipW + 4,
+		Height:        dipH + 4,
+		Frameless:     true,
+		Transparent:   true,
+		AlwaysOnTop:   true,
+		SkipTaskbar:   true,
+		DisableResize: true,
+		DisableShadow: true,
+		Hidden:        true,
+		Content: ui.View(func(c *ui.Context) {
+			tk := s.app.Tokens()
+			c.SetTheme(tk.MyGoTheme())
+			c.Root().Background(ui.Transparent)
+			w, h := c.Size()
+			ui.Box(c).Size(w, h).Border(2, tk.Accent).Radius(3)
+		}),
+	})
+	s.frameWin.SetIgnoreMouseEvents(true)
+	s.frameWin.SetContentProtection(true)
+	s.frameWin.ShowInactive()
+
+	// 2. Live side preview card
+	prevW, prevH := 212, min(460, max(240, dipH))
+	prevX := dipX + dipW + 14
+	if prevX+prevW > 1880 {
+		prevX = max(12, dipX-prevW-14)
+	}
+	s.previewWin = mygo.NewWindow(mygo.WindowOptions{
+		Title:         "PinPix Scroll Preview",
+		X:             prevX,
+		Y:             dipY,
+		Width:         prevW,
+		Height:        prevH,
+		Frameless:     true,
+		Transparent:   true,
+		AlwaysOnTop:   true,
+		SkipTaskbar:   true,
+		DisableResize: true,
+		DisableShadow: true,
+		Hidden:        true,
+		Content:       ui.View(s.renderPreview),
+	})
+	s.previewWin.SetContentProtection(true)
+	s.previewWin.ShowInactive()
+
+	// 3. Compact Swiss floating control pill below region
+	barW, barH := 520, 42
+	barX := max(12, dipX+(dipW-barW)/2)
+	barY := dipY + dipH + 12
+	s.barWin = mygo.NewWindow(mygo.WindowOptions{
+		Title:         "PinPix Scroll Controls",
+		X:             barX,
+		Y:             barY,
+		Width:         barW,
+		Height:        barH,
+		Frameless:     true,
+		Transparent:   true,
+		AlwaysOnTop:   true,
+		SkipTaskbar:   true,
+		DisableResize: true,
+		DisableShadow: true,
+		Hidden:        true,
+		Content:       ui.View(s.renderBar),
+	})
+	s.barWin.SetContentProtection(true)
+	s.barWin.ShowInactive()
+}
+
+func (s *scrollSession) renderPreview(c *ui.Context) {
+	tk := s.app.Tokens()
+	c.SetTheme(tk.MyGoTheme())
+	c.Root().Background(ui.Transparent)
+	w, h := c.Size()
+
+	s.mu.Lock()
+	bmp := s.previewBmp
+	tw, th := s.totalW, s.totalH
+	s.mu.Unlock()
+
+	ui.Column(c).Size(w, h).Padding(10).Gap(8).
+		Background(tk.ToolbarBg).Border(1, tk.Border).Radius(tk.RadiusLG).
+		Children(func() {
+			ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).WidthPercent(100).Children(func() {
+				ui.Text(c, "实时预览").FontSize(12).FontWeight(600).TextColor(tk.Text)
+				ui.Textf(c, "%d × %d", tw, th).FontSize(11).TextColor(tk.Accent)
+			})
+			ui.Box(c).Grow(1).WidthPercent(100).Radius(6).Background(tk.SurfaceSubtle).Clip().
+				Draw(func(p *ui.Painter, r ui.Rect) {
+					if bmp != nil {
+						p.Image(bmp, r, ui.Contain)
+					}
+				})
+		})
+}
+
+func (s *scrollSession) renderBar(c *ui.Context) {
+	tk := s.app.Tokens()
+	c.SetTheme(tk.MyGoTheme())
+	c.Root().Background(ui.Transparent)
+	w, h := c.Size()
+
+	s.mu.Lock()
+	auto := s.autoScroll
+	ac := s.autoCrop
+	horiz := s.dir == stitch.Horizontal
+	s.mu.Unlock()
+
+	pill := func(lbl string, active bool, fn func()) {
+		b := ui.Row(c).Height(28).PaddingX(9).AlignItems(ui.Center).Radius(tk.RadiusSM).
+			Background(ifColor(active, tk.AccentSoft, ui.Transparent)).
+			Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(lbl).
+			Children(func() {
+				ui.Text(c, lbl).FontSize(12).FontWeight(ifInt(active, 600, 400)).
+					TextColor(ifColor(active, tk.Accent, tk.TextSecondary))
+			})
+		if !active && b.Hovered() {
+			b.Background(tk.SurfaceHover)
+		}
+		if b.Clicked() {
+			fn()
+		}
+	}
+
+	ui.Row(c).Size(w, h).PaddingX(8).Gap(4).AlignItems(ui.Center).Justify(ui.Center).
+		Background(tk.ToolbarBg).Border(1, tk.Border).Radius(tk.RadiusLG).
+		Children(func() {
+			pill(ifStr(auto, "停止滚动", "自动滚动"), auto, func() {
+				s.mu.Lock()
+				s.autoScroll = !s.autoScroll
+				s.mu.Unlock()
+			})
+			pill(ifStr(horiz, "水平拼接", "垂直拼接"), horiz, func() {
+				s.mu.Lock()
+				if s.dir == stitch.Vertical {
+					s.dir = stitch.Horizontal
+				} else {
+					s.dir = stitch.Vertical
+				}
+				s.stitcher = stitch.New(s.dir, s.autoCrop)
+				s.mu.Unlock()
+			})
+			pill("自动裁剪", ac, func() {
+				s.mu.Lock()
+				s.autoCrop = !s.autoCrop
+				s.stitcher.SetAutoCrop(s.autoCrop)
+				s.mu.Unlock()
+			})
+			pill("裁顶+24", false, func() {
+				s.mu.Lock()
+				s.cropTop += 24
+				s.stitcher.SetManualCrop(s.cropTop, s.cropBot)
+				s.refreshPreviewLocked()
+				s.mu.Unlock()
+			})
+			pill("裁底+24", false, func() {
+				s.mu.Lock()
+				s.cropBot += 24
+				s.stitcher.SetManualCrop(s.cropTop, s.cropBot)
+				s.refreshPreviewLocked()
+				s.mu.Unlock()
+			})
+
+			ui.Box(c).Size(1, 18).Background(tk.Divider)
+
+			pinB := ui.Box(c).Size(28, 28).Radius(6).Justify(ui.Center).AlignItems(ui.Center).
+				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("贴图").Tooltip("贴图").
+				Children(func() { ui.Icon(c, icons.Pin).Size(15, 15).TextColor(tk.TextSecondary) })
+			if pinB.Hovered() {
+				pinB.Background(tk.SurfaceHover)
+			}
+			if pinB.Clicked() {
+				s.finish(true)
+			}
+
+			done := ui.Row(c).Height(28).PaddingX(10).Gap(4).AlignItems(ui.Center).Radius(tk.RadiusSM).
+				Background(tk.Accent).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("完成长截图").
+				Children(func() {
+					ui.Icon(c, icons.Check).Size(13, 13).TextColor(tk.AccentText)
+					ui.Text(c, "完成").FontSize(12).FontWeight(600).TextColor(tk.AccentText)
+				})
+			if done.Clicked() {
+				s.finish(false)
+			}
+
+			cls := ui.Box(c).Size(28, 28).Radius(6).Justify(ui.Center).AlignItems(ui.Center).
+				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("取消").
+				Children(func() { ui.Icon(c, icons.Close).Size(15, 15).TextColor(tk.TextMuted) })
+			if cls.Clicked() {
+				s.close()
+			}
+		})
+}
+
+func (s *scrollSession) refreshPreviewLocked() {
+	res := s.stitcher.Result()
+	if res == nil {
+		return
+	}
+	s.totalW, s.totalH = res.Bounds().Dx(), res.Bounds().Dy()
+	s.previewBmp = ui.NewBitmap(makeThumbnail(res, 200, 420))
+	if s.previewWin != nil && !s.previewWin.IsDestroyed() {
+		s.previewWin.Invalidate()
+	}
+}
+
+func (s *scrollSession) pollLoop() {
+	ticker := time.NewTicker(140 * time.Millisecond)
+	defer ticker.Stop()
+
+	var scratch *image.RGBA
+	cx := s.region.Min.X + s.region.Dx()/2
+	cy := s.region.Min.Y + s.region.Dy()/2
+	stalled := 0
+
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+			if winapi.IsEscapeDown() {
+				mygo.RunOnMain(s.close)
+				return
+			}
+			s.mu.Lock()
+			auto := s.autoScroll
+			horiz := s.dir == stitch.Horizontal
+			s.mu.Unlock()
+
+			if auto {
+				winapi.ScrollWindowAt(cx, cy, -winapi.WheelDelta*3, horiz, stalled >= 2)
+				time.Sleep(60 * time.Millisecond)
+			}
+			img, err := s.grabber.GrabInto(scratch)
+			if err != nil {
+				continue
+			}
+			scratch = img
+
+			s.mu.Lock()
+			r := s.stitcher.AddFrame(img)
+			if r.Appended || r.AutoCropped {
+				stalled = 0
+				s.refreshPreviewLocked()
+			} else if auto {
+				stalled++
+				if stalled > 10 {
+					s.autoScroll = false
+					if s.barWin != nil && !s.barWin.IsDestroyed() {
+						s.barWin.Invalidate()
+					}
+				}
+			}
+			s.mu.Unlock()
+		}
+	}
+}
+
+func (s *scrollSession) finish(asPin bool) {
+	s.mu.Lock()
+	final := s.stitcher.Result()
+	s.mu.Unlock()
+	s.close()
+	if final == nil {
+		return
+	}
+	if asPin {
+		s.app.RecordHistory(final, "长截图")
+		s.app.OpenImagePin(final, 140, 80)
+		return
+	}
+	s.app.CopyImageToClipboard(final, fmt.Sprintf("长截图 %d×%d", final.Bounds().Dx(), final.Bounds().Dy()))
+}
+
+func (s *scrollSession) close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	close(s.stopCh)
+	s.mu.Unlock()
+
+	s.grabber.Close()
+	s.app.mu.Lock()
+	if s.app.activeScroll == s {
+		s.app.activeScroll = nil
+	}
+	s.app.mu.Unlock()
+
+	for _, w := range []*mygo.Window{s.frameWin, s.previewWin, s.barWin} {
+		if w != nil && !w.IsDestroyed() {
+			w.Close()
+		}
+	}
+	s.previewBmp = nil
+	s.app.scheduleMemoryTrim()
+}
