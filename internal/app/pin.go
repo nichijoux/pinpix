@@ -362,9 +362,16 @@ func (p *PinWindow) render(c *ui.Context) {
 		Border(1.5, ifColor(p.hovered, tk.Accent, tk.BorderStrong)).
 		Clip()
 
-	// Image input lives on a background sibling so selecting text never
-	// intercepts hover-toolbar or selection-action buttons.
-	if p.kind != PinKindImage {
+	// The root image element is the native drag handle. Keeping it outside
+	// the transparent input sibling also makes frameless-window dragging work
+	// reliably on Windows.
+	if p.kind == PinKindImage {
+		root.DragWindow()
+		if root.DoubleClicked() && !p.selectMode && !p.annotateMode {
+			p.win.Close()
+			return
+		}
+	} else {
 		root.HandleInput(func(ev ui.InputEvent) bool {
 			return p.handlePinInput(ev, w, h)
 		}).DragWindow()
@@ -436,13 +443,10 @@ func (p *PinWindow) renderImagePin(c *ui.Context, root ui.Element, tk theme.Toke
 			canvas.PaintAnnotations(pt, []canvas.Annotation{p.curAnn}, -1, 0, 0, scX)
 		}
 	}).Children(func() {
-		surface := ui.Box(c).Absolute().Size(w, h).
-			HandleInput(func(ev ui.InputEvent) bool { return p.handlePinInput(ev, w, h) }).
-			DragWindow()
-		if surface.DoubleClicked() && !p.selectMode && !p.annotateMode {
-			p.win.Close()
-			return
-		}
+		// This sibling only handles OCR selection/annotation. If it leaves a
+		// normal drag press untouched, the root DragWindow above receives it.
+		ui.Box(c).Absolute().Size(w, h).
+			HandleInput(func(ev ui.InputEvent) bool { return p.handlePinInput(ev, w, h) })
 
 		// Keep selection actions visible after direct selection as well.
 		if (p.hovered || p.selectMode || p.annotateMode || len(p.selectedWord) > 0) && !p.thumbnail {
