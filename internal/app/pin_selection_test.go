@@ -46,6 +46,7 @@ func TestPinCanSelectPartOfOneRecognizedLine(t *testing.T) {
 	if len(p.ocrWords) != 10 {
 		t.Fatalf("line was not split into selectable characters: %d", len(p.ocrWords))
 	}
+	p.selectMode = true
 	// Select only the first two character boxes, not the whole source line.
 	if !p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerDown, X: 52, Y: 110}, 600, 240) {
 		t.Fatal("character press was not accepted")
@@ -74,18 +75,15 @@ func TestSelectableOCRWordsPreserveWordAndLineGaps(t *testing.T) {
 	}
 }
 
-func TestPinSelectsTextDirectly(t *testing.T) {
+func TestPinSelectsTextInSelectionMode(t *testing.T) {
 	p := selectableTestPin()
+	p.selectMode = true
 	tester := ui.NewTester(p.render, 600, 240)
-	tester.Move(60, 110)
-	if tester.Cursor() != ui.CursorText {
-		t.Fatal("recognized text did not show the text-selection cursor")
-	}
 	tester.Press(60, 110)
 	tester.Move(210, 110)
 	tester.Release(210, 110)
-	if p.selectMode || p.selDragging || len(p.selectedWord) != 2 || !p.selectedWord[0] || !p.selectedWord[1] {
-		t.Fatalf("direct selection failed: mode=%v dragging=%v words=%v", p.selectMode, p.selDragging, p.selectedWord)
+	if !p.selectMode || p.selDragging || len(p.selectedWord) != 2 || !p.selectedWord[0] || !p.selectedWord[1] {
+		t.Fatalf("selection failed: mode=%v dragging=%v words=%v", p.selectMode, p.selDragging, p.selectedWord)
 	}
 	if !tester.HasText(p.app.T("pin.copy_text")) {
 		t.Fatal("direct selection did not expose text actions")
@@ -98,8 +96,20 @@ func TestPinSelectsTextDirectly(t *testing.T) {
 	}
 }
 
+func TestPinNormalDragLeavesTextSelectionToWindow(t *testing.T) {
+	p := selectableTestPin()
+	if p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerDown, X: 60, Y: 110}, 600, 240) || p.selDragging {
+		t.Fatal("normal drag on text was intercepted instead of moving the pin")
+	}
+	if !p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerDown, X: 60, Y: 110, Mods: ui.Ctrl}, 600, 240) || !p.selDragging {
+		t.Fatal("Ctrl-drag did not enter text selection")
+	}
+	p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerUp, X: 60, Y: 110, Mods: ui.Ctrl}, 600, 240)
+}
+
 func TestPinCanSelectTextNearTop(t *testing.T) {
 	p := selectableTestPin()
+	p.selectMode = true
 	tester := ui.NewTester(p.render, 600, 240)
 	if !p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerDown, X: 30, Y: 20}, 600, 240) {
 		t.Fatal("text near the top of the image was not selectable")
@@ -174,6 +184,7 @@ func TestPinSelectionCoordinatesFollowTransform(t *testing.T) {
 				t.Run(fmt.Sprintf("rotation=%d/flip=%v/scale=%g", rotation, flip, scale), func(t *testing.T) {
 					p := selectableTestPin()
 					p.rotation, p.flipH = rotation, flip
+					p.selectMode = true
 					w, h := float32(p.baseW)*scale, float32(p.baseH)*scale
 					if rotation%180 != 0 {
 						w, h = h, w

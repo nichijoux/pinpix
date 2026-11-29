@@ -436,36 +436,12 @@ func (p *PinWindow) renderImagePin(c *ui.Context, root ui.Element, tk theme.Toke
 			canvas.PaintAnnotations(pt, []canvas.Annotation{p.curAnn}, -1, 0, 0, scX)
 		}
 	}).Children(func() {
-		surface := ui.Box(c).Absolute().Size(w, h)
-		if p.selectMode || p.annotateMode {
-			surface.HandleInput(func(ev ui.InputEvent) bool { return p.handlePinInput(ev, w, h) })
-		} else {
-			// Keep the move surface free of a pointer handler. A handler on a
-			// full-size drag region makes the UI event target interactive and
-			// prevents the native frameless-window drag from starting.
-			surface.DragWindow()
-			if surface.DoubleClicked() {
-				p.win.Close()
-				return
-			}
-			// In normal mode only recognized text gets a handler. Blank image
-			// pixels therefore remain a native window-drag area.
-			if p.ocrReady && !p.thumbnail {
-				for _, word := range p.ocrWords {
-					charRect := p.imageRectToView(word.Rect, w, h)
-					if charRect.W <= 0 || charRect.H <= 0 {
-						continue
-					}
-					ui.Box(c).Absolute().
-						Left(charRect.X).Top(charRect.Y).Size(charRect.W, charRect.H).
-						Cursor(ui.CursorText).
-						HandleInput(func(ev ui.InputEvent) bool {
-							ev.X += charRect.X
-							ev.Y += charRect.Y
-							return p.handlePinInput(ev, w, h)
-						})
-				}
-			}
+		surface := ui.Box(c).Absolute().Size(w, h).
+			HandleInput(func(ev ui.InputEvent) bool { return p.handlePinInput(ev, w, h) }).
+			DragWindow()
+		if surface.DoubleClicked() && !p.selectMode && !p.annotateMode {
+			p.win.Close()
+			return
 		}
 
 		// Keep selection actions visible after direct selection as well.
@@ -673,7 +649,7 @@ func (p *PinWindow) handlePinInput(ev ui.InputEvent, w, h float32) bool {
 		switch ev.Kind {
 		case ui.InputPointerDown:
 			if ev.Button == 0 {
-				if p.selectMode || p.wordAtPoint(pt) >= 0 {
+				if p.selectMode || (ev.Mods&ui.Ctrl != 0 && p.wordAtPoint(pt) >= 0) {
 					p.selDragging = true
 					p.selStartPt = pt
 					p.selEndPt = pt
