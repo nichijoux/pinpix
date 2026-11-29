@@ -1,0 +1,179 @@
+name: Release
+
+on:
+  push:
+    # 仅在推送语义化版本号 tag（如 v1.0.0、v1.2.3、v1.2.0-beta.1）时触发自动构建并推送 Release
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-and-draft:
+    name: Validate Tag & Draft Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate semantic version tag
+        id: meta
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Tag '$tag' is not a valid semver tag (expected vX.Y.Z)." >&2
+            exit 1
+          fi
+          ver="${tag#v}"
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          if [[ "$tag" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            args=(--draft --verify-tag --title "PinPix ${GITHUB_REF_NAME}" --generate-notes)
+            if [[ "${{ steps.meta.outputs.prerelease }}" == "true" ]]; then
+              args+=(--prerelease)
+            fi
+            gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" "${args[@]}"
+          fi
+
+  verify:
+    needs: validate-and-draft
+    uses: ./.github/workflows/ci.yml
+    with:
+      skip-build-check: true
+
+  build-and-upload:
+    name: Build & Upload Windows Release
+    needs: [validate-and-draft, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install NSIS & jq
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nsis jq
+
+      - name: Sync version & repository into mygo.json
+        run: |
+          set -euo pipefail
+          ver="${{ needs.validate-and-draft.outputs.version }}"
+          tmp="$(mktemp)"
+          jq --arg v "$ver" --arg repo "${GITHUB_REPOSITORY}" '
+            .version = $v |
+            if .updates then .updates.github = $repo else . end
+          ' mygo.json > "$tmp"
+          mv "$tmp" mygo.json
+
+      - name: Build Windows amd64 & arm64 binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${MYGO_UPDATER_PRIVATE_KEY:-}" ] && jq -e '.updates.publicKey // empty | length > 0' mygo.json >/dev/null; then
+            go tool mygo build -platform "windows/amd64,windows/arm64" -upload
+          else
+            go tool mygo build -platform "windows/amd64,windows/arm64"
+          fi
+
+      - name: Prepare checksums & upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ver="${{ needs.validate-and-draft.outputs.version }}"
+          out_dir="$(mktemp -d)"
+
+          cp build/windows-amd64/PinPix.exe "${out_dir}/PinPix-${ver}-windows-amd64-portable.exe"
+          cp build/windows-amd64/PinPix.exe "${out_dir}/PinPix.exe"
+
+          for setup in build/windows-amd64/pinpix-setup-*.exe build/windows-arm64/pinpix-setup-*.exe; do
+            if [ -f "$setup" ]; then
+              cp "$setup" "${out_dir}/"
+            fi
+          done
+          if [ -f build/windows-arm64/PinPix.exe ]; then
+            cp build/windows-arm64/PinPix.exe "${out_dir}/PinPix-${ver}-windows-arm64-portable.exe"
+          fi
+
+          (cd "${out_dir}" && sha256sum * > SHA256SUMS.txt)
+          gh release upload "${GITHUB_REF_NAME}" "${out_dir}"/* --repo "${GITHUB_REPOSITORY}" --clobber
+
+  publish:
+    name: Publish GitHub Release
+    needs: [validate-and-draft, build-and-upload]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Publish Release with Changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ver="${{ needs.validate-and-draft.outputs.version }}"
+          notes_file="$(mktemp)"
+
+          changelog_body=""
+          if [ -f CHANGELOG.md ]; then
+            changelog_body="$(awk -v ver="$ver" '
+              $0 == "## " ver || $0 == "## v" ver { found=1; next }
+              found && /^## / { exit }
+              found { print }
+            ' CHANGELOG.md | sed -e '/./,$!d')"
+          fi
+
+          {
+            echo "## PinPix ${GITHUB_REF_NAME}"
+            echo ""
+            if [ -n "$changelog_body" ]; then
+              printf '%s\n' "$changelog_body"
+            else
+              echo "- 版本发布 \`${GITHUB_REF_NAME}\`。"
+            fi
+            echo ""
+            echo "### 下载与升级说明"
+            echo ""
+            echo "- **便携单文件版（免安装）**：下载 \`PinPix.exe\` 直接运行（Windows x64）。"
+            echo "- **标准安装程序**：下载 \`pinpix-setup-${ver}-amd64.exe\`（x64）或 \`pinpix-setup-${ver}-arm64.exe\`（ARM64）。"
+            echo "- **校验文件**：详见 \`SHA256SUMS.txt\`。"
+            echo "- **应用内更新**：已安装用户可在「关于 → 检查更新」中一键检测并升级。"
+          } > "$notes_file"
+
+          args=(--draft=false --title "PinPix ${GITHUB_REF_NAME}" --notes-file "$notes_file")
+          if [[ "${{ needs.validate-and-draft.outputs.prerelease }}" == "true" ]]; then
+            args+=(--prerelease --latest=false)
+          else
+            args+=(--latest)
+          fi
+          gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" "${args[@]}"
