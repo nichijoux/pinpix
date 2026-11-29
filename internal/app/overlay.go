@@ -169,7 +169,7 @@ func (a *App) startOverlay(mode overlayMode, shape canvas.CaptureShape) {
 					sess.renderMonitor(c, idx)
 				}),
 			})
-			sc, ok := winapi.PlaceCaptureOverlay(om.win.NativeHandle(), mc.Monitor.Bounds)
+			sc, ok := winapi.PlaceFramelessWindowPixels(om.win.NativeHandle(), mc.Monitor.Bounds)
 			if !ok {
 				sess.closeAll()
 				a.ShowToast(a.T("toast.capture_failed"))
@@ -1381,9 +1381,8 @@ func (s *overlaySession) finishPin() {
 	om := s.activeMonitor()
 	x, y := 140, 100
 	if om != nil {
-		sc := s.scaleOf(s.activeMon)
-		x = int(float64(om.capture.Monitor.Bounds.Min.X+s.selRect.Min.X) / sc)
-		y = int(float64(om.capture.Monitor.Bounds.Min.Y+s.selRect.Min.Y) / sc)
+		origin := om.capture.Monitor.Bounds.Min.Add(s.selRect.Min)
+		x, y = origin.X, origin.Y
 	}
 	s.closeAll()
 	if img != nil {

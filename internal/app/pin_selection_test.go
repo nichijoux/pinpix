@@ -101,10 +101,9 @@ func TestPinNormalDragLeavesTextSelectionToWindow(t *testing.T) {
 	if p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerDown, X: 60, Y: 110}, 600, 240) || p.selDragging {
 		t.Fatal("normal drag on text was intercepted instead of moving the pin")
 	}
-	if !p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerDown, X: 60, Y: 110, Mods: ui.Ctrl}, 600, 240) || !p.selDragging {
-		t.Fatal("Ctrl-drag did not enter text selection")
+	if p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerDown, X: 60, Y: 110, Mods: ui.Ctrl}, 600, 240) || p.selDragging {
+		t.Fatal("a modifier should not be required or used for normal pin dragging")
 	}
-	p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerUp, X: 60, Y: 110, Mods: ui.Ctrl}, 600, 240)
 }
 
 func TestPinCanSelectTextNearTop(t *testing.T) {

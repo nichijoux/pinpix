@@ -309,11 +309,17 @@ func windowRegion(hwnd uintptr, outer, clip image.Rectangle, rtl bool) []image.R
 	return region
 }
 
-// PlaceCaptureOverlay fits a frameless, non-resizable overlay to an exact
-// physical monitor rectangle and returns the scale used by its input events.
-func PlaceCaptureOverlay(hwnd uintptr, bounds image.Rectangle) (float64, bool) {
+// WindowClientPixelBounds returns the client area in physical desktop pixels.
+func WindowClientPixelBounds(hwnd uintptr) image.Rectangle {
 	defer physicalPixels()()
-	const noZOrderOrActivate = 0x0004 | 0x0010
+	return windowClientBounds(hwnd)
+}
+
+// PlaceFramelessWindowPixels fits a frameless, non-resizable window to a
+// physical desktop rectangle and returns its DPI scale.
+func PlaceFramelessWindowPixels(hwnd uintptr, bounds image.Rectangle) (float64, bool) {
+	defer physicalPixels()()
+	const noZOrder, noActivate, noSendChanging = 0x0004, 0x0010, 0x0400
 	for attempt := 0; attempt <= 2; attempt++ {
 		if windowClientBounds(hwnd) == bounds {
 			if procGetDPIForWindow.Find() == nil {
@@ -328,7 +334,8 @@ func PlaceCaptureOverlay(hwnd uintptr, bounds image.Rectangle) (float64, bool) {
 		}
 		// A cross-monitor move can apply a suggested WM_DPICHANGED rectangle.
 		// Reapply once on the destination monitor if its client area differs.
-		procSetWindowPos.Call(hwnd, 0, uintptr(bounds.Min.X), uintptr(bounds.Min.Y), uintptr(bounds.Dx()), uintptr(bounds.Dy()), noZOrderOrActivate)
+		// Skip WM_WINDOWPOSCHANGING to keep small windows below the system minimum.
+		procSetWindowPos.Call(hwnd, 0, uintptr(bounds.Min.X), uintptr(bounds.Min.Y), uintptr(bounds.Dx()), uintptr(bounds.Dy()), noZOrder|noActivate|noSendChanging)
 	}
 	return 0, false
 }

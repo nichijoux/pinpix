@@ -73,6 +73,8 @@ type PinWindow struct {
 	clickThrough bool
 	thumbnail    bool
 	hovered      bool
+	resizing     bool
+	position     image.Point // Last desktop pixel origin of an image pin.
 
 	// Direct OCR text selection on pinned images
 	ocrReady     bool
@@ -95,7 +97,7 @@ type PinWindow struct {
 	curAnn       canvas.Annotation
 }
 
-// OpenImagePin pins an image directly to the top of the desktop.
+// OpenImagePin pins an image at (x, y) in desktop pixels.
 func (a *App) OpenImagePin(img *image.RGBA, x, y int) *PinWindow {
 	if img == nil || img.Bounds().Empty() {
 		return nil
@@ -107,16 +109,14 @@ func (a *App) OpenImagePin(img *image.RGBA, x, y int) *PinWindow {
 		bmp:          ui.NewBitmap(img),
 		baseW:        img.Bounds().Dx(),
 		baseH:        img.Bounds().Dy(),
+		position:     image.Pt(x, y),
 		scale:        1.0,
 		opacity:      1.0,
 		inkColor:     theme.AnnotationSwatches[0],
 		selectedWord: map[int]bool{},
 	}
-	// Cap initial display size cleanly if image is huge
-	if p.baseW > 960 || p.baseH > 720 {
-		p.scale = math.Min(960.0/float64(p.baseW), 720.0/float64(p.baseH))
-	}
-	p.createWindow(x, y, max(120, int(float64(p.baseW)*p.scale)), max(64, int(float64(p.baseH)*p.scale)))
+	size := p.imageDisplaySize()
+	p.createWindow(x, y, size.X, size.Y)
 	return p
 }
 
@@ -174,12 +174,14 @@ func (a *App) OpenFilePin(path string) *PinWindow {
 
 func (p *PinWindow) createWindow(x, y, w, h int) {
 	mygo.RunOnMain(func() {
+		imagePin := p.kind == PinKindImage
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:         "PinPix Pin",
 			X:             x,
 			Y:             y,
 			Width:         w,
 			Height:        h,
+			Hidden:        imagePin,
 			Frameless:     true,
 			Transparent:   true,
 			AlwaysOnTop:   true,
@@ -205,7 +207,23 @@ func (p *PinWindow) createWindow(x, y, w, h int) {
 		p.app.mu.Lock()
 		p.app.pins = append(p.app.pins, p)
 		p.app.mu.Unlock()
-		if p.kind == PinKindImage {
+		if imagePin {
+			_, _ = winapi.PlaceFramelessWindowPixels(win.NativeHandle(), image.Rect(x, y, x+w, y+h))
+			win.OnMove(func() {
+				if bounds := winapi.WindowClientPixelBounds(win.NativeHandle()); !bounds.Empty() {
+					p.position = bounds.Min
+				} else {
+					x, y := win.Position()
+					p.position = image.Pt(x, y)
+				}
+			})
+			win.OnResize(func() {
+				// Windows may suggest a new size when a drag crosses displays.
+				if bounds := winapi.WindowClientPixelBounds(win.NativeHandle()); !bounds.Empty() {
+					p.resizeImagePin(bounds)
+				}
+			})
+			win.Show()
 			p.ensureOCR(false)
 		}
 	})
@@ -213,7 +231,9 @@ func (p *PinWindow) createWindow(x, y, w, h int) {
 
 func (p *PinWindow) snapshotToClosed() {
 	x, y := 160, 120
-	if p.win != nil {
+	if p.kind == PinKindImage {
+		x, y = p.position.X, p.position.Y
+	} else if p.win != nil {
 		x, y = p.win.Position()
 	}
 	snap := ClosedPinSnapshot{
@@ -241,19 +261,43 @@ func (p *PinWindow) applyWindowTransform() {
 	if p.win == nil || p.win.IsDestroyed() {
 		return
 	}
-	if p.thumbnail {
+	if p.kind == PinKindImage {
+		p.resizeImagePin(winapi.WindowClientPixelBounds(p.win.NativeHandle()))
+	} else if p.thumbnail {
 		p.win.SetSize(76, 76)
-		p.win.SetOpacity(p.opacity)
-		return
+	} else {
+		p.win.SetSize(p.baseW, p.baseH)
 	}
-	w := max(100, int(float64(p.baseW)*p.scale))
-	h := max(64, int(float64(p.baseH)*p.scale))
+	p.win.SetOpacity(p.opacity)
+	p.win.Invalidate()
+}
+
+func (p *PinWindow) imageDisplaySize() image.Point {
+	if p.thumbnail {
+		return image.Pt(76, 76)
+	}
+	w := max(1, int(math.Round(float64(p.baseW)*p.scale)))
+	h := max(1, int(math.Round(float64(p.baseH)*p.scale)))
 	if p.rotation%180 != 0 {
 		w, h = h, w
 	}
-	p.win.SetSize(w, h)
-	p.win.SetOpacity(p.opacity)
-	p.win.Invalidate()
+	return image.Pt(w, h)
+}
+
+func (p *PinWindow) resizeImagePin(bounds image.Rectangle) {
+	size := p.imageDisplaySize()
+	if bounds.Empty() {
+		p.win.SetSize(size.X, size.Y)
+		return
+	}
+	if bounds.Size() == size || p.resizing {
+		return
+	}
+	// Setting the native size can synchronously emit another resize event.
+	p.resizing = true
+	bounds.Max = bounds.Min.Add(size)
+	_, _ = winapi.PlaceFramelessWindowPixels(p.win.NativeHandle(), bounds)
+	p.resizing = false
 }
 
 func (p *PinWindow) rebuildBitmap() {
@@ -362,23 +406,13 @@ func (p *PinWindow) render(c *ui.Context) {
 		Border(1.5, ifColor(p.hovered, tk.Accent, tk.BorderStrong)).
 		Clip()
 
-	// The root image element is the native drag handle. Keeping it outside
-	// the transparent input sibling also makes frameless-window dragging work
-	// reliably on Windows.
-	if p.kind == PinKindImage {
-		root.DragWindow()
-		if root.DoubleClicked() && !p.selectMode && !p.annotateMode {
-			p.win.Close()
-			return
-		}
-	} else {
-		root.HandleInput(func(ev ui.InputEvent) bool {
-			return p.handlePinInput(ev, w, h)
-		}).DragWindow()
-		if root.DoubleClicked() {
-			p.win.Close()
-			return
-		}
+	root.DragWindow().HandleInput(func(ev ui.InputEvent) bool {
+		return ev.Kind == ui.InputScroll && p.handlePinInput(ev, w, h)
+	})
+	// WindowDoubleClicked keeps the element eligible for native window dragging.
+	if root.WindowDoubleClicked() && (p.thumbnail || !p.selectMode && !p.annotateMode) {
+		p.win.Close()
+		return
 	}
 	p.hovered = root.Hovered()
 
@@ -443,13 +477,17 @@ func (p *PinWindow) renderImagePin(c *ui.Context, root ui.Element, tk theme.Toke
 			canvas.PaintAnnotations(pt, []canvas.Annotation{p.curAnn}, -1, 0, 0, scX)
 		}
 	}).Children(func() {
-		// This sibling only handles OCR selection/annotation. If it leaves a
-		// normal drag press untouched, the root DragWindow above receives it.
-		ui.Box(c).Absolute().Size(w, h).
-			HandleInput(func(ev ui.InputEvent) bool { return p.handlePinInput(ev, w, h) })
+		// Normal image mode has no input layer: the root DragWindow above
+		// receives every primary drag, including drags that start on OCR text.
+		// Selection and annotation are explicit modes and temporarily take
+		// over the image surface only while they are active.
+		if !p.thumbnail && (p.selectMode || p.annotateMode) {
+			ui.Box(c).Absolute().Size(w, h).
+				HandleInput(func(ev ui.InputEvent) bool { return p.handlePinInput(ev, w, h) })
+		}
 
-		// Keep selection actions visible after direct selection as well.
-		if (p.hovered || p.selectMode || p.annotateMode || len(p.selectedWord) > 0) && !p.thumbnail {
+		// Leave very small pins clear so there is room to grab the image.
+		if w >= 222 && h >= 42 && !p.thumbnail && (p.hovered || p.selectMode || p.annotateMode || len(p.selectedWord) > 0) {
 			p.renderPinHoverBar(c, tk, w)
 		}
 	})
@@ -649,19 +687,17 @@ func (p *PinWindow) handlePinInput(ev ui.InputEvent, w, h float32) bool {
 	if ev.Kind == ui.InputPointerDown && ev.Mods&ui.Alt != 0 {
 		return false
 	}
-	if !p.annotateMode && p.ocrReady {
+	// Text selection is intentionally available only in the explicit
+	// selection mode. Normal image dragging must never be intercepted by OCR.
+	if !p.annotateMode && p.ocrReady && p.selectMode {
 		switch ev.Kind {
 		case ui.InputPointerDown:
 			if ev.Button == 0 {
-				if p.selectMode || (ev.Mods&ui.Ctrl != 0 && p.wordAtPoint(pt) >= 0) {
-					p.selDragging = true
-					p.selStartPt = pt
-					p.selEndPt = pt
-					p.updateWordSelection()
-					return true
-				}
-				// Blank image areas still move the pin and clear old selections.
-				p.selectedWord = nil
+				p.selDragging = true
+				p.selStartPt = pt
+				p.selEndPt = pt
+				p.updateWordSelection()
+				return true
 			}
 		case ui.InputPointerMove:
 			if p.selDragging {

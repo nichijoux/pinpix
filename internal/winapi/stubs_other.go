@@ -71,16 +71,21 @@ func ClampInt(v, lo, hi int) int {
 	}
 	return v
 }
-func ListVisibleWindows() []WindowInfo                                         { return nil }
-func PlaceCaptureOverlay(hwnd uintptr, bounds image.Rectangle) (float64, bool) { return 0, true }
-func RecognizeImage(src *image.RGBA) (OCRResult, error)                        { return OCRResult{}, ErrOCRNoLanguage }
-func NewScreenGrabber(r image.Rectangle) (*ScreenGrabber, error)               { return &ScreenGrabber{}, nil }
-func (g *ScreenGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error)         { return dst, nil }
-func (g *ScreenGrabber) Close()                                                {}
-func CursorPos() (int, int)                                                    { return 0, 0 }
-func ActivateWindowAt(x, y int)                                                {}
-func ScrollWindowAt(x, y, d int, h, s bool) bool                               { return false }
-func IsEscapeDown() bool                                                       { return false }
-func PollInputState() InputSnapshot                                            { return InputSnapshot{} }
-func FormatMouseButton(l, r, m bool) string                                    { return "" }
-func EncodeMP4H264(p string, f []*image.RGBA, fps int) error                   { return errors.New("unsupported") }
+
+func WindowClientPixelBounds(hwnd uintptr) image.Rectangle { return image.Rectangle{} }
+func PlaceFramelessWindowPixels(hwnd uintptr, bounds image.Rectangle) (float64, bool) {
+	return 0, true
+}
+
+func ListVisibleWindows() []WindowInfo                                 { return nil }
+func RecognizeImage(src *image.RGBA) (OCRResult, error)                { return OCRResult{}, ErrOCRNoLanguage }
+func NewScreenGrabber(r image.Rectangle) (*ScreenGrabber, error)       { return &ScreenGrabber{}, nil }
+func (g *ScreenGrabber) GrabInto(dst *image.RGBA) (*image.RGBA, error) { return dst, nil }
+func (g *ScreenGrabber) Close()                                        {}
+func CursorPos() (int, int)                                            { return 0, 0 }
+func ActivateWindowAt(x, y int)                                        {}
+func ScrollWindowAt(x, y, d int, h, s bool) bool                       { return false }
+func IsEscapeDown() bool                                               { return false }
+func PollInputState() InputSnapshot                                    { return InputSnapshot{} }
+func FormatMouseButton(l, r, m bool) string                            { return "" }
+func EncodeMP4H264(p string, f []*image.RGBA, fps int) error           { return errors.New("unsupported") }
