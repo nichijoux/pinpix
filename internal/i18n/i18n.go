@@ -272,7 +272,7 @@ var catalogZhCN = map[string]string{
 	"ov.stroked":          "描边",
 
 	// Pin Window
-	"pin.select_text":     "贴图划词选字",
+	"pin.select_text":     "框选文字（默认直接拖选文字，Alt + 拖动移动贴图）",
 	"pin.annotate":        "在贴图上标注",
 	"pin.rotate":          "旋转 90° (R)",
 	"pin.flip_h":          "水平翻转 (H)",
@@ -553,7 +553,7 @@ var catalogEn = map[string]string{
 	"ov.stroked":          "Stroke",
 
 	// Pin Window
-	"pin.select_text":     "Select OCR Text",
+	"pin.select_text":     "Box-select text (select text directly; Alt-drag moves pin)",
 	"pin.annotate":        "Annotate Pin",
 	"pin.rotate":          "Rotate 90° (R)",
 	"pin.flip_h":          "Flip Horizontal (H)",
