@@ -6,16 +6,23 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows/registry"
 )
 
 var (
-	kernel32Locale            = syscall.NewLazyDLL("kernel32.dll")
-	procGetUserDefaultLocale  = kernel32Locale.NewProc("GetUserDefaultLocaleName")
-	procGetUserDefaultUILang  = kernel32Locale.NewProc("GetUserDefaultUILanguage")
+	kernel32Locale           = syscall.NewLazyDLL("kernel32.dll")
+	procGetUserDefaultLocale = kernel32Locale.NewProc("GetUserDefaultLocaleName")
+	procGetUserDefaultUILang = kernel32Locale.NewProc("GetUserDefaultUILanguage")
 )
 
-// DetectSystemLocale inspects the Windows user UI locale and maps it to a supported catalog locale.
+// DetectSystemLocale resolves the preferred display locale on Windows:
+// 1. User's explicit choice recorded by the PinPix NSIS installer (HKCU\Software\PinPix\InstallerLocale)
+// 2. Windows user UI language (GetUserDefaultUILanguage / GetUserDefaultLocaleName)
 func DetectSystemLocale() Locale {
+	if loc, ok := readInstallerLocale(); ok {
+		return loc
+	}
 	// Primary check: Windows UI Language ID (0x0004 = Chinese primary language)
 	if r, _, _ := procGetUserDefaultUILang.Call(); r != 0 {
 		primary := uint16(r) & 0x03FF
@@ -33,4 +40,25 @@ func DetectSystemLocale() Locale {
 		}
 	}
 	return LocaleEn
+}
+
+func readInstallerLocale() (Locale, bool) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\PinPix`, registry.QUERY_VALUE)
+	if err != nil {
+		return "", false
+	}
+	defer k.Close()
+	val, _, err := k.GetStringValue("InstallerLocale")
+	if err != nil {
+		return "", false
+	}
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return "", false
+	}
+	norm := Normalize(val)
+	if norm == LocaleZhCN || norm == LocaleEn {
+		return norm, true
+	}
+	return "", false
 }

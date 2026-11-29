@@ -3,7 +3,12 @@
   "identifier": "app.pinpix.capture",
   "version": "1.0.0",
   "out": "build",
+  "i18n": {
+    "dir": "locales",
+    "source": "en"
+  },
   "windows": {
-    "console": false
+    "console": false,
+    "installerInclude": "installer/i18n.nsh"
   }
 }

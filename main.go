@@ -4,6 +4,7 @@ import (
 	"log"
 
 	"pinpix/internal/app"
+	_ "pinpix/locales"
 )
 
 func main() {
