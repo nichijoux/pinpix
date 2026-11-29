@@ -176,12 +176,14 @@ func DownloadPPOCRv6(ctx context.Context, dir string, onProgress func(DownloadPr
 		return fmt.Errorf("创建模型目录失败: %w", err)
 	}
 
+	// Keep the default transport's proxy, dial timeouts and HTTP/2 support.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	transport.TLSHandshakeTimeout = 20 * time.Second
+	defer transport.CloseIdleConnections()
 	client := &http.Client{
-		Timeout: 0,
-		Transport: &http.Transport{
-			ResponseHeaderTimeout: 30 * time.Second,
-			TLSHandshakeTimeout:   20 * time.Second,
-		},
+		Timeout:   5 * time.Minute,
+		Transport: transport,
 	}
 
 	totalItems := len(assets)
@@ -262,7 +264,54 @@ func DownloadPPOCRv6(ctx context.Context, dir string, onProgress func(DownloadPr
 	return nil
 }
 
+// retryableDownloadError distinguishes interrupted transfers and temporary
+// server errors from permanent failures such as a bad URL or an unwritable file.
+type retryableDownloadError struct{ error }
+
+func (e *retryableDownloadError) Unwrap() error { return e.error }
+
 func downloadAsset(ctx context.Context, client *http.Client, asset modelAsset, dstPath string, onBytes func(got, total int64)) error {
+	const attempts = 3
+	var err error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+			break
+		}
+		if onBytes != nil {
+			onBytes(0, 0)
+		}
+		err = downloadAssetAttempt(ctx, client, asset, dstPath, onBytes)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			err = ctx.Err()
+			break
+		}
+		var retryable *retryableDownloadError
+		if !errors.As(err, &retryable) {
+			break
+		}
+		if attempt == attempts-1 {
+			err = fmt.Errorf("%w（自动重试 %d 次后仍失败，请检查网络后重试）", err, attempts-1)
+			break
+		}
+		timer := time.NewTimer(time.Duration(1<<attempt) * 500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			err = ctx.Err()
+		case <-timer.C:
+			continue
+		}
+		break
+	}
+	_ = os.Remove(dstPath)
+	return err
+}
+
+func downloadAssetAttempt(ctx context.Context, client *http.Client, asset modelAsset, dstPath string, onBytes func(got, total int64)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.URL, nil)
 	if err != nil {
 		return err
@@ -270,12 +319,16 @@ func downloadAsset(ctx context.Context, client *http.Client, asset modelAsset, d
 	req.Header.Set("User-Agent", "PinPix/1.0")
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("下载 %s 失败: %w", asset.Label, err)
+		return &retryableDownloadError{fmt.Errorf("下载 %s 失败: %w", asset.Label, err)}
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载 %s 返回状态 %d", asset.Label, resp.StatusCode)
+		err := fmt.Errorf("下载 %s 返回状态 %d", asset.Label, resp.StatusCode)
+		if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			return &retryableDownloadError{err}
+		}
+		return err
 	}
 
 	f, err := os.Create(dstPath)
@@ -310,7 +363,7 @@ func downloadAsset(ctx context.Context, client *http.Client, asset modelAsset, d
 		}
 		if rErr != nil {
 			f.Close()
-			return fmt.Errorf("读取 %s 失败: %w", asset.Label, rErr)
+			return &retryableDownloadError{fmt.Errorf("读取 %s 失败（网络连接中断）: %w", asset.Label, rErr)}
 		}
 	}
 	if err := f.Close(); err != nil {
@@ -323,7 +376,7 @@ func downloadAsset(ctx context.Context, client *http.Client, asset modelAsset, d
 	if asset.SHA256 != "" {
 		gotHex := hex.EncodeToString(h.Sum(nil))
 		if !strings.EqualFold(gotHex, asset.SHA256) {
-			return fmt.Errorf("%s 校验失败 (SHA256 不匹配)", asset.Label)
+			return &retryableDownloadError{fmt.Errorf("%s 校验失败 (SHA256 不匹配)", asset.Label)}
 		}
 	}
 	return nil
