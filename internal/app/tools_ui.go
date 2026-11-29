@@ -32,7 +32,7 @@ func (a *App) OpenOCRWindow(img *image.RGBA) {
 	mygo.RunOnMain(func() {
 		var win *mygo.Window
 		win = mygo.NewWindow(mygo.WindowOptions{
-			Title:     "PinPix · 本地文字识别 (OCR)",
+			Title:     a.T("ocr.win_title"),
 			Width:     620,
 			Height:    420,
 			MinWidth:  520,
@@ -44,9 +44,9 @@ func (a *App) OpenOCRWindow(img *image.RGBA) {
 					ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).WidthPercent(100).Children(func() {
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 							ui.Icon(c, icons.OCR).Size(17, 17).TextColor(tk.Accent)
-							ui.Text(c, "本地离线文字识别").FontSize(15).FontWeight(600).TextColor(tk.Text)
+							ui.Text(c, a.T("ocr.heading")).FontSize(15).FontWeight(600).TextColor(tk.Text)
 						})
-						ui.Text(c, "本地运行 · 不上传隐私").FontSize(11.5).TextColor(tk.TextMuted)
+						ui.Text(c, a.T("ocr.privacy_badge")).FontSize(11.5).TextColor(tk.TextMuted)
 					})
 
 					ui.Row(c).Grow(1).Gap(14).WidthPercent(100).Children(func() {
@@ -66,7 +66,7 @@ func (a *App) OpenOCRWindow(img *image.RGBA) {
 									Background(tk.Surface).Border(1, tk.Border).Radius(tk.RadiusMD).
 									Children(func() {
 										ui.Spinner(c)
-										ui.Text(c, "正在识别文字...").FontSize(12.5).TextColor(tk.TextMuted)
+										ui.Text(c, a.T("ocr.recognizing")).FontSize(12.5).TextColor(tk.TextMuted)
 									})
 							} else if errMsg != "" {
 								ui.Column(c).Grow(1).WidthPercent(100).Padding(16).Background(tk.DangerSoft).Radius(tk.RadiusMD).
@@ -81,16 +81,16 @@ func (a *App) OpenOCRWindow(img *image.RGBA) {
 
 					ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).WidthPercent(100).Children(func() {
 						ui.Row(c).Gap(8).Children(func() {
-							if secondaryBtn(c, tk, icons.Translate, "AI 翻译", false).Clicked() {
+							if secondaryBtn(c, tk, icons.Translate, a.T("ov.ai_translate"), false).Clicked() {
 								a.OpenAIWindow(img, ai.TaskTranslate)
 							}
-							if secondaryBtn(c, tk, icons.Pin, "贴为文本卡片", text == "").Clicked() {
+							if secondaryBtn(c, tk, icons.Pin, a.T("ocr.pin_as_text"), text == "").Clicked() {
 								a.OpenTextPin(text)
 							}
 						})
-						if primaryBtn(c, tk, icons.Copy, "复制全部文字", text == "").Clicked() {
+						if primaryBtn(c, tk, icons.Copy, a.T("ocr.copy_all"), text == "").Clicked() {
 							mygo.Clipboard.WriteText(text)
-							a.ShowToast("已复制识别结果")
+							a.ShowToast(a.T("toast.copied_text"))
 						}
 					})
 				})
@@ -104,7 +104,7 @@ func (a *App) OpenOCRWindow(img *image.RGBA) {
 				if err != nil {
 					errMsg = err.Error()
 				} else if strings.TrimSpace(res.Text) == "" {
-					errMsg = "未检测到文字内容"
+					errMsg = a.T("ocr.no_text")
 				} else {
 					text = res.Text
 				}
@@ -130,10 +130,10 @@ func (a *App) OpenAIWindow(img *image.RGBA, task ai.Task) {
 	errMsg := ""
 
 	titleMap := map[ai.Task]string{
-		ai.TaskTranslate: "AI 截图翻译",
-		ai.TaskDocument:  "文档识别 · 导出 Word / MD",
-		ai.TaskTable:     "图片转表格 · 导出 Excel / CSV",
-		ai.TaskFormula:   "数学公式识别 · LaTeX",
+		ai.TaskTranslate: a.T("ai.win_translate"),
+		ai.TaskDocument:  a.T("ai.win_document"),
+		ai.TaskTable:     a.T("ai.win_table"),
+		ai.TaskFormula:   a.T("ai.win_formula"),
 	}
 
 	mygo.RunOnMain(func() {
@@ -144,7 +144,7 @@ func (a *App) OpenAIWindow(img *image.RGBA, task ai.Task) {
 			if win != nil && !win.IsDestroyed() {
 				win.Invalidate()
 			}
-			cfg := a.settings.AI
+			cfg := a.settings.ActiveAIConfig()
 			lang := targetLang
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -166,26 +166,41 @@ func (a *App) OpenAIWindow(img *image.RGBA, task ai.Task) {
 
 		win = mygo.NewWindow(mygo.WindowOptions{
 			Title:     "PinPix · " + titleMap[task],
-			Width:     640,
+			Width:     660,
 			Height:    460,
 			MinWidth:  540,
 			MinHeight: 380,
 			Content: ui.View(func(c *ui.Context) {
 				tk := a.Tokens()
 				c.SetTheme(tk.MyGoTheme())
+				a.settings.EnsureAIProfiles()
+				profLabels, profByLabel, activeProfLabel := buildAIProfileOptions(a.settings.AIProfiles, a.settings.ActiveAIProfileID)
+
 				ui.Column(c).Size(c.Size()).Background(tk.Bg).Padding(20).Gap(14).Children(func() {
 					ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).WidthPercent(100).Children(func() {
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 							ui.Icon(c, icons.Sparkles).Size(17, 17).TextColor(tk.Accent)
 							ui.Text(c, titleMap[task]).FontSize(15).FontWeight(600).TextColor(tk.Text)
 						})
-						if task == ai.TaskTranslate {
-							if ui.Select(c, &targetLang, ai.SupportedLanguages).Width(140).Changed() {
-								a.settings.TargetLang = targetLang
-								a.saveSettings()
-								runNow()
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							if len(profLabels) > 0 {
+								if ui.Select(c, &activeProfLabel, profLabels).Width(150).Changed() {
+									if id, ok := profByLabel[activeProfLabel]; ok {
+										a.settings.ActiveAIProfileID = id
+										a.settings.EnsureAIProfiles()
+										a.saveSettings()
+										runNow()
+									}
+								}
 							}
-						}
+							if task == ai.TaskTranslate {
+								if ui.Select(c, &targetLang, ai.SupportedLanguages).Width(120).Changed() {
+									a.settings.TargetLang = targetLang
+									a.saveSettings()
+									runNow()
+								}
+							}
+						})
 					})
 
 					if loading {
@@ -193,7 +208,7 @@ func (a *App) OpenAIWindow(img *image.RGBA, task ai.Task) {
 							Background(tk.Surface).Border(1, tk.Border).Radius(tk.RadiusMD).
 							Children(func() {
 								ui.Spinner(c)
-								ui.Text(c, "AI 正在精准解析画面...").FontSize(12.5).TextColor(tk.TextMuted)
+								ui.Text(c, a.T("ai.analyzing")).FontSize(12.5).TextColor(tk.TextMuted)
 							})
 					} else if errMsg != "" {
 						ui.Column(c).Grow(1).WidthPercent(100).Padding(16).Gap(12).
@@ -201,10 +216,10 @@ func (a *App) OpenAIWindow(img *image.RGBA, task ai.Task) {
 							Children(func() {
 								ui.Text(c, errMsg).FontSize(12.5).TextColor(tk.Danger)
 								ui.Row(c).Gap(8).Children(func() {
-									if ui.Button(c, "前往配置 AI 接口").Clicked() {
-										a.ShowPanel(3)
+									if secondaryBtn(c, tk, nil, a.T("ai.goto_settings"), false).Clicked() {
+										a.ShowPanel(tabAI)
 									}
-									if ui.Button(c, "重试").Clicked() {
+									if secondaryBtn(c, tk, icons.Rotate, a.T("ai.retry"), false).Clicked() {
 										runNow()
 									}
 								})
@@ -216,24 +231,24 @@ func (a *App) OpenAIWindow(img *image.RGBA, task ai.Task) {
 					ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).WidthPercent(100).Children(func() {
 						ui.Row(c).Gap(8).Children(func() {
 							if task == ai.TaskDocument && result != "" {
-								if secondaryBtn(c, tk, icons.Document, "导出 Word (.docx)", false).Clicked() {
-									saveBytesDialog(a, "PinPix_Doc.docx", "Word 文档", "docx", func() ([]byte, error) {
-										return export.EncodeDOCX("PinPix 识别文档", result)
+								if secondaryBtn(c, tk, icons.Document, a.T("ai.export_docx"), false).Clicked() {
+									saveBytesDialog(a, "PinPix_Doc.docx", "Word", "docx", func() ([]byte, error) {
+										return export.EncodeDOCX("PinPix Document", result)
 									})
 								}
-								if secondaryBtn(c, tk, icons.Save, "导出 Markdown", false).Clicked() {
+								if secondaryBtn(c, tk, icons.Save, a.T("ai.export_md"), false).Clicked() {
 									saveBytesDialog(a, "PinPix_Doc.md", "Markdown", "md", func() ([]byte, error) {
 										return []byte(result), nil
 									})
 								}
 							}
 							if task == ai.TaskTable && result != "" {
-								if secondaryBtn(c, tk, icons.Table, "导出 Excel (.xlsx)", false).Clicked() {
-									saveBytesDialog(a, "PinPix_Table.xlsx", "Excel 表格", "xlsx", func() ([]byte, error) {
+								if secondaryBtn(c, tk, icons.Table, a.T("ai.export_xlsx"), false).Clicked() {
+									saveBytesDialog(a, "PinPix_Table.xlsx", "Excel", "xlsx", func() ([]byte, error) {
 										return export.EncodeXLSX("Table", export.ParseTableText(result))
 									})
 								}
-								if secondaryBtn(c, tk, icons.Save, "导出 CSV", false).Clicked() {
+								if secondaryBtn(c, tk, icons.Save, a.T("ai.export_csv"), false).Clicked() {
 									saveBytesDialog(a, "PinPix_Table.csv", "CSV", "csv", func() ([]byte, error) {
 										return export.EncodeCSV(export.ParseTableText(result))
 									})
@@ -241,12 +256,12 @@ func (a *App) OpenAIWindow(img *image.RGBA, task ai.Task) {
 							}
 						})
 						ui.Row(c).Gap(8).Children(func() {
-							if secondaryBtn(c, tk, icons.Rotate, "重新识别", loading).Clicked() {
+							if secondaryBtn(c, tk, icons.Rotate, a.T("ai.rerun"), loading).Clicked() {
 								runNow()
 							}
-							if primaryBtn(c, tk, icons.Copy, "复制结果", result == "").Clicked() {
+							if primaryBtn(c, tk, icons.Copy, a.T("ai.copy_result"), result == "").Clicked() {
 								mygo.Clipboard.WriteText(result)
-								a.ShowToast("已复制到剪贴板")
+								a.ShowToast(a.T("toast.copied"))
 							}
 						})
 					})

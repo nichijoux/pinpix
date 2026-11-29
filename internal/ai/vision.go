@@ -40,6 +40,25 @@ type Config struct {
 	Model   string `json:"model"`
 }
 
+// Profile represents a named OpenAI-compatible Vision API configuration so users
+// can maintain and switch between multiple providers (e.g. OpenAI, Qwen-VL, Gemini, Ollama).
+type Profile struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	BaseURL string `json:"base_url"`
+	APIKey  string `json:"api_key"`
+	Model   string `json:"model"`
+}
+
+// Config converts a Profile into an executable Vision Config.
+func (p Profile) Config() Config {
+	return Config{
+		BaseURL: p.BaseURL,
+		APIKey:  p.APIKey,
+		Model:   p.Model,
+	}
+}
+
 // Configured reports whether the user has set up an AI Vision endpoint.
 func (c Config) Configured() bool {
 	return strings.TrimSpace(c.BaseURL) != "" && strings.TrimSpace(c.Model) != ""

@@ -341,7 +341,7 @@ func (p *PinWindow) render(c *ui.Context) {
 		p.clickThrough = !p.clickThrough
 		p.win.SetIgnoreMouseEvents(p.clickThrough)
 		if p.clickThrough {
-			p.app.ShowToast("贴图已开启鼠标穿透")
+			p.app.ShowToast(p.app.T("toast.pin_passthrough"))
 		}
 	}
 
@@ -445,13 +445,13 @@ func (p *PinWindow) renderImagePin(c *ui.Context, root ui.Element, tk theme.Toke
 func (p *PinWindow) renderPinHoverBar(c *ui.Context, tk theme.Tokens, w float32) {
 	btn := func(ic *ui.SVG, tip string, active bool, fn func()) {
 		b := ui.Box(c).Size(24, 24).Radius(5).Justify(ui.Center).AlignItems(ui.Center).
-			Background(ifColor(active, tk.AccentSoft, ui.Transparent)).
+			Background(ifColor(active, tk.ToolbarActiveBg, ui.Transparent)).
 			Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(tip).Tooltip(tip).
 			Children(func() {
-				ui.Icon(c, ic).Size(13, 13).TextColor(ifColor(active, tk.Accent, tk.TextSecondary))
+				ui.Icon(c, ic).Size(13, 13).TextColor(ifColor(active, tk.ToolbarActiveText, tk.ToolbarText))
 			})
 		if !active && b.Hovered() {
-			b.Background(tk.SurfaceHover)
+			b.Background(tk.ToolbarHover)
 		}
 		if b.Clicked() {
 			fn()
@@ -461,36 +461,36 @@ func (p *PinWindow) renderPinHoverBar(c *ui.Context, tk theme.Tokens, w float32)
 	ui.Row(c).
 		Absolute().Top(6).Right(6).
 		Height(30).PaddingX(5).Gap(2).AlignItems(ui.Center).
-		Background(tk.ToolbarBg).Border(1, tk.Border).Radius(tk.RadiusMD).
-		Shadow(0, 4, 14, 0, tk.ShadowColor).
+		Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).Radius(tk.RadiusMD).
+		Shadow(0, 4, 14, 0, tk.ToolbarShadow).
 		Children(func() {
-			btn(icons.OCR, "贴图划词选字", p.selectMode, func() {
+			btn(icons.OCR, p.app.T("pin.select_text"), p.selectMode, func() {
 				p.selectMode = !p.selectMode
 				p.annotateMode = false
 				if p.selectMode {
 					p.ensureOCR()
 				}
 			})
-			btn(icons.ToolBrush, "在贴图上标注", p.annotateMode, func() {
+			btn(icons.ToolBrush, p.app.T("pin.annotate"), p.annotateMode, func() {
 				p.annotateMode = !p.annotateMode
 				p.selectMode = false
 				if p.annotateMode {
 					p.tool = canvas.ToolArrow
 				}
 			})
-			btn(icons.Translate, "AI 翻译", false, func() { p.app.OpenAIWindow(p.img, ai.TaskTranslate) })
-			btn(icons.Rotate, "旋转 90° (R)", false, func() {
+			btn(icons.Translate, p.app.T("ov.ai_translate"), false, func() { p.app.OpenAIWindow(p.img, ai.TaskTranslate) })
+			btn(icons.Rotate, p.app.T("pin.rotate"), false, func() {
 				p.rotation = (p.rotation + 90) % 360
 				p.rebuildBitmap()
 				p.applyWindowTransform()
 			})
-			btn(icons.FlipH, "水平翻转 (H)", p.flipH, func() {
+			btn(icons.FlipH, p.app.T("pin.flip_h"), p.flipH, func() {
 				p.flipH = !p.flipH
 				p.rebuildBitmap()
 			})
-			btn(icons.Copy, "复制", false, p.copySelectedOrWhole)
-			btn(icons.Save, "导出预览", false, func() { p.app.OpenExportPreview(p.img, p.anns) })
-			btn(icons.Close, "关闭 (双击)", false, func() { p.win.Close() })
+			btn(icons.Copy, p.app.T("home.copy"), false, p.copySelectedOrWhole)
+			btn(icons.Save, p.app.T("home.export_preview"), false, func() { p.app.OpenExportPreview(p.img, p.anns) })
+			btn(icons.Close, p.app.T("pin.close_tip"), false, func() { p.win.Close() })
 		})
 
 	// When OCR words are selected on the pinned image, show PixPin's Copy / Highlight / Wavy / Line / Strike mini-bar!
@@ -498,24 +498,24 @@ func (p *PinWindow) renderPinHoverBar(c *ui.Context, tk theme.Tokens, w float32)
 		ui.Row(c).
 			Absolute().Bottom(8).Left(8).
 			Height(30).PaddingX(8).Gap(6).AlignItems(ui.Center).
-			Background(tk.ToolbarBg).Border(1, tk.Border).Radius(tk.RadiusMD).
+			Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).Radius(tk.RadiusMD).
 			Children(func() {
 				action := func(lbl string, fn func()) {
 					b := ui.Row(c).Height(22).PaddingX(6).AlignItems(ui.Center).Radius(4).
 						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(lbl).
-						Children(func() { ui.Text(c, lbl).FontSize(11.5).TextColor(tk.Text) })
+						Children(func() { ui.Text(c, lbl).FontSize(11.5).TextColor(tk.ToolbarText) })
 					if b.Hovered() {
-						b.Background(tk.SurfaceHover)
+						b.Background(tk.ToolbarHover)
 					}
 					if b.Clicked() {
 						fn()
 					}
 				}
-				action("复制文字", p.copySelectedText)
-				action("荧光笔", func() { p.addMarkToSelection(MarkHighlight) })
-				action("波浪线", func() { p.addMarkToSelection(MarkWavy) })
-				action("直线", func() { p.addMarkToSelection(MarkUnderline) })
-				action("删除线", func() { p.addMarkToSelection(MarkStrike) })
+				action(p.app.T("pin.copy_text"), p.copySelectedText)
+				action(p.app.T("pin.mark_highlight"), func() { p.addMarkToSelection(MarkHighlight) })
+				action(p.app.T("pin.mark_wavy"), func() { p.addMarkToSelection(MarkWavy) })
+				action(p.app.T("pin.mark_underline"), func() { p.addMarkToSelection(MarkUnderline) })
+				action(p.app.T("pin.mark_strike"), func() { p.addMarkToSelection(MarkStrike) })
 			})
 	}
 }

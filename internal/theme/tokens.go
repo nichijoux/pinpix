@@ -50,12 +50,22 @@ type Tokens struct {
 	Danger       ui.Color
 	DangerSoft   ui.Color
 
-	// HUD & Overlay (macOS Screenshot.app dark frosted HUD)
-	Scrim       ui.Color
-	ToolbarBg   ui.Color
-	BadgeBg     ui.Color
-	BadgeText   ui.Color
-	ShadowColor ui.Color
+	// HUD & Floating Toolbar (dynamically adapts to Light or Dark UI theme)
+	Scrim             ui.Color
+	ToolbarBg         ui.Color
+	ToolbarBorder     ui.Color
+	ToolbarInnerRim   ui.Color
+	ToolbarText       ui.Color
+	ToolbarTextMuted  ui.Color
+	ToolbarHover      ui.Color
+	ToolbarActiveBg   ui.Color
+	ToolbarActiveText ui.Color
+	ToolbarDivider    ui.Color
+	ToolbarShadow     ui.Color
+	BadgeBg           ui.Color
+	BadgeBorder       ui.Color
+	BadgeText         ui.Color
+	ShadowColor       ui.Color
 
 	// Apple macOS Geometry
 	RadiusSM float32 // 6px: macOS push button / sidebar icon squircle
@@ -110,11 +120,21 @@ func Light() Tokens {
 		Danger:       ui.Hex("#FF3B30"),
 		DangerSoft:   ui.RGBA(255, 59, 48, 0.10),
 
-		Scrim:       ui.RGBA(0, 0, 0, 0.40),
-		ToolbarBg:   ui.RGBA(28, 28, 30, 0.92),
-		BadgeBg:     ui.RGBA(28, 28, 30, 0.88),
-		BadgeText:   ui.Hex("#F5F5F7"),
-		ShadowColor: ui.RGBA(0, 0, 0, 0.18),
+		Scrim:             ui.RGBA(0, 0, 0, 0.38),
+		ToolbarBg:         ui.RGBA(252, 252, 254, 0.96),
+		ToolbarBorder:     ui.RGBA(0, 0, 0, 0.13),
+		ToolbarInnerRim:   ui.RGBA(255, 255, 255, 0.92),
+		ToolbarText:       ui.Hex("#1D1D1F"),
+		ToolbarTextMuted:  ui.Hex("#515154"),
+		ToolbarHover:      ui.RGBA(0, 0, 0, 0.065),
+		ToolbarActiveBg:   ui.RGBA(0, 122, 255, 0.14),
+		ToolbarActiveText: ui.Hex("#007AFF"),
+		ToolbarDivider:    ui.RGBA(0, 0, 0, 0.10),
+		ToolbarShadow:     ui.RGBA(0, 0, 0, 0.18),
+		BadgeBg:           ui.RGBA(252, 252, 254, 0.95),
+		BadgeBorder:       ui.RGBA(0, 0, 0, 0.13),
+		BadgeText:         ui.Hex("#1D1D1F"),
+		ShadowColor:       ui.RGBA(0, 0, 0, 0.16),
 
 		RadiusSM: 6,
 		RadiusMD: 8,
@@ -169,11 +189,21 @@ func Dark() Tokens {
 		Danger:       ui.Hex("#FF453A"),
 		DangerSoft:   ui.RGBA(255, 69, 58, 0.16),
 
-		Scrim:       ui.RGBA(0, 0, 0, 0.56),
-		ToolbarBg:   ui.RGBA(30, 30, 32, 0.94),
-		BadgeBg:     ui.RGBA(28, 28, 30, 0.92),
-		BadgeText:   ui.Hex("#F5F5F7"),
-		ShadowColor: ui.RGBA(0, 0, 0, 0.44),
+		Scrim:             ui.RGBA(0, 0, 0, 0.56),
+		ToolbarBg:         ui.RGBA(32, 32, 35, 0.95),
+		ToolbarBorder:     ui.RGBA(255, 255, 255, 0.14),
+		ToolbarInnerRim:   ui.RGBA(255, 255, 255, 0.10),
+		ToolbarText:       ui.Hex("#F5F5F7"),
+		ToolbarTextMuted:  ui.RGBA(245, 245, 247, 0.78),
+		ToolbarHover:      ui.RGBA(255, 255, 255, 0.11),
+		ToolbarActiveBg:   ui.RGBA(255, 255, 255, 0.20),
+		ToolbarActiveText: ui.Hex("#FFFFFF"),
+		ToolbarDivider:    ui.RGBA(255, 255, 255, 0.14),
+		ToolbarShadow:     ui.RGBA(0, 0, 0, 0.42),
+		BadgeBg:           ui.RGBA(28, 28, 30, 0.94),
+		BadgeBorder:       ui.RGBA(255, 255, 255, 0.14),
+		BadgeText:         ui.Hex("#F5F5F7"),
+		ShadowColor:       ui.RGBA(0, 0, 0, 0.44),
 
 		RadiusSM: 6,
 		RadiusMD: 8,

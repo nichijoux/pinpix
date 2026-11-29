@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -14,6 +15,7 @@ import (
 	"pinpix/internal/barcode"
 	"pinpix/internal/canvas"
 	"pinpix/internal/export"
+	"pinpix/internal/i18n"
 	"pinpix/internal/icons"
 	"pinpix/internal/ocr"
 	"pinpix/internal/theme"
@@ -27,7 +29,7 @@ const (
 	tabAbout      = 4
 
 	// Strict Apple System Settings right-hand control alignment width.
-	settingControlW = float32(236)
+	settingControlW = float32(252)
 )
 
 // ShowPanel opens PinPix's native Apple macOS-style Control & Settings window.
@@ -134,7 +136,13 @@ func (a *App) renderPanel(c *ui.Context) {
 		}
 	}
 
-	tabTitles := [5]string{"快速开始", "常规与外观", "快捷键", "识别与 AI", "关于 PinPix"}
+	tabTitles := [5]string{
+		a.T("nav.quick_start"),
+		a.T("nav.general"),
+		a.T("nav.hotkeys"),
+		a.T("nav.ai"),
+		a.T("nav.about_title"),
+	}
 
 	ui.Row(c).Size(c.Size()).Background(tk.Bg).ObserveInput(func(ev ui.InputEvent) {
 		if a.recordingHotkeyID != "" && (ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputKeyUp) {
@@ -166,15 +174,15 @@ func (a *App) renderPanel(c *ui.Context) {
 
 				ui.Box(c).Height(10)
 
-				renderSidebarRow(tabQuickStart, "快速开始", icons.CaptureRect, tk.SystemBlue, false)
-				renderSidebarRow(tabGeneral, "常规与外观", icons.Settings, tk.SystemGray, false)
-				renderSidebarRow(tabHotkeys, "快捷键", icons.Keyboard, tk.SystemOrange, false)
-				renderSidebarRow(tabAI, "识别与 AI", icons.Sparkles, tk.SystemPurple, false)
+				renderSidebarRow(tabQuickStart, a.T("nav.quick_start"), icons.CaptureRect, tk.SystemBlue, false)
+				renderSidebarRow(tabGeneral, a.T("nav.general"), icons.Settings, tk.SystemGray, false)
+				renderSidebarRow(tabHotkeys, a.T("nav.hotkeys"), icons.Keyboard, tk.SystemOrange, false)
+				renderSidebarRow(tabAI, a.T("nav.ai"), icons.Sparkles, tk.SystemPurple, false)
 
 				ui.Spacer(c)
 
-				// Bottom anchored "关于" item (macOS System Settings General/About rhythm)
-				renderSidebarRow(tabAbout, "关于", icons.Info, tk.SystemIndigo, upd.HasUpdate)
+				// Bottom anchored "About" item
+				renderSidebarRow(tabAbout, a.T("nav.about"), icons.Info, tk.SystemIndigo, upd.HasUpdate)
 
 				ui.Box(c).Height(6)
 				ui.Box(c).Height(1).WidthPercent(100).Background(tk.Divider)
@@ -187,12 +195,12 @@ func (a *App) renderPanel(c *ui.Context) {
 					Justify(ui.SpaceBetween).
 					PaddingX(8).
 					Children(func() {
-						ui.Text(c, "版本 "+a.AppVersion()).FontSize(11).TextColor(tk.TextMuted)
+						ui.Text(c, a.T("app.version_prefix", a.AppVersion())).FontSize(11).TextColor(tk.TextMuted)
 						tIcon := icons.Moon
-						tLabel := "切换深色模式"
+						tLabel := a.T("theme.switch_dark")
 						if a.darkMode {
 							tIcon = icons.Sun
-							tLabel = "切换浅色模式"
+							tLabel = a.T("theme.switch_light")
 						}
 						tBtn := ui.Box(c).
 							Size(24, 24).
@@ -263,11 +271,11 @@ func (a *App) renderPanel(c *ui.Context) {
 }
 
 func (a *App) renderQuickStartTab(c *ui.Context, tk theme.Tokens) {
-	// 1. Calm, balanced 2x2 Apple Bento Capture Grid (no jarring giant blue banner)
+	// 1. Calm, balanced 2x2 Apple Bento Capture Grid
 	ui.Column(c).Gap(10).WidthPercent(100).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).PaddingX(4).WidthPercent(100).Children(func() {
-			ui.Text(c, "捕捉与贴图").FontSize(11.5).FontWeight(600).TextColor(tk.TextMuted)
-			ui.Text(c, "关闭窗口自动常驻托盘").FontSize(11).TextColor(tk.TextMuted)
+			ui.Text(c, a.T("home.section_capture")).FontSize(11.5).FontWeight(600).TextColor(tk.TextMuted)
+			ui.Text(c, a.T("home.tray_hint")).FontSize(11).TextColor(tk.TextMuted)
 		})
 
 		actions := []struct {
@@ -278,10 +286,10 @@ func (a *App) renderQuickStartTab(c *ui.Context, tk theme.Tokens) {
 			color    ui.Color
 			run      func()
 		}{
-			{"区域截图", "吸附窗口 · 原位标注", a.settings.Hotkeys.Capture, icons.CaptureRect, tk.SystemBlue, func() { a.hidePanelAnd(func() { a.StartCapture(canvas.ShapeRect) }) }},
-			{"滚动长截图", "自动拼接 · 智能裁剪", a.settings.Hotkeys.Scroll, icons.CaptureScroll, tk.SystemIndigo, func() { a.hidePanelAnd(func() { a.StartScrollCaptureFromOverlay() }) }},
-			{"录屏 & GIF", "MP4 · GIF · WebP", a.settings.Hotkeys.Record, icons.CaptureRecord, tk.SystemRed, func() { a.hidePanelAnd(func() { a.StartRecordFromOverlay() }) }},
-			{"贴图剪贴板", "图片 · 文字 · 色值", a.settings.Hotkeys.PinClipboard, icons.Pin, tk.SystemOrange, func() { a.PinFromClipboard() }},
+			{a.T("home.capture_rect"), a.T("home.capture_rect_sub"), a.settings.Hotkeys.Capture, icons.CaptureRect, tk.SystemBlue, func() { a.hidePanelAnd(func() { a.StartCapture(canvas.ShapeRect) }) }},
+			{a.T("home.capture_scroll"), a.T("home.capture_scroll_sub"), a.settings.Hotkeys.Scroll, icons.CaptureScroll, tk.SystemIndigo, func() { a.hidePanelAnd(func() { a.StartScrollCaptureFromOverlay() }) }},
+			{a.T("home.capture_record"), a.T("home.capture_record_sub"), a.settings.Hotkeys.Record, icons.CaptureRecord, tk.SystemRed, func() { a.hidePanelAnd(func() { a.StartRecordFromOverlay() }) }},
+			{a.T("home.pin_clipboard"), a.T("home.pin_clipboard_sub"), a.settings.Hotkeys.PinClipboard, icons.Pin, tk.SystemOrange, func() { a.PinFromClipboard() }},
 		}
 
 		for row := 0; row < 2; row++ {
@@ -329,10 +337,10 @@ func (a *App) renderQuickStartTab(c *ui.Context, tk theme.Tokens) {
 						ui.Box(c).Size(1, 18).Background(tk.Divider)
 					}
 				}
-				stripItem(icons.CaptureFull, "全屏截图", true, func() { a.hidePanelAnd(a.CaptureFullscreenNow) })
-				stripItem(icons.CaptureDelay, fmt.Sprintf("%d 秒延时", a.settings.DelaySeconds), true, func() { a.hidePanelAnd(a.StartDelayCapture) })
-				stripItem(icons.History, "恢复贴图", true, a.RestoreLastClosedPin)
-				stripItem(icons.QRCode, "二维码工具", false, func() { a.ShowBarcodeWindow(barcode.Result{}, true) })
+				stripItem(icons.CaptureFull, a.T("home.fullscreen"), true, func() { a.hidePanelAnd(a.CaptureFullscreenNow) })
+				stripItem(icons.CaptureDelay, a.T("home.delay_capture", a.settings.DelaySeconds), true, func() { a.hidePanelAnd(a.StartDelayCapture) })
+				stripItem(icons.History, a.T("home.restore_pin"), true, a.RestoreLastClosedPin)
+				stripItem(icons.QRCode, a.T("home.qrcode_tool"), false, func() { a.ShowBarcodeWindow(barcode.Result{}, true) })
 			})
 	})
 
@@ -343,9 +351,9 @@ func (a *App) renderQuickStartTab(c *ui.Context, tk theme.Tokens) {
 		a.mu.Unlock()
 
 		ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).PaddingX(4).WidthPercent(100).Children(func() {
-			ui.Textf(c, "最近截图 (%d)", len(hist)).FontSize(11.5).FontWeight(600).TextColor(tk.TextMuted)
+			ui.Text(c, a.T("home.recent_captures", len(hist))).FontSize(11.5).FontWeight(600).TextColor(tk.TextMuted)
 			if len(hist) > 0 {
-				if ghostBtn(c, tk, icons.Trash, "清空").Clicked() {
+				if ghostBtn(c, tk, icons.Trash, a.T("home.clear")).Clicked() {
 					a.mu.Lock()
 					a.history = nil
 					a.mu.Unlock()
@@ -365,7 +373,7 @@ func (a *App) renderQuickStartTab(c *ui.Context, tk theme.Tokens) {
 				Border(1, tk.Border).
 				Children(func() {
 					ui.Icon(c, icons.EmptyHistoryIllust).Size(76, 50).TextColor(tk.TextMuted)
-					ui.Textf(c, "按 %s 开始第一张截图", a.settings.Hotkeys.Capture).
+					ui.Text(c, a.T("home.empty_hint", a.settings.Hotkeys.Capture)).
 						FontSize(12).TextColor(tk.TextMuted)
 				})
 			return
@@ -390,8 +398,8 @@ func (a *App) renderQuickStartTab(c *ui.Context, tk theme.Tokens) {
 						Clip().
 						Children(func() {
 							thumb := ui.Box(c).Height(82).WidthPercent(100).Background(tk.SurfaceSubtle).
-								Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("贴图 " + item.Title).
-								Tooltip("点击贴到屏幕").
+								Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(a.T("home.pin_item_label", item.Title)).
+								Tooltip(a.T("home.click_to_pin")).
 								Draw(func(p *ui.Painter, r ui.Rect) {
 									if item.Thumb != nil {
 										p.Image(item.Thumb, r, ui.Contain)
@@ -408,7 +416,7 @@ func (a *App) renderQuickStartTab(c *ui.Context, tk theme.Tokens) {
 									ui.Textf(c, "%d×%d", item.Width, item.Height).FontSize(11).TextColor(tk.TextMuted)
 									ui.Row(c).Gap(2).Children(func() {
 										cp := ui.Box(c).Size(22, 22).Radius(5).Justify(ui.Center).AlignItems(ui.Center).
-											Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("复制").Tooltip("复制").
+											Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(a.T("home.copy")).Tooltip(a.T("home.copy")).
 											Children(func() { ui.Icon(c, icons.Copy).Size(12, 12).TextColor(tk.TextSecondary) })
 										if cp.Hovered() {
 											cp.Background(tk.SurfaceHover)
@@ -419,7 +427,7 @@ func (a *App) renderQuickStartTab(c *ui.Context, tk theme.Tokens) {
 											}
 										}
 										sv := ui.Box(c).Size(22, 22).Radius(5).Justify(ui.Center).AlignItems(ui.Center).
-											Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("导出预览").Tooltip("导出预览").
+											Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(a.T("home.export_preview")).Tooltip(a.T("home.export_preview")).
 											Children(func() { ui.Icon(c, icons.Save).Size(12, 12).TextColor(tk.TextSecondary) })
 										if sv.Hovered() {
 											sv.Background(tk.SurfaceHover)
@@ -439,8 +447,8 @@ func (a *App) renderQuickStartTab(c *ui.Context, tk theme.Tokens) {
 }
 
 func (a *App) renderGeneralTab(c *ui.Context, tk theme.Tokens) {
-	appleGroupedSection(c, tk, "外观", func() {
-		appleFormRow(c, tk, "主题外观", "", false, func() {
+	appleGroupedSection(c, tk, a.T("gen.section_appearance"), func() {
+		appleFormRow(c, tk, a.T("gen.theme"), a.T("gen.theme_sub"), true, func() {
 			themeIdx := 0
 			switch a.settings.Theme {
 			case ThemeLight:
@@ -448,7 +456,7 @@ func (a *App) renderGeneralTab(c *ui.Context, tk theme.Tokens) {
 			case ThemeDark:
 				themeIdx = 2
 			}
-			if appleSegmented(c, tk, &themeIdx, settingControlW, "自动", "浅色", "深色") {
+			if appleSegmented(c, tk, &themeIdx, settingControlW, a.T("gen.theme_auto"), a.T("gen.theme_light"), a.T("gen.theme_dark")) {
 				switch themeIdx {
 				case 1:
 					a.settings.Theme = ThemeLight
@@ -462,10 +470,33 @@ func (a *App) renderGeneralTab(c *ui.Context, tk theme.Tokens) {
 				a.invalidateAllWindows()
 			}
 		})
+
+		appleFormRow(c, tk, a.T("gen.language"), a.T("gen.language_sub"), false, func() {
+			langIdx := 0
+			switch i18n.Normalize(a.settings.Language) {
+			case i18n.LocaleZhCN:
+				langIdx = 1
+			case i18n.LocaleEn:
+				langIdx = 2
+			}
+			if appleSegmented(c, tk, &langIdx, settingControlW, a.T("gen.lang_auto"), a.T("gen.lang_zh"), a.T("gen.lang_en")) {
+				switch langIdx {
+				case 1:
+					a.settings.Language = string(i18n.LocaleZhCN)
+				case 2:
+					a.settings.Language = string(i18n.LocaleEn)
+				default:
+					a.settings.Language = string(i18n.LocaleAuto)
+				}
+				a.saveSettings()
+				a.rebuildTrayMenu()
+				a.invalidateAllWindows()
+			}
+		})
 	})
 
-	appleGroupedSection(c, tk, "导出与画面样式", func() {
-		appleFormRow(c, tk, "默认保存格式", "", true, func() {
+	appleGroupedSection(c, tk, a.T("gen.section_export"), func() {
+		appleFormRow(c, tk, a.T("gen.default_format"), "", true, func() {
 			fmts := []string{"png", "jpg", "webp", "pdf"}
 			idx := 0
 			for i, f := range fmts {
@@ -479,7 +510,7 @@ func (a *App) renderGeneralTab(c *ui.Context, tk theme.Tokens) {
 			}
 		})
 
-		appleFormRow(c, tk, "圆角半径", "", true, func() {
+		appleFormRow(c, tk, a.T("gen.corner_radius"), "", true, func() {
 			ui.Row(c).Width(settingControlW).AlignItems(ui.Center).Gap(10).Children(func() {
 				rVal := float64(a.settings.CornerRadius)
 				if ui.Slider(c, &rVal, 0, 28).Grow(1).Changed() {
@@ -490,7 +521,7 @@ func (a *App) renderGeneralTab(c *ui.Context, tk theme.Tokens) {
 			})
 		})
 
-		appleFormRow(c, tk, "阴影外扩", "", true, func() {
+		appleFormRow(c, tk, a.T("gen.shadow_size"), "", true, func() {
 			ui.Row(c).Width(settingControlW).AlignItems(ui.Center).Gap(10).Children(func() {
 				sVal := float64(a.settings.ShadowSize)
 				if ui.Slider(c, &sVal, 0, 36).Grow(1).Changed() {
@@ -501,35 +532,40 @@ func (a *App) renderGeneralTab(c *ui.Context, tk theme.Tokens) {
 			})
 		})
 
-		appleFormRow(c, tk, "默认保存目录", "", true, func() {
-			if ui.TextInput(c, &a.settings.SaveDir).Width(settingControlW).Changed() {
-				a.saveSettings()
-			}
+		appleFormRow(c, tk, a.T("gen.save_dir"), "", true, func() {
+			ui.Row(c).Width(settingControlW).Gap(6).AlignItems(ui.Center).Children(func() {
+				if ui.TextInput(c, &a.settings.SaveDir).Grow(1).Changed() {
+					a.saveSettings()
+				}
+				if secondaryBtn(c, tk, icons.Folder, a.T("gen.browse"), false).Clicked() {
+					a.pickSaveDirectory()
+				}
+			})
 		})
 
-		appleFormRow(c, tk, "默认水印文字", "", false, func() {
+		appleFormRow(c, tk, a.T("gen.watermark"), "", false, func() {
 			if ui.TextInput(c, &a.settings.WatermarkText).Width(settingControlW).Changed() {
 				a.saveSettings()
 			}
 		})
 	})
 
-	appleGroupedSection(c, tk, "长截图与录屏", func() {
-		appleFormRow(c, tk, "往回滚动自动裁剪", "回滚时自动裁掉尾部多余拼接", true, func() {
+	appleGroupedSection(c, tk, a.T("gen.section_scroll_rec"), func() {
+		appleFormRow(c, tk, a.T("gen.auto_crop_scroll"), a.T("gen.auto_crop_scroll_sub"), true, func() {
 			ui.Row(c).Width(settingControlW).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 				if ui.Switch(c, &a.settings.AutoCropScroll).Changed() {
 					a.saveSettings()
 				}
 			})
 		})
-		appleFormRow(c, tk, "录屏显示按键与点击", "录制教程时自动叠加热键与点击波纹", true, func() {
+		appleFormRow(c, tk, a.T("gen.record_inputs"), a.T("gen.record_inputs_sub"), true, func() {
 			ui.Row(c).Width(settingControlW).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 				if ui.Switch(c, &a.settings.RecordInputs).Changed() {
 					a.saveSettings()
 				}
 			})
 		})
-		appleFormRow(c, tk, "录屏帧率", "", false, func() {
+		appleFormRow(c, tk, a.T("gen.record_fps"), "", false, func() {
 			ui.Row(c).Width(settingControlW).AlignItems(ui.Center).Gap(10).Children(func() {
 				fps := float64(a.settings.RecordFPS)
 				if ui.Slider(c, &fps, 10, 30).Grow(1).Changed() {
@@ -541,33 +577,40 @@ func (a *App) renderGeneralTab(c *ui.Context, tk theme.Tokens) {
 		})
 	})
 
-	appleGroupedSection(c, tk, "配置同步与备份", func() {
-		appleFormRow(c, tk, "云盘同步路径", "支持 OneDrive / iCloud Drive 本地文件夹", true, func() {
-			if ui.TextInput(c, &a.settings.SyncPath).Width(settingControlW).Changed() {
-				a.saveSettings()
-			}
+	appleGroupedSection(c, tk, a.T("gen.section_sync"), func() {
+		appleFormRow(c, tk, a.T("gen.sync_path"), a.T("gen.sync_path_sub"), true, func() {
+			ui.Row(c).Width(settingControlW).Gap(6).AlignItems(ui.Center).Children(func() {
+				if ui.TextInput(c, &a.settings.SyncPath).Grow(1).Changed() {
+					a.saveSettings()
+				}
+				if secondaryBtn(c, tk, icons.Folder, a.T("gen.browse"), false).Clicked() {
+					a.pickSyncDirectory()
+				}
+			})
 		})
-		appleFormRow(c, tk, "导入或导出设置", "", false, func() {
+		appleFormRow(c, tk, a.T("gen.import_export"), "", false, func() {
 			ui.Row(c).Width(settingControlW).Justify(ui.End).Gap(8).Children(func() {
-				if secondaryBtn(c, tk, nil, "导出配置…", false).Clicked() {
+				if secondaryBtn(c, tk, nil, a.T("gen.export_cfg"), false).Clicked() {
 					go func() {
 						p, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-							Title:       "导出 PinPix 配置",
+							Parent:      a.panelWin,
+							Title:       a.T("gen.export_cfg_title"),
 							DefaultPath: "pinpix-settings.json",
 							Filters:     []mygo.FileFilter{{Name: "JSON", Extensions: []string{"json"}}},
 						})
 						if err == nil && p != "" {
 							if raw, err := json.MarshalIndent(a.settings, "", "  "); err == nil {
 								_ = os.WriteFile(p, raw, 0o644)
-								a.ShowToast("配置已导出")
+								a.ShowToast(a.T("toast.config_exported"))
 							}
 						}
 					}()
 				}
-				if secondaryBtn(c, tk, nil, "导入配置…", false).Clicked() {
+				if secondaryBtn(c, tk, nil, a.T("gen.import_cfg"), false).Clicked() {
 					go func() {
 						files, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-							Title:   "导入 PinPix 配置",
+							Parent:  a.panelWin,
+							Title:   a.T("gen.import_cfg_title"),
 							Filters: []mygo.FileFilter{{Name: "JSON", Extensions: []string{"json"}}},
 						})
 						if err == nil && len(files) > 0 {
@@ -579,7 +622,7 @@ func (a *App) renderGeneralTab(c *ui.Context, tk theme.Tokens) {
 								a.registerHotkeys()
 								a.rebuildTrayMenu()
 								a.invalidateAllWindows()
-								a.ShowToast("配置已导入并生效")
+								a.ShowToast(a.T("toast.config_imported"))
 							})
 						}
 					}()
@@ -589,20 +632,75 @@ func (a *App) renderGeneralTab(c *ui.Context, tk theme.Tokens) {
 	})
 }
 
+func (a *App) pickSaveDirectory() {
+	if !mygo.App.IsReady() {
+		return
+	}
+	cur := strings.TrimSpace(a.settings.SaveDir)
+	title := a.T("gen.choose_save_dir")
+	go func() {
+		dirs, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:            a.panelWin,
+			Title:             title,
+			DefaultPath:       cur,
+			Directory:         true,
+			CreateDirectories: true,
+		})
+		if err == nil && len(dirs) > 0 && strings.TrimSpace(dirs[0]) != "" {
+			chosen := dirs[0]
+			mygo.RunOnMain(func() {
+				a.settings.SaveDir = chosen
+				a.saveSettings()
+				a.invalidateAllWindows()
+				a.ShowToast(a.T("toast.save_dir_updated"))
+			})
+		}
+	}()
+}
+
+func (a *App) pickSyncDirectory() {
+	if !mygo.App.IsReady() {
+		return
+	}
+	cur := strings.TrimSpace(a.settings.SyncPath)
+	if cur != "" && filepath.Ext(cur) != "" {
+		cur = filepath.Dir(cur)
+	}
+	title := a.T("gen.choose_sync_dir")
+	go func() {
+		dirs, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:            a.panelWin,
+			Title:             title,
+			DefaultPath:       cur,
+			Directory:         true,
+			CreateDirectories: true,
+		})
+		if err == nil && len(dirs) > 0 && strings.TrimSpace(dirs[0]) != "" {
+			chosen := dirs[0]
+			mygo.RunOnMain(func() {
+				a.settings.SyncPath = chosen
+				a.saveSettings()
+				a.invalidateAllWindows()
+				a.ShowToast(a.T("toast.sync_path_updated"))
+			})
+		}
+	}()
+}
+
 func (a *App) renderHotkeysTab(c *ui.Context, tk theme.Tokens) {
-	appleGroupedSection(c, tk, "全局快捷键（点击右侧按键框后直接按下组合键，Backspace 清除）", func() {
+	appleGroupedSection(c, tk, a.T("hk.section_title"), func() {
 		rows := []struct {
 			id    string
 			label string
 			val   *string
 		}{
-			{"capture", "区域截图", &a.settings.Hotkeys.Capture},
-			{"pin", "贴图剪贴板内容", &a.settings.Hotkeys.PinClipboard},
-			{"restore", "恢复上次关闭的贴图", &a.settings.Hotkeys.RestorePin},
-			{"scroll", "滚动长截图", &a.settings.Hotkeys.Scroll},
-			{"record", "录屏 & GIF", &a.settings.Hotkeys.Record},
-			{"fullscreen", "全屏截图", &a.settings.Hotkeys.Fullscreen},
-			{"delay", "延时截图", &a.settings.Hotkeys.DelayCapture},
+			{"capture", a.T("hk.capture"), &a.settings.Hotkeys.Capture},
+			{"pin", a.T("hk.pin_clipboard"), &a.settings.Hotkeys.PinClipboard},
+			{"restore", a.T("hk.restore_pin"), &a.settings.Hotkeys.RestorePin},
+			{"scroll", a.T("hk.scroll"), &a.settings.Hotkeys.Scroll},
+			{"record", a.T("hk.record"), &a.settings.Hotkeys.Record},
+			{"fullscreen", a.T("hk.fullscreen"), &a.settings.Hotkeys.Fullscreen},
+			{"delay", a.T("hk.delay"), &a.settings.Hotkeys.DelayCapture},
 		}
 		for i, r := range rows {
 			appleFormRow(c, tk, r.label, "", i < len(rows)-1, func() {
@@ -612,7 +710,7 @@ func (a *App) renderHotkeysTab(c *ui.Context, tk theme.Tokens) {
 	})
 
 	ui.Row(c).WidthPercent(100).Justify(ui.End).Children(func() {
-		if secondaryBtn(c, tk, nil, "恢复默认快捷键", false).Clicked() {
+		if secondaryBtn(c, tk, nil, a.T("hk.reset_default"), false).Clicked() {
 			if a.recordingHotkeyID != "" {
 				a.stopHotkeyRecording(false)
 			}
@@ -620,7 +718,7 @@ func (a *App) renderHotkeysTab(c *ui.Context, tk theme.Tokens) {
 			a.saveSettings()
 			a.registerHotkeys()
 			a.rebuildTrayMenu()
-			a.ShowToast("已恢复默认快捷键")
+			a.ShowToast(a.T("toast.hk_reset"))
 		}
 	})
 }
@@ -641,9 +739,9 @@ func (a *App) renderAITab(c *ui.Context, tk theme.Tokens) {
 		engIdx = 1
 	}
 
-	appleGroupedSection(c, tk, "本地离线 OCR 引擎（全离线运行 · 不上传数据）", func() {
-		appleFormRow(c, tk, "识别引擎", "", true, func() {
-			if appleSegmented(c, tk, &engIdx, settingControlW, "系统原生", "PP-OCRv6 高精度") {
+	appleGroupedSection(c, tk, a.T("ai.section_ocr"), func() {
+		appleFormRow(c, tk, a.T("ai.ocr_engine"), "", true, func() {
+			if appleSegmented(c, tk, &engIdx, settingControlW, a.T("ai.ocr_system"), a.T("ai.ocr_ppocr")) {
 				if engIdx == 1 {
 					a.settings.OCREngine = string(ocr.EnginePPOCRv6)
 					if !ppInstalled && !downloading {
@@ -657,67 +755,165 @@ func (a *App) renderAITab(c *ui.Context, tk theme.Tokens) {
 		})
 
 		// PP-OCRv6 model management row inside macOS grouped card
-		sub := "中英混排与代码识别精度最佳 · ModelScope 国内高速源（约 35 MB）"
+		sub := a.T("ai.ppocr_default_sub")
 		if ppInstalled {
-			sub = fmt.Sprintf("已安装并通过 SHA256 校验（%s）· 闲置 60s 自动卸载释放内存", export.FormatBytes(int(ppSize)))
+			sub = a.T("ai.ppocr_ready_sub", export.FormatBytes(int(ppSize)))
 		} else if dlErr != "" {
 			sub = dlErr
 		}
-		appleFormRow(c, tk, "PP-OCRv6 中文离线模型", sub, true, func() {
+		appleFormRow(c, tk, a.T("ai.ppocr_title"), sub, true, func() {
 			if downloading {
 				ui.Row(c).Width(settingControlW).AlignItems(ui.Center).Gap(8).Children(func() {
 					ui.Column(c).Grow(1).Gap(4).Children(func() {
 						ui.Text(c, dlMsg).SingleLine().FontSize(10.5).TextColor(tk.Accent)
 						ui.Progress(c, dlPct/100.0).WidthPercent(100)
 					})
-					if secondaryBtn(c, tk, nil, "取消", false).Clicked() {
+					if secondaryBtn(c, tk, nil, a.T("ai.cancel"), false).Clicked() {
 						a.CancelPPOCRDownload()
 					}
 				})
 			} else if ppInstalled {
 				ui.Row(c).Width(settingControlW).Justify(ui.End).Children(func() {
-					if dangerBtn(c, tk, nil, "移除模型", false).Clicked() {
+					if dangerBtn(c, tk, nil, a.T("ai.remove_model"), false).Clicked() {
 						a.UninstallPPOCR()
 					}
 				})
 			} else {
 				ui.Row(c).Width(settingControlW).Justify(ui.End).Children(func() {
-					if primaryBtn(c, tk, icons.Download, "下载引擎", false).Clicked() {
+					if primaryBtn(c, tk, icons.Download, a.T("ai.download_engine"), false).Clicked() {
 						a.StartPPOCRDownload()
 					}
 				})
 			}
 		})
 
-		appleFormRow(c, tk, "自动打码敏感词", "多个词用逗号分隔，本地自动识别遮挡", false, func() {
+		appleFormRow(c, tk, a.T("ai.redact_keywords"), a.T("ai.redact_sub"), false, func() {
 			if ui.TextInput(c, &a.settings.RedactKeywords).Width(settingControlW).Changed() {
 				a.saveSettings()
 			}
 		})
 	})
 
-	appleGroupedSection(c, tk, "AI 视觉接口（支持 OpenAI / Gemini / Qwen-VL / 本地 Ollama）", func() {
-		appleFormRow(c, tk, "API Base URL", "", true, func() {
-			if ui.TextInput(c, &a.settings.AI.BaseURL).Width(settingControlW).Changed() {
-				a.saveSettings()
-			}
+	// Multi-Profile AI Vision Configuration Section
+	a.settings.EnsureAIProfiles()
+	labels, idByLabel, selectedLabel := buildAIProfileOptions(a.settings.AIProfiles, a.settings.ActiveAIProfileID)
+	prof := a.settings.ActiveAIProfile()
+
+	appleGroupedSection(c, tk, a.T("ai.section_vision"), func() {
+		appleFormRow(c, tk, a.T("ai.active_profile"), a.T("ai.profile_count", len(a.settings.AIProfiles)), true, func() {
+			ui.Row(c).Width(settingControlW).Gap(6).AlignItems(ui.Center).Children(func() {
+				if ui.Select(c, &selectedLabel, labels).Grow(1).Changed() {
+					if id, ok := idByLabel[selectedLabel]; ok {
+						a.settings.ActiveAIProfileID = id
+						a.settings.EnsureAIProfiles()
+						a.saveSettings()
+					}
+				}
+				// Add Profile icon push button
+				addBtn := ui.Box(c).
+					Size(26, 26).Radius(6).Justify(ui.Center).AlignItems(ui.Center).
+					Background(ifColor(tk.Dark, ui.Hex("#3A3A3D"), ui.Hex("#FFFFFF"))).
+					Border(1, tk.BorderStrong).
+					Cursor(ui.CursorPointer).Role(ui.RoleButton).
+					Label(a.T("ai.add_profile")).Tooltip(a.T("ai.add_profile")).
+					Children(func() {
+						ui.Icon(c, icons.Plus).Size(13, 13).TextColor(tk.Text)
+					})
+				if addBtn.Hovered() {
+					addBtn.Background(tk.SurfaceHover)
+				}
+				if addBtn.Clicked() {
+					newName := a.T("ai.new_profile_name", len(a.settings.AIProfiles)+1)
+					a.settings.AddAIProfile(newName)
+					a.saveSettings()
+					a.ShowToast(a.T("toast.ai_profile_added"))
+				}
+
+				// Delete Profile icon push button (disabled when only 1 profile remains)
+				canDel := len(a.settings.AIProfiles) > 1
+				delBtn := ui.Box(c).
+					Size(26, 26).Radius(6).Justify(ui.Center).AlignItems(ui.Center).
+					Background(ifColor(tk.Dark, ui.Hex("#3A3A3D"), ui.Hex("#FFFFFF"))).
+					Border(1, tk.BorderStrong).
+					Cursor(ui.CursorPointer).Role(ui.RoleButton).
+					Label(a.T("ai.delete_profile")).Tooltip(a.T("ai.delete_profile")).
+					Disabled(!canDel).
+					Children(func() {
+						col := tk.Danger
+						if !canDel {
+							col = tk.TextMuted
+						}
+						ui.Icon(c, icons.Trash).Size(12.5, 12.5).TextColor(col)
+					})
+				if canDel && delBtn.Hovered() {
+					delBtn.Background(tk.DangerSoft).BorderColor(tk.Danger.Alpha(0.35))
+				}
+				if canDel && delBtn.Clicked() {
+					if a.settings.DeleteAIProfile(a.settings.ActiveAIProfileID) {
+						a.saveSettings()
+						a.ShowToast(a.T("toast.ai_profile_deleted"))
+					}
+				}
+			})
 		})
-		appleFormRow(c, tk, "API Key", "", true, func() {
-			if ui.TextInput(c, &a.settings.AI.APIKey).Width(settingControlW).Changed() {
-				a.saveSettings()
-			}
-		})
-		appleFormRow(c, tk, "视觉模型名称", "", true, func() {
-			if ui.TextInput(c, &a.settings.AI.Model).Width(settingControlW).Changed() {
-				a.saveSettings()
-			}
-		})
-		appleFormRow(c, tk, "默认翻译语言", "", false, func() {
+
+		if prof != nil {
+			appleFormRow(c, tk, a.T("ai.profile_name"), "", true, func() {
+				if ui.TextInput(c, &prof.Name).Width(settingControlW).Changed() {
+					a.saveSettings()
+				}
+			})
+			appleFormRow(c, tk, a.T("ai.base_url"), "", true, func() {
+				if ui.TextInput(c, &prof.BaseURL).Width(settingControlW).Changed() {
+					a.settings.AI = prof.Config()
+					a.saveSettings()
+				}
+			})
+			appleFormRow(c, tk, a.T("ai.api_key"), "", true, func() {
+				if ui.TextInput(c, &prof.APIKey).Width(settingControlW).Changed() {
+					a.settings.AI = prof.Config()
+					a.saveSettings()
+				}
+			})
+			appleFormRow(c, tk, a.T("ai.model_name"), "", true, func() {
+				if ui.TextInput(c, &prof.Model).Width(settingControlW).Changed() {
+					a.settings.AI = prof.Config()
+					a.saveSettings()
+				}
+			})
+		}
+
+		appleFormRow(c, tk, a.T("ai.target_lang"), "", false, func() {
 			if ui.Select(c, &a.settings.TargetLang, ai.SupportedLanguages).Width(settingControlW).Changed() {
 				a.saveSettings()
 			}
 		})
 	})
+}
+
+func buildAIProfileOptions(profiles []ai.Profile, activeID string) (labels []string, idByLabel map[string]string, selected string) {
+	idByLabel = make(map[string]string, len(profiles))
+	seen := make(map[string]int, len(profiles))
+	for i, p := range profiles {
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			name = fmt.Sprintf("AI %d", i+1)
+		}
+		seen[name]++
+		lbl := name
+		if seen[name] > 1 {
+			lbl = fmt.Sprintf("%s (%d)", name, seen[name])
+		}
+		labels = append(labels, lbl)
+		idByLabel[lbl] = p.ID
+		if p.ID == activeID {
+			selected = lbl
+		}
+	}
+	if selected == "" && len(labels) > 0 {
+		selected = labels[0]
+	}
+	return labels, idByLabel, selected
 }
 
 func (a *App) renderAboutTab(c *ui.Context, tk theme.Tokens) {
@@ -740,38 +936,38 @@ func (a *App) renderAboutTab(c *ui.Context, tk theme.Tokens) {
 				ui.Column(c).Grow(1).Gap(4).Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, "PinPix").FontSize(18).FontWeight(700).TextColor(tk.Text)
-						ui.Text(c, "版本 "+a.AppVersion()).FontSize(12).TextColor(tk.TextMuted)
+						ui.Text(c, a.T("app.version_prefix", a.AppVersion())).FontSize(12).TextColor(tk.TextMuted)
 					})
-					ui.Text(c, "轻盈、克制、全能的 Windows 原生截屏与贴图工具").FontSize(12.5).TextColor(tk.TextSecondary)
-					ui.Text(c, "纯 Go + Direct3D 11 打造 · 单文件约 15 MB · 零 WebView · 零广告").FontSize(11).TextColor(tk.TextMuted)
+					ui.Text(c, a.T("about.tagline")).FontSize(12.5).TextColor(tk.TextSecondary)
+					ui.Text(c, a.T("about.tech_summary")).FontSize(11).TextColor(tk.TextMuted)
 				})
 			})
 			ui.Icon(c, icons.AboutHeroIllust).Size(108, 68).TextColor(tk.Accent)
 		})
 
 	// Software Update Grouped Section
-	appleGroupedSection(c, tk, "软件更新", func() {
-		appleFormRow(c, tk, "自动检查更新", "启动与后台静默检测新版本", true, func() {
+	appleGroupedSection(c, tk, a.T("about.section_update"), func() {
+		appleFormRow(c, tk, a.T("about.auto_check"), a.T("about.auto_check_sub"), true, func() {
 			ui.Row(c).Width(settingControlW).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 				if ui.Switch(c, &a.settings.AutoCheckUpdates).Changed() {
 					a.saveSettings()
 				}
 			})
 		})
-		appleFormRow(c, tk, "GitHub 发行仓库", "填写 owner/repo 以启用自动更新检测", true, func() {
+		appleFormRow(c, tk, a.T("about.update_repo"), a.T("about.update_repo_sub"), true, func() {
 			if ui.TextInput(c, &a.settings.UpdateRepo).Width(settingControlW).Changed() {
 				a.saveSettings()
 			}
 		})
-		statusSub := "当前已是最新版本"
+		statusSub := a.T("about.up_to_date")
 		if upd.ErrorMsg != "" {
 			statusSub = upd.ErrorMsg
 		} else if upd.HasUpdate {
-			statusSub = fmt.Sprintf("发现新版本 v%s（当前 v%s）", upd.LatestVer, a.AppVersion())
+			statusSub = a.T("about.update_found", upd.LatestVer, a.AppVersion())
 		} else if upd.StatusMsg != "" {
 			statusSub = upd.StatusMsg
 		}
-		appleFormRow(c, tk, "版本状态", statusSub, false, func() {
+		appleFormRow(c, tk, a.T("about.version_status"), statusSub, false, func() {
 			if upd.Downloading {
 				ui.Row(c).Width(settingControlW).AlignItems(ui.Center).Gap(8).Children(func() {
 					ui.Progress(c, upd.DownloadPct/100.0).Grow(1)
@@ -780,11 +976,11 @@ func (a *App) renderAboutTab(c *ui.Context, tk theme.Tokens) {
 			} else {
 				ui.Row(c).Width(settingControlW).Justify(ui.End).Gap(8).Children(func() {
 					if upd.HasUpdate {
-						if primaryBtn(c, tk, icons.Download, "立即更新", false).Clicked() {
+						if primaryBtn(c, tk, icons.Download, a.T("about.update_now"), false).Clicked() {
 							a.InstallAvailableUpdate()
 						}
 					}
-					if secondaryBtn(c, tk, nil, ifStr(upd.Checking, "检测中…", "检查更新"), upd.Checking).Clicked() {
+					if secondaryBtn(c, tk, nil, ifStr(upd.Checking, a.T("about.checking"), a.T("about.check_updates")), upd.Checking).Clicked() {
 						a.CheckForUpdates(false)
 					}
 				})
@@ -793,22 +989,22 @@ func (a *App) renderAboutTab(c *ui.Context, tk theme.Tokens) {
 	})
 
 	// Capabilities & Runtime Info Grouped Section
-	appleGroupedSection(c, tk, "架构与核心能力", func() {
-		appleFormRow(c, tk, "渲染引擎", "Direct3D 11 原生渲染，零 WebView / Electron 负担", true, func() {
+	appleGroupedSection(c, tk, a.T("about.section_arch"), func() {
+		appleFormRow(c, tk, a.T("about.render_engine"), a.T("about.render_sub"), true, func() {
 			ui.Text(c, "Pure Go 1.27 · MyGo").FontSize(12).TextColor(tk.TextMuted)
 		})
-		appleFormRow(c, tk, "离线 OCR 引擎", "支持原生 WinRT 与可选高精度 PP-OCRv6（ONNX）", true, func() {
+		appleFormRow(c, tk, a.T("about.ocr_engine"), a.T("about.ocr_sub"), true, func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, ocr.NormalizeEngine(a.settings.OCREngine).DisplayName()).FontSize(12).TextColor(tk.TextMuted)
-				if secondaryBtn(c, tk, nil, "管理", false).Clicked() {
+				if secondaryBtn(c, tk, nil, a.T("about.manage"), false).Clicked() {
 					a.panelTab = tabAI
 				}
 			})
 		})
-		appleFormRow(c, tk, "配置与数据目录", filepath.Dir(a.settingsPath), false, func() {
-			if secondaryBtn(c, tk, nil, "复制路径", false).Clicked() {
+		appleFormRow(c, tk, a.T("about.config_dir"), filepath.Dir(a.settingsPath), false, func() {
+			if secondaryBtn(c, tk, nil, a.T("about.copy_path"), false).Clicked() {
 				mygo.Clipboard.WriteText(filepath.Dir(a.settingsPath))
-				a.ShowToast("已复制配置目录路径")
+				a.ShowToast(a.T("toast.path_copied"))
 			}
 		})
 	})

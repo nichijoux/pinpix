@@ -180,10 +180,10 @@ func (s *scrollSession) renderPreview(c *ui.Context) {
 	s.mu.Unlock()
 
 	ui.Column(c).Size(w, h).Padding(10).Gap(8).
-		Background(tk.ToolbarBg).Border(1, tk.Border).Radius(tk.RadiusLG).
+		Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).Radius(tk.RadiusLG).
 		Children(func() {
 			ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).WidthPercent(100).Children(func() {
-				ui.Text(c, "实时预览").FontSize(12).FontWeight(600).TextColor(tk.Text)
+				ui.Text(c, s.app.T("scroll.live_preview")).FontSize(12).FontWeight(600).TextColor(tk.ToolbarText)
 				ui.Textf(c, "%d × %d", tw, th).FontSize(11).TextColor(tk.Accent)
 			})
 			ui.Box(c).Grow(1).WidthPercent(100).Radius(6).Background(tk.SurfaceSubtle).Clip().
@@ -209,14 +209,14 @@ func (s *scrollSession) renderBar(c *ui.Context) {
 
 	pill := func(lbl string, active bool, fn func()) {
 		b := ui.Row(c).Height(28).PaddingX(9).AlignItems(ui.Center).Radius(tk.RadiusSM).
-			Background(ifColor(active, tk.AccentSoft, ui.Transparent)).
+			Background(ifColor(active, tk.ToolbarActiveBg, ui.Transparent)).
 			Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(lbl).
 			Children(func() {
 				ui.Text(c, lbl).FontSize(12).FontWeight(ifInt(active, 600, 400)).
-					TextColor(ifColor(active, tk.Accent, tk.TextSecondary))
+					TextColor(ifColor(active, tk.ToolbarActiveText, tk.ToolbarTextMuted))
 			})
 		if !active && b.Hovered() {
-			b.Background(tk.SurfaceHover)
+			b.Background(tk.ToolbarHover)
 		}
 		if b.Clicked() {
 			fn()
@@ -224,14 +224,14 @@ func (s *scrollSession) renderBar(c *ui.Context) {
 	}
 
 	ui.Row(c).Size(w, h).PaddingX(8).Gap(4).AlignItems(ui.Center).Justify(ui.Center).
-		Background(tk.ToolbarBg).Border(1, tk.Border).Radius(tk.RadiusLG).
+		Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).Radius(tk.RadiusLG).
 		Children(func() {
-			pill(ifStr(auto, "停止滚动", "自动滚动"), auto, func() {
+			pill(ifStr(auto, s.app.T("scroll.stop_auto"), s.app.T("scroll.start_auto")), auto, func() {
 				s.mu.Lock()
 				s.autoScroll = !s.autoScroll
 				s.mu.Unlock()
 			})
-			pill(ifStr(horiz, "水平拼接", "垂直拼接"), horiz, func() {
+			pill(ifStr(horiz, s.app.T("scroll.horizontal"), s.app.T("scroll.vertical")), horiz, func() {
 				s.mu.Lock()
 				if s.dir == stitch.Vertical {
 					s.dir = stitch.Horizontal
@@ -241,20 +241,20 @@ func (s *scrollSession) renderBar(c *ui.Context) {
 				s.stitcher = stitch.New(s.dir, s.autoCrop)
 				s.mu.Unlock()
 			})
-			pill("自动裁剪", ac, func() {
+			pill(s.app.T("scroll.auto_crop"), ac, func() {
 				s.mu.Lock()
 				s.autoCrop = !s.autoCrop
 				s.stitcher.SetAutoCrop(s.autoCrop)
 				s.mu.Unlock()
 			})
-			pill("裁顶+24", false, func() {
+			pill(s.app.T("scroll.crop_top"), false, func() {
 				s.mu.Lock()
 				s.cropTop += 24
 				s.stitcher.SetManualCrop(s.cropTop, s.cropBot)
 				s.refreshPreviewLocked()
 				s.mu.Unlock()
 			})
-			pill("裁底+24", false, func() {
+			pill(s.app.T("scroll.crop_bottom"), false, func() {
 				s.mu.Lock()
 				s.cropBot += 24
 				s.stitcher.SetManualCrop(s.cropTop, s.cropBot)

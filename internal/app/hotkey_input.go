@@ -37,7 +37,7 @@ func formatKeyEvent(ev ui.InputEvent) (accel string, preview string, complete bo
 	}
 
 	if len(mods) == 0 && !isFnKey {
-		return "", "", false, "请搭配 Ctrl / Alt / Shift 或使用 F1–F12"
+		return "", "", false, "hk.need_mod_hint"
 	}
 
 	parts := append(mods, keyName)
@@ -143,12 +143,12 @@ func (a *App) handleHotkeyRecorderEvent(ev ui.InputEvent) bool {
 			a.saveSettings()
 			a.registerHotkeys()
 			a.rebuildTrayMenu()
-			a.ShowToast("已清除快捷键绑定")
+			a.ShowToast(a.T("toast.hk_cleared"))
 			return true
 		}
-		accel, preview, complete, hint := formatKeyEvent(ev)
-		if hint != "" {
-			a.recordingHint = hint
+		accel, preview, complete, hintKey := formatKeyEvent(ev)
+		if hintKey != "" {
+			a.recordingHint = a.T(hintKey)
 			a.recordingPreview = ""
 			return true
 		}
@@ -164,7 +164,7 @@ func (a *App) handleHotkeyRecorderEvent(ev ui.InputEvent) bool {
 		a.saveSettings()
 		a.registerHotkeys()
 		a.rebuildTrayMenu()
-		a.ShowToast("已绑定快捷键 " + accel)
+		a.ShowToast(a.T("toast.hk_bound", accel))
 		return true
 
 	case ui.InputKeyUp:
@@ -204,7 +204,7 @@ func (a *App) appleHotkeyRecorder(c *ui.Context, tk theme.Tokens, id, label stri
 		Focusable().
 		Cursor(ui.CursorPointer).
 		Role(ui.RoleButton).
-		Label("设置" + label + "快捷键").
+		Label(a.T("hk.set_label", label)).
 		HandleInput(func(ev ui.InputEvent) bool {
 			// Key capture itself is handled once by the panel root's ObserveInput;
 			// swallow focused key events here so Tab/Space don't trigger widget defaults.
@@ -215,7 +215,7 @@ func (a *App) appleHotkeyRecorder(c *ui.Context, tk theme.Tokens, id, label stri
 		}).
 		Children(func() {
 			if recording {
-				prompt := "请按下组合键…"
+				prompt := a.T("hk.press_prompt")
 				col := tk.Accent
 				if a.recordingHint != "" {
 					prompt = a.recordingHint
@@ -224,13 +224,13 @@ func (a *App) appleHotkeyRecorder(c *ui.Context, tk theme.Tokens, id, label stri
 					prompt = a.recordingPreview
 				}
 				ui.Text(c, prompt).Grow(1).SingleLine().FontSize(11.5).FontWeight(500).TextColor(col)
-				ui.Text(c, "Esc 取消").SingleLine().FontSize(10.5).TextColor(tk.TextMuted)
+				ui.Text(c, a.T("hk.esc_cancel")).SingleLine().FontSize(10.5).TextColor(tk.TextMuted)
 				return
 			}
 
 			val := strings.TrimSpace(*target)
 			if val == "" {
-				ui.Text(c, "点击按下快捷键…").Grow(1).SingleLine().FontSize(11.5).TextColor(tk.TextMuted)
+				ui.Text(c, a.T("hk.click_to_record")).Grow(1).SingleLine().FontSize(11.5).TextColor(tk.TextMuted)
 			} else {
 				// Render neat Apple macOS keycap chips
 				parts := strings.Split(val, "+")
@@ -253,7 +253,7 @@ func (a *App) appleHotkeyRecorder(c *ui.Context, tk theme.Tokens, id, label stri
 							})
 					}
 				})
-				ui.Text(c, "点击修改").SingleLine().FontSize(10.5).TextColor(tk.TextMuted)
+				ui.Text(c, a.T("hk.click_to_edit")).SingleLine().FontSize(10.5).TextColor(tk.TextMuted)
 			}
 		})
 

@@ -26,6 +26,7 @@ import (
 	"pinpix/internal/barcode"
 	"pinpix/internal/canvas"
 	"pinpix/internal/export"
+	"pinpix/internal/i18n"
 	"pinpix/internal/icons"
 	"pinpix/internal/ocr"
 	"pinpix/internal/theme"
@@ -245,9 +246,30 @@ func (a *App) UninstallPPOCR() {
 	a.ShowToast("已卸载 PP-OCRv6 模型并切回系统原生 OCR")
 }
 
-// Tokens returns the active Swiss-Minimalist Precision Teal color & spacing tokens.
+// Tokens returns the active Apple macOS HIG color & spacing tokens.
 func (a *App) Tokens() theme.Tokens {
 	return theme.For(a.darkMode)
+}
+
+// Locale returns the currently resolved UI locale ("zh-CN" or "en").
+func (a *App) Locale() i18n.Locale {
+	return i18n.Resolve(a.settings.Language)
+}
+
+// T resolves a localized UI string for the current language setting.
+func (a *App) T(key string, args ...any) string {
+	return i18n.T(a.Locale(), key, args...)
+}
+
+// SetThemeForTest forces Light or Dark mode in headless UI tests.
+func (a *App) SetThemeForTest(mode ThemeMode) {
+	a.settings.Theme = mode
+	a.recomputeTheme()
+}
+
+// SetLanguageForTest switches the display language ("auto", "zh-CN", "en") in tests.
+func (a *App) SetLanguageForTest(lang string) {
+	a.settings.Language = string(i18n.Normalize(lang))
 }
 
 // Run starts MyGo's native Direct3D 11 event loop and registers tray + hotkeys.
@@ -320,7 +342,7 @@ func (a *App) setupTray() {
 	iconPNG := icons.AppIconPNG(64)
 	t, err := mygo.NewTray(mygo.TrayOptions{
 		Icon:    iconPNG,
-		ToolTip: "PinPix · 极简全能截图与贴图",
+		ToolTip: a.T("app.tooltip"),
 	})
 	if err != nil {
 		return
@@ -339,56 +361,56 @@ func (a *App) rebuildTrayMenu() {
 	hk := a.settings.Hotkeys
 	m := mygo.NewMenu([]*mygo.MenuItem{
 		{
-			Label:       "区域截图",
+			Label:       a.T("tray.capture"),
 			Accelerator: hk.Capture,
 			Click:       func(*mygo.MenuItem, *mygo.Window) { a.StartCapture(canvas.ShapeRect) },
 		},
 		{
-			Label:       "滚动长截图",
+			Label:       a.T("tray.scroll"),
 			Accelerator: hk.Scroll,
 			Click:       func(*mygo.MenuItem, *mygo.Window) { a.StartScrollCaptureFromOverlay() },
 		},
 		{
-			Label:       "录屏 & GIF",
+			Label:       a.T("tray.record"),
 			Accelerator: hk.Record,
 			Click:       func(*mygo.MenuItem, *mygo.Window) { a.StartRecordFromOverlay() },
 		},
 		{
-			Label:       "全屏截图",
+			Label:       a.T("tray.fullscreen"),
 			Accelerator: hk.Fullscreen,
 			Click:       func(*mygo.MenuItem, *mygo.Window) { a.CaptureFullscreenNow() },
 		},
 		{
-			Label:       fmt.Sprintf("%d 秒延时截图", a.settings.DelaySeconds),
+			Label:       a.T("tray.delay", a.settings.DelaySeconds),
 			Accelerator: hk.DelayCapture,
 			Click:       func(*mygo.MenuItem, *mygo.Window) { a.StartDelayCapture() },
 		},
 		mygo.Separator(),
 		{
-			Label:       "贴图剪贴板内容",
+			Label:       a.T("tray.pin_clipboard"),
 			Accelerator: hk.PinClipboard,
 			Click:       func(*mygo.MenuItem, *mygo.Window) { a.PinFromClipboard() },
 		},
 		{
-			Label:       "恢复上次关闭的贴图",
+			Label:       a.T("tray.restore_pin"),
 			Accelerator: hk.RestorePin,
 			Click:       func(*mygo.MenuItem, *mygo.Window) { a.RestoreLastClosedPin() },
 		},
 		{
-			Label: "生成二维码...",
+			Label: a.T("tray.qrcode"),
 			Click: func(*mygo.MenuItem, *mygo.Window) { a.ShowBarcodeWindow(barcode.Result{}, true) },
 		},
 		mygo.Separator(),
 		{
-			Label: "打开主面板 / 历史记录",
+			Label: a.T("tray.open_panel"),
 			Click: func(*mygo.MenuItem, *mygo.Window) { a.ShowPanel(0) },
 		},
 		{
-			Label: "偏好设置...",
+			Label: a.T("tray.preferences"),
 			Click: func(*mygo.MenuItem, *mygo.Window) { a.ShowPanel(1) },
 		},
 		{
-			Label: ifStr(a.GetUpdateState().HasUpdate, fmt.Sprintf("发现新版本 v%s...", a.GetUpdateState().LatestVer), "检查更新..."),
+			Label: ifStr(a.GetUpdateState().HasUpdate, a.T("tray.update_found", a.GetUpdateState().LatestVer), a.T("tray.check_updates")),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.ShowPanel(tabAbout)
 				a.CheckForUpdates(false)
@@ -396,7 +418,7 @@ func (a *App) rebuildTrayMenu() {
 		},
 		mygo.Separator(),
 		{
-			Label: "退出 PinPix",
+			Label: a.T("tray.quit"),
 			Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() },
 		},
 	})
@@ -488,7 +510,8 @@ func (a *App) ShowToast(msg string) {
 						Justify(ui.Center).
 						AlignItems(ui.Center).
 						Background(tk.BadgeBg).
-						Border(1, tk.Accent.Alpha(0.45)).
+						Border(1, tk.BadgeBorder).
+						Shadow(0, 6, 18, 0, tk.ToolbarShadow).
 						Radius(20).
 						PaddingX(16).
 						Children(func() {
@@ -576,7 +599,7 @@ func (a *App) CopyImageToClipboard(img *image.RGBA, title string) {
 	}
 	_ = mygo.Clipboard.WriteImage(buf.Bytes())
 	a.RecordHistory(img, title)
-	a.ShowToast("已复制到剪贴板")
+	a.ShowToast(a.T("toast.copied"))
 }
 
 // SaveImageQuick saves img immediately to SaveDir or opens Save dialog if empty.

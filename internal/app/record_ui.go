@@ -140,7 +140,7 @@ func (rs *recordSession) openHUD() {
 
 			ui.Row(c).Size(float32(barW), float32(barH)).PaddingX(12).Gap(10).
 				AlignItems(ui.Center).Justify(ui.SpaceBetween).
-				Background(tk.ToolbarBg).Border(1, tk.Border).Radius(21).
+				Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).Radius(21).
 				Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						dotCol := tk.Danger
@@ -148,31 +148,31 @@ func (rs *recordSession) openHUD() {
 							dotCol = tk.Warning
 						}
 						ui.Box(c).Size(8, 8).Radius(4).Background(dotCol)
-						ui.Textf(c, "%02d:%02d", sec/60, sec%60).FontSize(13).FontWeight(600).TextColor(tk.Text)
-						ui.Textf(c, "%d×%d · %df", rs.region.Dx(), rs.region.Dy(), frames).FontSize(11).TextColor(tk.TextMuted)
+						ui.Textf(c, "%02d:%02d", sec/60, sec%60).FontSize(13).FontWeight(600).TextColor(tk.ToolbarText)
+						ui.Textf(c, "%d×%d · %df", rs.region.Dx(), rs.region.Dy(), frames).FontSize(11).TextColor(tk.ToolbarTextMuted)
 					})
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 						pIcon := icons.Pause
-						pTip := "暂停"
+						pTip := rs.app.T("record.pause")
 						if paused {
 							pIcon = icons.Play
-							pTip = "继续"
+							pTip = rs.app.T("record.resume")
 						}
 						pb := ui.Box(c).Size(28, 28).Radius(6).Justify(ui.Center).AlignItems(ui.Center).
 							Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(pTip).Tooltip(pTip).
-							Children(func() { ui.Icon(c, pIcon).Size(14, 14).TextColor(tk.TextSecondary) })
+							Children(func() { ui.Icon(c, pIcon).Size(14, 14).TextColor(tk.ToolbarText) })
 						if pb.Hovered() {
-							pb.Background(tk.SurfaceHover)
+							pb.Background(tk.ToolbarHover)
 						}
 						if pb.Clicked() {
 							rs.rec.TogglePause()
 						}
 
 						stopBtn := ui.Row(c).Height(28).PaddingX(10).Gap(5).AlignItems(ui.Center).Radius(6).
-							Background(tk.Danger).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("停止并剪辑").
+							Background(tk.Danger).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(rs.app.T("record.stop_trim")).
 							Children(func() {
 								ui.Icon(c, icons.Stop).Size(12, 12).TextColor(ui.Hex("#FFFFFF"))
-								ui.Text(c, "完成").FontSize(12).FontWeight(600).TextColor(ui.Hex("#FFFFFF"))
+								ui.Text(c, rs.app.T("ov.done")).FontSize(12).FontWeight(600).TextColor(ui.Hex("#FFFFFF"))
 							})
 						if stopBtn.Clicked() {
 							rs.stopAndOpenTrimmer()
@@ -200,7 +200,7 @@ func (rs *recordSession) stopAndOpenTrimmer() {
 
 	clip := rs.rec.Stop()
 	if clip == nil || len(clip.Frames) == 0 {
-		rs.app.ShowToast("未录制到有效画面")
+		rs.app.ShowToast(rs.app.T("toast.no_recorded_frame"))
 		return
 	}
 	rs.app.OpenRecordTrimWindow(clip)

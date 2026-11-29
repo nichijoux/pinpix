@@ -116,6 +116,8 @@ var (
 	Upload      = mustSVG(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>`)
 	Download    = mustSVG(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>`)
 	More        = mustSVG(`<circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/>`)
+	Plus        = mustSVG(`<path d="M12 5v14M5 12h14"/>`)
+	Globe       = mustSVG(`<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14.5 14.5 0 0 1 0 18M12 3a14.5 14.5 0 0 0 0 18"/>`)
 )
 
 // AppIconPNG procedurally generates PinPix's crisp Swiss Cobalt-Indigo brand icon
