@@ -10,8 +10,9 @@ type WindowInfo struct {
 	Bounds   image.Rectangle
 	Children []WindowInfo
 
-	region []image.Rectangle // nil for a rectangular window
-	panes  []image.Rectangle // windowless UI Automation regions with this native owner
+	region       []image.Rectangle // nil for a rectangular window
+	panes        []image.Rectangle // windowless UI Automation regions with this native owner
+	captureFrame image.Rectangle   // optional inset applied after hit testing
 }
 
 func (w *WindowInfo) contains(pt image.Point) bool {
@@ -61,6 +62,9 @@ func SnapRectAt(windows []WindowInfo, x, y int) (WindowInfo, bool) {
 		if pt.In(r) && rectArea(r) < rectArea(match.Bounds) {
 			match = WindowInfo{Handle: leaf.Handle, Title: match.Title, Bounds: r}
 		}
+	}
+	if !match.captureFrame.Empty() {
+		match.Bounds = match.captureFrame
 	}
 	return match, true
 }

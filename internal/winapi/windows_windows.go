@@ -4,15 +4,20 @@ package winapi
 
 import (
 	"image"
-	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 var (
+	procEnumWindows     = user32.NewProc("EnumWindows")
+	enumWindowsCallback = syscall.NewCallback(func(hwnd uintptr, handles *[]uintptr) uintptr {
+		*handles = append(*handles, hwnd)
+		return 1
+	})
 	procGetTopWindow               = user32.NewProc("GetTopWindow")
 	procGetWindow                  = user32.NewProc("GetWindow")
 	procIsWindowVisible            = user32.NewProc("IsWindowVisible")
@@ -42,26 +47,35 @@ const (
 	lwaAlpha                 = 0x02
 	dwmwaExtendedFrameBounds = 9
 	dwmwaCloaked             = 14
+	dwmwaVisibleFrameBorder  = 37
 )
 
 // ListVisibleWindows snapshots the desktop before any capture overlay is shown.
+// Call it on the GUI thread so GetWindowText can read this application's windows.
 func ListVisibleWindows() []WindowInfo {
-	roots := listNativeWindows(uint32(os.Getpid()))
+	roots := listNativeWindows()
 	x, y := CursorPos()
 	snapshotAutomation(roots, image.Pt(x, y))
 	return roots
 }
 
-func listNativeWindows(excludePID uint32) []WindowInfo {
+func listNativeWindows() []WindowInfo {
 	defer physicalPixels()()
 	names := make(map[uint32]string)
-	return snapshotSiblings(0, VirtualDesktopBounds(), excludePID, names, 0)
+	return snapshotSiblings(0, VirtualDesktopBounds(), names, 0)
 }
 
-// GetTopWindow and GW_HWNDNEXT give the window manager's sibling stack. Read
-// the handles first and bound the walk in case another thread changes it.
 func siblingHandles(parent uintptr) []uintptr {
 	var handles []uintptr
+	if parent == 0 {
+		// EnumWindows collects the top-level Z-order without walking a series
+		// of handles that can disappear while the desktop is changing.
+		if ok, _, _ := procEnumWindows.Call(enumWindowsCallback, uintptr(unsafe.Pointer(&handles))); ok != 0 {
+			return handles
+		}
+		handles = nil
+	}
+	// GetTopWindow and GW_HWNDNEXT preserve direct child Z-order.
 	seen := make(map[uintptr]bool)
 	hwnd, _, _ := procGetTopWindow.Call(parent)
 	for hwnd != 0 && len(handles) < 4096 && !seen[hwnd] {
@@ -72,7 +86,7 @@ func siblingHandles(parent uintptr) []uintptr {
 	return handles
 }
 
-func snapshotSiblings(parent uintptr, clip image.Rectangle, excludePID uint32, names map[uint32]string, depth int) []WindowInfo {
+func snapshotSiblings(parent uintptr, clip image.Rectangle, names map[uint32]string, depth int) []WindowInfo {
 	if clip.Empty() || depth >= 32 {
 		return nil
 	}
@@ -84,11 +98,11 @@ func snapshotSiblings(parent uintptr, clip image.Rectangle, excludePID uint32, n
 				continue
 			}
 		}
-		w, pid, class, ok := snapshotWindow(hwnd, parent == 0, clip, excludePID)
+		w, pid, class, ok := snapshotWindow(hwnd, parent == 0, clip)
 		if !ok {
 			continue
 		}
-		w.Children = snapshotSiblings(hwnd, windowClientBounds(hwnd).Intersect(w.Bounds), excludePID, names, depth+1)
+		w.Children = snapshotSiblings(hwnd, windowClientBounds(hwnd).Intersect(w.Bounds), names, depth+1)
 		if w.Title == "" {
 			if parent == 0 {
 				if class == "ApplicationFrameWindow" {
@@ -115,12 +129,12 @@ func snapshotSiblings(parent uintptr, clip image.Rectangle, excludePID uint32, n
 	return results
 }
 
-func snapshotWindow(hwnd uintptr, top bool, clip image.Rectangle, excludePID uint32) (WindowInfo, uint32, string, bool) {
+func snapshotWindow(hwnd uintptr, top bool, clip image.Rectangle) (WindowInfo, uint32, string, bool) {
 	if visible, _, _ := procIsWindowVisible.Call(hwnd); visible == 0 {
 		return WindowInfo{}, 0, "", false
 	}
 	pid := windowPID(hwnd)
-	if pid == 0 || pid == excludePID {
+	if pid == 0 {
 		return WindowInfo{}, 0, "", false
 	}
 	var cloaked uint32
@@ -145,11 +159,13 @@ func snapshotWindow(hwnd uintptr, top bool, clip image.Rectangle, excludePID uin
 
 	outer := windowOuterBounds(hwnd)
 	bounds := outer
+	var visibleFrame image.Rectangle
 	if top {
 		var r winRect
 		if hr, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&r)), unsafe.Sizeof(r)); hr == 0 {
 			if frame := r.rectangle(); !frame.Empty() && (outer.Empty() || frame.Overlaps(outer)) {
 				bounds = frame
+				visibleFrame = frame
 			}
 		}
 	}
@@ -162,6 +178,7 @@ func snapshotWindow(hwnd uintptr, top bool, clip image.Rectangle, excludePID uin
 		return WindowInfo{}, 0, "", false
 	}
 	region := windowRegion(hwnd, outer, bounds, exStyle&wsExLayoutRTL != 0)
+	var captureFrame image.Rectangle
 	if region != nil {
 		bounds = image.Rectangle{}
 		for _, r := range region {
@@ -170,12 +187,36 @@ func snapshotWindow(hwnd uintptr, top bool, clip image.Rectangle, excludePID uin
 		if bounds.Empty() {
 			return WindowInfo{}, 0, "", false
 		}
+	} else if !visibleFrame.Empty() {
+		captureFrame = windowCaptureFrame(hwnd, visibleFrame).Intersect(bounds)
 	}
 	var title [513]uint16
 	procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&title[0])), uintptr(len(title)))
 	return WindowInfo{
-		Handle: hwnd, Title: strings.TrimSpace(windows.UTF16ToString(title[:])), Bounds: bounds, region: region,
+		Handle:       hwnd,
+		Title:        strings.TrimSpace(windows.UTF16ToString(title[:])),
+		Bounds:       bounds,
+		region:       region,
+		captureFrame: captureFrame,
 	}, pid, class, true
+}
+
+func windowCaptureFrame(hwnd uintptr, frame image.Rectangle) image.Rectangle {
+	client := windowClientBounds(hwnd).Intersect(frame)
+	if client.Empty() || client == frame {
+		return image.Rectangle{}
+	}
+	var border uint32
+	if hr, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaVisibleFrameBorder, uintptr(unsafe.Pointer(&border)), unsafe.Sizeof(border)); hr != 0 || border == 0 {
+		return image.Rectangle{}
+	}
+	inset := frame.Inset(int(border))
+	if inset.Empty() {
+		return image.Rectangle{}
+	}
+	// Trim the outer system border by its physical width and retain every
+	// visible client pixel, including on sides where the client reaches the edge.
+	return inset.Union(client)
 }
 
 func windowPID(hwnd uintptr) uint32 {

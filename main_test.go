@@ -364,6 +364,9 @@ func TestPinPixHeadlessUIAndGenerateIcon(t *testing.T) {
 	if insideSnap.R <= outsideSnap.R+40 {
 		t.Fatalf("expected auto-snapped window interior to be un-dimmed vs scrim: inside=%v outside=%v", insideSnap, outsideSnap)
 	}
+	if edge := snapImg.RGBAAt(139, 350); edge != outsideSnap {
+		t.Fatalf("snap outline extends beyond the crop: adjacent pixel=%v scrim=%v", edge, outsideSnap)
+	}
 
 	// Start dragging a custom region (200, 150) -> (540, 390) WITHOUT releasing -> drag box MUST be visible live!
 	ttInter.Press(200, 150)

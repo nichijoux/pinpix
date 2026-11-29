@@ -4,7 +4,6 @@ package winapi
 
 import (
 	"image"
-	"os"
 	"slices"
 	"testing"
 	"unsafe"
@@ -17,6 +16,7 @@ func TestNativeWindowSnapshot(t *testing.T) {
 	b := VirtualDesktopBounds()
 	origin := b.Min.Add(image.Pt(50, 50))
 	const (
+		overlapped  = 0x00CF0000 // WS_OVERLAPPEDWINDOW
 		popup       = 0x80000000
 		child       = 0x40000000
 		tool        = 0x08000088 // no-activate, tool window, topmost
@@ -41,6 +41,8 @@ func TestNativeWindowSnapshot(t *testing.T) {
 	}
 	root := newWindow(popup, tool, 0, image.Rect(0, 0, 180, 140).Add(origin), true)
 	defer destroy.Call(root)
+	framed := newWindow(overlapped, tool, 0, image.Rect(200, 0, 440, 180).Add(origin), true)
+	defer destroy.Call(framed)
 	parent := newWindow(child, 0, root, image.Rect(10, 10, 100, 130), true)
 	nested := newWindow(child, 0, parent, image.Rect(50, 25, 160, 100), true)
 	hidden := newWindow(child, 0, root, image.Rect(40, 40, 80, 80), false)
@@ -63,7 +65,25 @@ func TestNativeWindowSnapshot(t *testing.T) {
 		t.Fatalf("SetWindowRgn: %v", err)
 	}
 
-	roots := listNativeWindows(0)
+	roots := ListVisibleWindows()
+	frameIndex := slices.IndexFunc(roots, func(w WindowInfo) bool { return w.Handle == framed })
+	if frameIndex < 0 {
+		t.Fatal("framed window missing from snapshot")
+	}
+	frame := roots[frameIndex]
+	var border uint32
+	if hr, _, _ := procDwmGetWindowAttribute.Call(framed, dwmwaVisibleFrameBorder, uintptr(unsafe.Pointer(&border)), unsafe.Sizeof(border)); hr == 0 && border != 0 {
+		client := windowClientBounds(framed).Intersect(frame.Bounds)
+		want := frame.Bounds.Inset(int(border)).Union(client)
+		if want == frame.Bounds || frame.captureFrame != want {
+			t.Fatalf("framed window bounds %v client %v capture %v, want tighter bounds %v", frame.Bounds, client, frame.captureFrame, want)
+		}
+	}
+	for _, w := range roots {
+		if w.Handle == transparent {
+			t.Fatal("fully transparent layered window should be omitted")
+		}
+	}
 	fixtures := slices.DeleteFunc(roots, func(w WindowInfo) bool { return w.Handle != root && w.Handle != owned })
 	if len(fixtures) != 2 || fixtures[0].Handle != owned || fixtures[1].Handle != root {
 		t.Fatalf("expected owned tool popup in front of its owner, got %+v", fixtures)
@@ -82,13 +102,5 @@ func TestNativeWindowSnapshot(t *testing.T) {
 	pt = origin.Add(image.Pt(110, 70))
 	if w, ok := SnapRectAt(fixtures, pt.X, pt.Y); !ok || w.Handle != root {
 		t.Fatalf("region cutout should reveal the owner at %v, got %+v", pt, w)
-	}
-	for _, w := range listNativeWindows(uint32(os.Getpid())) {
-		if w.Handle == root || w.Handle == owned || w.Handle == transparent {
-			t.Fatalf("excluded process's window leaked into snapshot: %+v", w)
-		}
-	}
-	if _, _, _, ok := snapshotWindow(transparent, true, b, 0); ok {
-		t.Fatal("fully transparent layered window should be omitted")
 	}
 }

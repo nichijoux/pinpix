@@ -12,7 +12,7 @@ func TestSnapRectAt(t *testing.T) {
 			Handle: 2, Title: "Owned popup", Bounds: image.Rect(-500, 80, -320, 210),
 			region: []image.Rectangle{image.Rect(-500, 80, -320, 130), image.Rect(-490, 130, -320, 210)},
 		},
-		{Handle: 3, Title: "Window", Bounds: image.Rect(-810, 30, 200, 560), Children: []WindowInfo{
+		{Handle: 3, Title: "Window", Bounds: image.Rect(-810, 30, 200, 560), captureFrame: image.Rect(-808, 32, 198, 558), Children: []WindowInfo{
 			{Handle: 4, Bounds: image.Rect(-550, 60, -200, 350), Children: []WindowInfo{
 				{Handle: 5, Bounds: image.Rect(-530, 150, -455, 200)},
 			}},
@@ -32,6 +32,7 @@ func TestSnapRectAt(t *testing.T) {
 	}{
 		{"untitled taskbar", image.Pt(-5, 629), 1, windows[0].Bounds},
 		{"owned popup in front of deeper controls", image.Pt(-480, 175), 2, windows[1].Bounds},
+		{"outer frame still hits the window but is omitted from the crop", image.Pt(-810, 80), 3, windows[2].captureFrame},
 		{"popup region cutout reveals the correct deep control", image.Pt(-495, 175), 5, image.Rect(-530, 150, -455, 200)},
 		{"front sibling beats smaller covered sibling", image.Pt(-465, 250), 4, image.Rect(-550, 60, -200, 350)},
 		{"windowless pane on exposed sibling", image.Pt(-590, 180), 6, image.Rect(-630, 140, -520, 240)},

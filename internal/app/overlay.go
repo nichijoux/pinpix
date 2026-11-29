@@ -125,19 +125,16 @@ func (a *App) startOverlay(mode overlayMode, shape canvas.CaptureShape) {
 	a.activeOverlay = sess
 	a.mu.Unlock()
 
-	// Freeze the desktop and collect its hit geometry before any overlay can
-	// change focus or dismiss a menu. Neither operation needs the other.
-	windowsReady := make(chan []winapi.WindowInfo, 1)
-	go func() { windowsReady <- winapi.ListVisibleWindows() }()
-	caps, err := winapi.CaptureAllMonitors()
-	if err != nil || len(caps) == 0 {
-		sess.closeAll()
-		a.ShowToast(a.T("toast.capture_failed"))
-		return
-	}
-	sess.windows = <-windowsReady
-
 	mygo.RunOnMain(func() {
+		// Snapshot the visible desktop before creating an input overlay. This
+		// includes any visible PinPix windows that are part of the screenshot.
+		sess.windows = winapi.ListVisibleWindows()
+		caps, err := winapi.CaptureAllMonitors()
+		if err != nil || len(caps) == 0 {
+			sess.closeAll()
+			a.ShowToast(a.T("toast.capture_failed"))
+			return
+		}
 		displays := mygo.Screen.Displays()
 		for i, mc := range caps {
 			idx := i
@@ -262,12 +259,6 @@ func (s *overlaySession) closeAll() {
 		return
 	}
 	s.closed = true
-	s.app.mu.Lock()
-	if s.app.activeOverlay == s {
-		s.app.activeOverlay = nil
-	}
-	s.app.mu.Unlock()
-
 	for _, m := range s.monitors {
 		if m.win != nil && !m.win.IsDestroyed() {
 			m.win.Close()
@@ -277,6 +268,11 @@ func (s *overlaySession) closeAll() {
 		m.capture.HDR = nil
 	}
 	s.monitors = nil
+	s.app.mu.Lock()
+	if s.app.activeOverlay == s {
+		s.app.activeOverlay = nil
+	}
+	s.app.mu.Unlock()
 	s.app.scheduleMemoryTrim()
 }
 
@@ -501,9 +497,6 @@ func (s *overlaySession) renderMonitor(c *ui.Context, idx int) {
 				p.Fill(ui.Rect{X: 0, Y: sr.Y, W: sr.X, H: sr.H}, tk.Scrim, 0)
 				p.Fill(ui.Rect{X: sr.X + sr.W, Y: sr.Y, W: r.W - (sr.X + sr.W), H: sr.H}, tk.Scrim, 0)
 
-				// Crisp dual-contrast selection frame (subtle white outer rim + Apple Blue 2px frame)
-				outer := ui.Rect{X: sr.X - 1, Y: sr.Y - 1, W: sr.W + 2, H: sr.H + 2}
-				p.Stroke(outer, ui.RGBA(255, 255, 255, 0.72), 0, 1)
 				borderW := float32(2.0)
 				if isSnapPreview {
 					// Subtle Apple Blue tint & stronger 2.5px frame so auto-snapped window is unmistakable
@@ -1109,6 +1102,7 @@ func (s *overlaySession) handleCanvasInput(idx int, ev ui.InputEvent) bool {
 				s.anns = nil
 				s.polyPts = nil
 				s.textActive = false
+				s.updateSnap(pointerPixel(px, py))
 			} else {
 				s.closeAll()
 			}

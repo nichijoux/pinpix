@@ -59,6 +59,10 @@ func TestOverlaySnapPhysicalCoordinates(t *testing.T) {
 			if s.activeMon != 0 || s.selRect != want {
 				t.Fatalf("moving to another monitor displaced the selection: monitor %d bounds %v", s.activeMon, s.selRect)
 			}
+			s.handleCanvasInput(0, ui.InputEvent{Kind: ui.InputPointerDown, Button: 1, X: 500, Y: 500})
+			if s.hasSel || s.snapRect != right {
+				t.Fatalf("clearing selection at an empty point kept stale snap bounds %v", s.snapRect)
+			}
 		})
 	}
 }
