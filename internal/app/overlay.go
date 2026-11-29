@@ -452,9 +452,6 @@ func (s *overlaySession) renderMonitor(c *ui.Context, idx int) {
 	root := ui.Box(c).
 		Size(om.dipW, om.dipH).
 		Cursor(ifCursor(s.hasSel && s.tool == canvas.ToolNone, ui.CursorDefault, ui.CursorCrosshair)).
-		HandleInput(func(ev ui.InputEvent) bool {
-			return s.handleCanvasInput(idx, ev)
-		}).
 		Draw(func(p *ui.Painter, r ui.Rect) {
 			// 1. Frozen monitor image
 			if om.bmp != nil {
@@ -585,6 +582,14 @@ func (s *overlaySession) renderMonitor(c *ui.Context, idx int) {
 			}
 		}).
 		Children(func() {
+			// Keep raw canvas input on a background sibling. An ancestor handler
+			// sees toolbar presses first and can dismiss a submenu or draw an
+			// annotation before the clicked button receives its release.
+			ui.Box(c).Absolute().Size(om.dipW, om.dipH).
+				HandleInput(func(ev ui.InputEvent) bool {
+					return s.handleCanvasInput(idx, ev)
+				})
+
 			// Compact top-center shape mode indicator before selection (Rect / Freehand / Polygon)
 			if !s.hasSel && s.activeMon == idx && s.mode == modeCapture {
 				s.renderShapeBar(c, om, tk)
@@ -1024,6 +1029,9 @@ func pointerPixel(x, y float64) image.Point {
 }
 
 func (s *overlaySession) handleCanvasInput(idx int, ev ui.InputEvent) bool {
+	if s.closed || idx < 0 || idx >= len(s.monitors) {
+		return false
+	}
 	om := s.monitors[idx]
 	if (s.hasSel || s.selecting) && idx != s.activeMon {
 		return false
