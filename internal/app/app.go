@@ -116,6 +116,9 @@ type App struct {
 	ocrDownloadErr  string
 	ocrDownloadStop context.CancelFunc
 
+	// Remote model lists are scoped to each AI profile and its credentials.
+	aiModelLists map[string]*aiModelListState
+
 	// Automatic update state
 	updateState UpdateState
 

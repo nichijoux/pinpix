@@ -875,11 +875,42 @@ func (a *App) renderAITab(c *ui.Context, tk theme.Tokens) {
 					a.saveSettings()
 				}
 			})
-			appleFormRow(c, tk, a.T("ai.model_name"), "", true, func() {
-				if ui.TextInput(c, &prof.Model).Width(settingControlW).Changed() {
+			appleFormRow(c, tk, a.T("ai.model_name"), a.T("ai.model_hint"), true, func() {
+				if ui.TextInput(c, &prof.Model).Label(a.T("ai.model_input")).Width(settingControlW).Changed() {
 					a.settings.AI = prof.Config()
 					a.saveSettings()
 				}
+			})
+			modelList := a.aiModelList(*prof)
+			status := a.T("ai.models_hint")
+			switch {
+			case modelList.loading:
+				status = a.T("ai.models_loading")
+			case modelList.err != "":
+				status = a.T("ai.models_error", modelList.err)
+			case modelList.fetched && len(modelList.models) == 0:
+				status = a.T("ai.models_empty")
+			case modelList.fetched:
+				status = a.T("ai.models_count", len(modelList.models))
+			}
+			appleFormRow(c, tk, a.T("ai.remote_models"), status, true, func() {
+				ui.Row(c).Width(settingControlW).Gap(6).AlignItems(ui.Center).Justify(ui.End).Children(func() {
+					if len(modelList.models) > 0 {
+						selected := prof.Model
+						if ui.Select(c, &selected, modelList.models).Label(a.T("ai.choose_model")).Grow(1).MinWidth(0).Changed() {
+							prof.Model = selected
+							a.settings.AI = prof.Config()
+							a.saveSettings()
+						}
+					}
+					label := a.T("ai.fetch_models")
+					if modelList.loading {
+						label = a.T("ai.models_loading")
+					}
+					if secondaryBtn(c, tk, icons.Download, label, modelList.loading || strings.TrimSpace(prof.BaseURL) == "").Clicked() {
+						a.fetchAIModels(*prof)
+					}
+				})
 			})
 		}
 
