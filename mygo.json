@@ -1,0 +1,9 @@
+{
+  "name": "PinPix",
+  "identifier": "app.pinpix.capture",
+  "version": "1.0.0",
+  "out": "build",
+  "windows": {
+    "console": false
+  }
+}
