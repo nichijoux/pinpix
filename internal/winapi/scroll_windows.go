@@ -9,14 +9,15 @@ import (
 )
 
 var (
-	procWindowFromPoint     = user32.NewProc("WindowFromPoint")
-	procGetAncestor         = user32.NewProc("GetAncestor")
-	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
-	procPostMessageW        = user32.NewProc("PostMessageW")
-	procSendInput           = user32.NewProc("SendInput")
-	procGetCursorPos        = user32.NewProc("GetCursorPos")
-	procSetCursorPos        = user32.NewProc("SetCursorPos")
-	procGetAsyncKeyState    = user32.NewProc("GetAsyncKeyState")
+	procWindowFromPoint      = user32.NewProc("WindowFromPoint")
+	procGetAncestor          = user32.NewProc("GetAncestor")
+	procSetForegroundWindow  = user32.NewProc("SetForegroundWindow")
+	procPostMessageW         = user32.NewProc("PostMessageW")
+	procSendInput            = user32.NewProc("SendInput")
+	procGetCursorPos         = user32.NewProc("GetCursorPos")
+	procGetPhysicalCursorPos = user32.NewProc("GetPhysicalCursorPos")
+	procSetCursorPos         = user32.NewProc("SetCursorPos")
+	procGetAsyncKeyState     = user32.NewProc("GetAsyncKeyState")
 )
 
 const (
@@ -165,7 +166,7 @@ func (g *ScreenGrabber) Close() {
 // CursorPos returns the current physical cursor position.
 func CursorPos() (int, int) {
 	var pt winPoint
-	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	procGetPhysicalCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	return int(pt.X), int(pt.Y)
 }
 

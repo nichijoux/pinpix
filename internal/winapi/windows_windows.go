@@ -4,181 +4,290 @@ package winapi
 
 import (
 	"image"
+	"os"
+	"path/filepath"
 	"strings"
-	"sync"
-	"syscall"
 	"unsafe"
-)
 
-// WindowInfo describes a visible desktop window or child UI element in physical pixels.
-type WindowInfo struct {
-	Handle uintptr
-	Title  string
-	Bounds image.Rectangle
-	Child  bool
-}
+	"golang.org/x/sys/windows"
+)
 
 var (
-	enumWindowsOnce    sync.Once
-	enumWindowsCB      uintptr
-	enumChildCB        uintptr
-	enumWindowsMu      sync.Mutex
-	enumWindowsSelfPID uintptr
-	enumWindowsOut     *[]WindowInfo
-	enumChildParent    image.Rectangle
-	enumChildOut       *[]WindowInfo
+	procGetTopWindow               = user32.NewProc("GetTopWindow")
+	procGetWindow                  = user32.NewProc("GetWindow")
+	procIsWindowVisible            = user32.NewProc("IsWindowVisible")
+	procIsIconic                   = user32.NewProc("IsIconic")
+	procGetWindowRect              = user32.NewProc("GetWindowRect")
+	procGetClientRect              = user32.NewProc("GetClientRect")
+	procMapWindowPoints            = user32.NewProc("MapWindowPoints")
+	procGetWindowLongW             = user32.NewProc("GetWindowLongW")
+	procGetWindowTextW             = user32.NewProc("GetWindowTextW")
+	procGetClassNameW              = user32.NewProc("GetClassNameW")
+	procGetWindowThreadProcess     = user32.NewProc("GetWindowThreadProcessId")
+	procGetLayeredWindowAttributes = user32.NewProc("GetLayeredWindowAttributes")
+	procGetWindowRgn               = user32.NewProc("GetWindowRgn")
+	procCreateRectRgn              = gdi32.NewProc("CreateRectRgn")
+	procGetRegionData              = gdi32.NewProc("GetRegionData")
+	procSetWindowPos               = user32.NewProc("SetWindowPos")
+	procGetDPIForWindow            = user32.NewProc("GetDpiForWindow")
 )
 
-func initEnumWindowsCB() {
-	enumWindowsOnce.Do(func() {
-		enumWindowsCB = syscall.NewCallback(func(hwnd, lParam uintptr) uintptr {
-			out := enumWindowsOut
-			if out == nil {
-				return 1
-			}
-			vis, _, _ := procIsWindowVisible.Call(hwnd)
-			if vis == 0 {
-				return 1
-			}
-			iconic, _, _ := procIsIconic.Call(hwnd)
-			if iconic != 0 {
-				return 1
-			}
-			var pid uint32
-			procGetWindowThreadProcess.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-			if uintptr(pid) == enumWindowsSelfPID {
-				return 1
-			}
-			var cloaked uint32
-			r, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaCloaked, uintptr(unsafe.Pointer(&cloaked)), unsafe.Sizeof(cloaked))
-			if r == 0 && cloaked != 0 {
-				return 1
-			}
-			exIdx := int32(gwlExStyle)
-			exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, uintptr(exIdx))
-			if (exStyle&wsExToolWindow) != 0 && (exStyle&wsExNoActivate) != 0 {
-				return 1
-			}
-			var wr winRect
-			r2, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&wr)), unsafe.Sizeof(wr))
-			if r2 != 0 {
-				procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
-			}
-			bounds := image.Rect(int(wr.Left), int(wr.Top), int(wr.Right), int(wr.Bottom))
-			if bounds.Dx() < 24 || bounds.Dy() < 24 {
-				return 1
-			}
-			title := windowTitle(hwnd)
-			if title == "" || title == "Program Manager" || title == "Windows Input Experience" {
-				return 1
-			}
-			*out = append(*out, WindowInfo{
-				Handle: hwnd,
-				Title:  title,
-				Bounds: bounds,
-			})
-			return 1
-		})
+const (
+	gwHWNDNext               = 2
+	gaParent                 = 1
+	gwlExStyle               = -20
+	wsExTransparent          = 0x20
+	wsExLayered              = 0x80000
+	wsExLayoutRTL            = 0x400000
+	lwaAlpha                 = 0x02
+	dwmwaExtendedFrameBounds = 9
+	dwmwaCloaked             = 14
+)
 
-		enumChildCB = syscall.NewCallback(func(hwnd, lParam uintptr) uintptr {
-			out := enumChildOut
-			if out == nil || len(*out) >= 64 {
-				return 0
-			}
-			vis, _, _ := procIsWindowVisible.Call(hwnd)
-			if vis == 0 {
-				return 1
-			}
-			var wr winRect
-			if ret, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr))); ret == 0 {
-				return 1
-			}
-			b := image.Rect(int(wr.Left), int(wr.Top), int(wr.Right), int(wr.Bottom)).Intersect(enumChildParent)
-			if b.Dx() < 20 || b.Dy() < 20 || b == enumChildParent {
-				return 1
-			}
-			*out = append(*out, WindowInfo{
-				Handle: hwnd,
-				Title:  windowTitle(hwnd),
-				Bounds: b,
-				Child:  true,
-			})
-			return 1
-		})
-	})
+// ListVisibleWindows snapshots the desktop before any capture overlay is shown.
+func ListVisibleWindows() []WindowInfo {
+	roots := listNativeWindows(uint32(os.Getpid()))
+	x, y := CursorPos()
+	snapshotAutomation(roots, image.Pt(x, y))
+	return roots
 }
 
-// ListVisibleWindows returns visible top-level windows (front-to-back) plus
-// child UI panes of the foremost windows for PixPin-style smart element snapping.
-func ListVisibleWindows() []WindowInfo {
-	initEnumWindowsCB()
-	selfPID, _, _ := procGetCurrentProcessId.Call()
-	enumWindowsMu.Lock()
-	var top []WindowInfo
-	enumWindowsSelfPID = selfPID
-	enumWindowsOut = &top
-	procEnumWindows.Call(enumWindowsCB, 0)
-	enumWindowsOut = nil
+func listNativeWindows(excludePID uint32) []WindowInfo {
+	defer physicalPixels()()
+	names := make(map[uint32]string)
+	return snapshotSiblings(0, VirtualDesktopBounds(), excludePID, names, 0)
+}
 
-	// Also enumerate visible child UI controls for the top 4 windows for finer snapping.
-	results := make([]WindowInfo, 0, len(top)+32)
-	for i, w := range top {
-		results = append(results, w)
-		if i < 4 {
-			var children []WindowInfo
-			enumChildParent = w.Bounds
-			enumChildOut = &children
-			procEnumChildWindows.Call(w.Handle, enumChildCB, 0)
-			enumChildOut = nil
-			results = append(results, children...)
-		}
+// GetTopWindow and GW_HWNDNEXT give the window manager's sibling stack. Read
+// the handles first and bound the walk in case another thread changes it.
+func siblingHandles(parent uintptr) []uintptr {
+	var handles []uintptr
+	seen := make(map[uintptr]bool)
+	hwnd, _, _ := procGetTopWindow.Call(parent)
+	for hwnd != 0 && len(handles) < 4096 && !seen[hwnd] {
+		seen[hwnd] = true
+		handles = append(handles, hwnd)
+		hwnd, _, _ = procGetWindow.Call(hwnd, gwHWNDNext)
 	}
-	enumWindowsMu.Unlock()
+	return handles
+}
+
+func snapshotSiblings(parent uintptr, clip image.Rectangle, excludePID uint32, names map[uint32]string, depth int) []WindowInfo {
+	if clip.Empty() || depth >= 32 {
+		return nil
+	}
+	var results []WindowInfo
+	for _, hwnd := range siblingHandles(parent) {
+		if parent != 0 {
+			actualParent, _, _ := procGetAncestor.Call(hwnd, gaParent)
+			if actualParent != parent {
+				continue
+			}
+		}
+		w, pid, class, ok := snapshotWindow(hwnd, parent == 0, clip, excludePID)
+		if !ok {
+			continue
+		}
+		w.Children = snapshotSiblings(hwnd, windowClientBounds(hwnd).Intersect(w.Bounds), excludePID, names, depth+1)
+		if w.Title == "" {
+			if parent == 0 {
+				if class == "ApplicationFrameWindow" {
+					// A UWP frame can be owned by ApplicationFrameHost.exe
+					// while the app itself owns a CoreWindow child.
+					for _, child := range w.Children {
+						if windowClass(child.Handle) == "Windows.UI.Core.CoreWindow" {
+							pid = windowPID(child.Handle)
+							break
+						}
+					}
+				}
+				if _, cached := names[pid]; !cached {
+					names[pid] = windowProcessName(pid)
+				}
+				w.Title = names[pid]
+			}
+			if w.Title == "" {
+				w.Title = class
+			}
+		}
+		results = append(results, w)
+	}
 	return results
 }
 
-// SnapRectAt finds the smallest child element or front-most top-level window
-// containing physical point (x, y).
-func SnapRectAt(windows []WindowInfo, x, y int) (WindowInfo, bool) {
-	pt := image.Pt(x, y)
-	var topMatch *WindowInfo
-	var bestChild *WindowInfo
-	bestChildArea := 1 << 30
-	for i := range windows {
-		w := &windows[i]
-		if !pt.In(w.Bounds) {
-			continue
+func snapshotWindow(hwnd uintptr, top bool, clip image.Rectangle, excludePID uint32) (WindowInfo, uint32, string, bool) {
+	if visible, _, _ := procIsWindowVisible.Call(hwnd); visible == 0 {
+		return WindowInfo{}, 0, "", false
+	}
+	pid := windowPID(hwnd)
+	if pid == 0 || pid == excludePID {
+		return WindowInfo{}, 0, "", false
+	}
+	var cloaked uint32
+	if hr, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaCloaked, uintptr(unsafe.Pointer(&cloaked)), unsafe.Sizeof(cloaked)); hr == 0 && cloaked != 0 {
+		return WindowInfo{}, 0, "", false
+	}
+	if top {
+		if minimized, _, _ := procIsIconic.Call(hwnd); minimized != 0 {
+			return WindowInfo{}, 0, "", false
 		}
-		if !w.Child {
-			if topMatch == nil {
-				topMatch = w
+	}
+	idx := int32(gwlExStyle)
+	exStyle, _, _ := procGetWindowLongW.Call(hwnd, uintptr(idx))
+	if exStyle&wsExLayered != 0 {
+		var alpha byte
+		var flags uint32
+		known, _, _ := procGetLayeredWindowAttributes.Call(hwnd, 0, uintptr(unsafe.Pointer(&alpha)), uintptr(unsafe.Pointer(&flags)))
+		if exStyle&wsExTransparent != 0 || (known != 0 && flags&lwaAlpha != 0 && alpha == 0) {
+			return WindowInfo{}, 0, "", false
+		}
+	}
+
+	outer := windowOuterBounds(hwnd)
+	bounds := outer
+	if top {
+		var r winRect
+		if hr, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&r)), unsafe.Sizeof(r)); hr == 0 {
+			if frame := r.rectangle(); !frame.Empty() && (outer.Empty() || frame.Overlaps(outer)) {
+				bounds = frame
 			}
-			continue
-		}
-		// Only snap child panes belonging to the front-most matching window region.
-		if topMatch != nil && w.Bounds.In(topMatch.Bounds) {
-			area := w.Bounds.Dx() * w.Bounds.Dy()
-			if area < bestChildArea {
-				bestChildArea = area
-				bestChild = w
-			}
 		}
 	}
-	if bestChild != nil {
-		return *bestChild, true
+	bounds = bounds.Intersect(clip)
+	if bounds.Empty() {
+		return WindowInfo{}, 0, "", false
 	}
-	if topMatch != nil {
-		return *topMatch, true
+	class := windowClass(hwnd)
+	if top && (class == "Progman" || class == "WorkerW") {
+		return WindowInfo{}, 0, "", false
 	}
-	return WindowInfo{}, false
+	region := windowRegion(hwnd, outer, bounds, exStyle&wsExLayoutRTL != 0)
+	if region != nil {
+		bounds = image.Rectangle{}
+		for _, r := range region {
+			bounds = bounds.Union(r)
+		}
+		if bounds.Empty() {
+			return WindowInfo{}, 0, "", false
+		}
+	}
+	var title [513]uint16
+	procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&title[0])), uintptr(len(title)))
+	return WindowInfo{
+		Handle: hwnd, Title: strings.TrimSpace(windows.UTF16ToString(title[:])), Bounds: bounds, region: region,
+	}, pid, class, true
 }
 
-func windowTitle(hwnd uintptr) string {
-	n, _, _ := procGetWindowTextLengthW.Call(hwnd)
-	if n == 0 || n > 512 {
+func windowPID(hwnd uintptr) uint32 {
+	var pid uint32
+	procGetWindowThreadProcess.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	return pid
+}
+
+func windowClass(hwnd uintptr) string {
+	var class [256]uint16
+	procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+	return windows.UTF16ToString(class[:])
+}
+
+func windowProcessName(pid uint32) string {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
 		return ""
 	}
-	buf := make([]uint16, n+1)
-	procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), n+1)
-	return strings.TrimSpace(syscall.UTF16ToString(buf))
+	defer windows.CloseHandle(h)
+	var path [1024]uint16
+	n := uint32(len(path))
+	if windows.QueryFullProcessImageName(h, 0, &path[0], &n) != nil {
+		return ""
+	}
+	base := filepath.Base(windows.UTF16ToString(path[:n]))
+	return strings.TrimSuffix(base, filepath.Ext(base))
+}
+
+func windowOuterBounds(hwnd uintptr) image.Rectangle {
+	var r winRect
+	if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+		return image.Rectangle{}
+	}
+	return r.rectangle()
+}
+
+func windowClientBounds(hwnd uintptr) image.Rectangle {
+	var r winRect
+	if ok, _, _ := procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+		return image.Rectangle{}
+	}
+	// Passing both corners as a RECT also handles mirrored windows.
+	procMapWindowPoints.Call(hwnd, 0, uintptr(unsafe.Pointer(&r)), 2)
+	return r.rectangle()
+}
+
+// GetWindowRgn is relative to the outer frame, even when snap bounds use DWM.
+// Preserve the region's holes so an underlying window can win there.
+func windowRegion(hwnd uintptr, outer, clip image.Rectangle, rtl bool) []image.Rectangle {
+	if outer.Empty() {
+		return nil
+	}
+	hrgn, _, _ := procCreateRectRgn.Call(0, 0, 0, 0)
+	if hrgn == 0 {
+		return nil
+	}
+	defer procDeleteObject.Call(hrgn)
+	kind, _, _ := procGetWindowRgn.Call(hwnd, hrgn)
+	if kind == 0 {
+		return nil // no explicit window region
+	}
+	if kind == 1 {
+		return []image.Rectangle{} // explicit empty region
+	}
+	const headerSize = 32 // RGNDATAHEADER
+	size, _, _ := procGetRegionData.Call(hrgn, 0, 0)
+	if size < headerSize || size > 64*1024 {
+		return nil
+	}
+	data := make([]uint32, (size+3)/4)
+	if n, _, _ := procGetRegionData.Call(hrgn, size, uintptr(unsafe.Pointer(&data[0]))); n != size {
+		return nil
+	}
+	count := uintptr(data[2])
+	if count > (size-headerSize)/unsafe.Sizeof(winRect{}) {
+		return nil
+	}
+	rects := unsafe.Slice((*winRect)(unsafe.Pointer(&data[headerSize/4])), count)
+	region := make([]image.Rectangle, 0, len(rects))
+	for _, rect := range rects {
+		r := rect.rectangle().Add(outer.Min)
+		if rtl {
+			r.Min.X, r.Max.X = outer.Max.X-int(rect.Right), outer.Max.X-int(rect.Left)
+		}
+		if r = r.Intersect(clip); !r.Empty() {
+			region = append(region, r)
+		}
+	}
+	return region
+}
+
+// PlaceCaptureOverlay fits a frameless, non-resizable overlay to an exact
+// physical monitor rectangle and returns the scale used by its input events.
+func PlaceCaptureOverlay(hwnd uintptr, bounds image.Rectangle) (float64, bool) {
+	defer physicalPixels()()
+	const noZOrderOrActivate = 0x0004 | 0x0010
+	for attempt := 0; attempt <= 2; attempt++ {
+		if windowClientBounds(hwnd) == bounds {
+			if procGetDPIForWindow.Find() == nil {
+				if dpi, _, _ := procGetDPIForWindow.Call(hwnd); dpi != 0 {
+					return float64(dpi) / 96, true
+				}
+			}
+			return 0, true
+		}
+		if attempt == 2 {
+			break
+		}
+		// A cross-monitor move can apply a suggested WM_DPICHANGED rectangle.
+		// Reapply once on the destination monitor if its client area differs.
+		procSetWindowPos.Call(hwnd, 0, uintptr(bounds.Min.X), uintptr(bounds.Min.Y), uintptr(bounds.Dx()), uintptr(bounds.Dy()), noZOrderOrActivate)
+	}
+	return 0, false
 }

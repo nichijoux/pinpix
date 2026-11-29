@@ -5,6 +5,7 @@ package winapi
 import (
 	"fmt"
 	"image"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,16 +33,7 @@ var (
 	procSelectObject             = gdi32.NewProc("SelectObject")
 	procDeleteObject             = gdi32.NewProc("DeleteObject")
 	procBitBlt                   = gdi32.NewProc("BitBlt")
-	procEnumWindows              = user32.NewProc("EnumWindows")
-	procEnumChildWindows         = user32.NewProc("EnumChildWindows")
-	procIsWindowVisible          = user32.NewProc("IsWindowVisible")
-	procIsIconic                 = user32.NewProc("IsIconic")
-	procGetWindowRect            = user32.NewProc("GetWindowRect")
-	procGetWindowTextW           = user32.NewProc("GetWindowTextW")
-	procGetWindowTextLengthW     = user32.NewProc("GetWindowTextLengthW")
-	procGetWindowThreadProcess   = user32.NewProc("GetWindowThreadProcessId")
-	procGetWindowLongPtrW        = user32.NewProc("GetWindowLongPtrW")
-	procGetCurrentProcessId      = kernel32.NewProc("GetCurrentProcessId")
+	procSetThreadDPIContext      = user32.NewProc("SetThreadDpiAwarenessContext")
 	procGetCurrentProcess        = kernel32.NewProc("GetCurrentProcess")
 	procSetProcessWorkingSetSize = kernel32.NewProc("SetProcessWorkingSetSize")
 	procDwmGetWindowAttribute    = dwmapi.NewProc("DwmGetWindowAttribute")
@@ -59,17 +51,33 @@ const (
 	biRGB          = 0
 	mdtEffective   = 0
 	monitorPrimary = 1
-
-	dwmwaExtendedFrameBounds = 9
-	dwmwaCloaked             = 14
-
-	gwlExStyle     = -20
-	wsExToolWindow = 0x00000080
-	wsExNoActivate = 0x08000000
 )
 
 type winRect struct {
 	Left, Top, Right, Bottom int32
+}
+
+func (r winRect) rectangle() image.Rectangle {
+	return image.Rectangle{Min: image.Pt(int(r.Left), int(r.Top)), Max: image.Pt(int(r.Right), int(r.Bottom))}
+}
+
+// physicalPixels keeps DPI-virtualized Win32 queries on one thread in the
+// same coordinate space as DWM and the frozen desktop bitmaps.
+func physicalPixels() func() {
+	runtime.LockOSThread()
+	var previous uintptr
+	if procSetThreadDPIContext.Find() == nil {
+		previous, _, _ = procSetThreadDPIContext.Call(^uintptr(3)) // per-monitor v2
+		if previous == 0 {
+			previous, _, _ = procSetThreadDPIContext.Call(^uintptr(2)) // per-monitor v1
+		}
+	}
+	return func() {
+		if previous != 0 {
+			procSetThreadDPIContext.Call(previous)
+		}
+		runtime.UnlockOSThread()
+	}
 }
 
 type monitorInfoEx struct {
@@ -147,8 +155,8 @@ func initEnumMonitorsCB() {
 			*out = append(*out, Monitor{
 				Handle:       hMon,
 				DeviceName:   strings.TrimRight(windows.UTF16ToString(mi.SzDevice[:]), "\x00"),
-				Bounds:       image.Rect(int(mi.RcMonitor.Left), int(mi.RcMonitor.Top), int(mi.RcMonitor.Right), int(mi.RcMonitor.Bottom)),
-				Work:         image.Rect(int(mi.RcWork.Left), int(mi.RcWork.Top), int(mi.RcWork.Right), int(mi.RcWork.Bottom)),
+				Bounds:       mi.RcMonitor.rectangle(),
+				Work:         mi.RcWork.rectangle(),
 				DPI:          dpi,
 				Scale:        float64(dpi) / 96.0,
 				Primary:      (mi.DwFlags & monitorPrimary) != 0,
@@ -165,7 +173,9 @@ func ListMonitors() []Monitor {
 	enumMonitorsMu.Lock()
 	var mons []Monitor
 	enumMonitorsOut = &mons
+	restore := physicalPixels()
 	procEnumDisplayMonitors.Call(0, 0, enumMonitorsCB, 0)
+	restore()
 	enumMonitorsOut = nil
 	enumMonitorsMu.Unlock()
 
@@ -175,6 +185,7 @@ func ListMonitors() []Monitor {
 
 // VirtualDesktopBounds returns the combined physical bounding box across all monitors.
 func VirtualDesktopBounds() image.Rectangle {
+	defer physicalPixels()()
 	x, _, _ := procGetSystemMetrics.Call(smXVirtualScreen)
 	y, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
 	w, _, _ := procGetSystemMetrics.Call(smCXVirtualScreen)
@@ -193,6 +204,7 @@ func CaptureRect(rect image.Rectangle) (*image.RGBA, error) {
 	if w <= 0 || h <= 0 {
 		return nil, fmt.Errorf("winapi: invalid capture rect %v", rect)
 	}
+	defer physicalPixels()()
 	hdcScreen, _, err := procGetDC.Call(0)
 	if hdcScreen == 0 {
 		return nil, fmt.Errorf("winapi: GetDC failed: %w", err)

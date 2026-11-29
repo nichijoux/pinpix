@@ -37,13 +37,13 @@ type overlayMonitor struct {
 }
 
 type overlaySession struct {
-	app        *App
-	mode       overlayMode
-	shape      canvas.CaptureShape
-	monitors   []*overlayMonitor
-	windows    []winapi.WindowInfo
-	activeMon  int
-	closed     bool
+	app       *App
+	mode      overlayMode
+	shape     canvas.CaptureShape
+	monitors  []*overlayMonitor
+	windows   []winapi.WindowInfo
+	activeMon int
+	closed    bool
 
 	// Selection state (in active monitor local pixels)
 	hasSel      bool
@@ -65,23 +65,23 @@ type overlaySession struct {
 	hoverColor color.RGBA
 
 	// Annotation state (all 14 PixPin tools)
-	tool         canvas.Tool
-	moreOpen     bool
-	aiMenuOpen   bool
-	inkColor     ui.Color
-	strokeWidth  float64
-	filled       bool
-	blockSize    int
-	stepCounter  int
-	anns         []canvas.Annotation
-	redoStack    [][]canvas.Annotation
-	undoStack    [][]canvas.Annotation
-	drawing      bool
-	curAnn       canvas.Annotation
-	selectedAnn  int
-	draggingAnn  bool
-	dragAnnLast  canvas.Pt
-	nextAnnID    int
+	tool        canvas.Tool
+	moreOpen    bool
+	aiMenuOpen  bool
+	inkColor    ui.Color
+	strokeWidth float64
+	filled      bool
+	blockSize   int
+	stepCounter int
+	anns        []canvas.Annotation
+	redoStack   [][]canvas.Annotation
+	undoStack   [][]canvas.Annotation
+	drawing     bool
+	curAnn      canvas.Annotation
+	selectedAnn int
+	draggingAnn bool
+	dragAnnLast canvas.Pt
+	nextAnnID   int
 
 	// In-place text input state
 	textActive bool
@@ -105,25 +105,10 @@ func (a *App) StartRecordFromOverlay() {
 }
 
 func (a *App) startOverlay(mode overlayMode, shape canvas.CaptureShape) {
-	a.mu.Lock()
-	if a.activeOverlay != nil {
-		a.mu.Unlock()
-		return
-	}
-	a.mu.Unlock()
-
-	caps, err := winapi.CaptureAllMonitors()
-	if err != nil || len(caps) == 0 {
-		a.ShowToast("屏幕捕获失败")
-		return
-	}
-	wins := winapi.ListVisibleWindows()
-
 	sess := &overlaySession{
 		app:         a,
 		mode:        mode,
 		shape:       shape,
-		windows:     wins,
 		snapEnabled: true,
 		dragHandle:  -1,
 		selectedAnn: -1,
@@ -132,57 +117,51 @@ func (a *App) startOverlay(mode overlayMode, shape canvas.CaptureShape) {
 		blockSize:   10,
 		stepCounter: 1,
 	}
-
-	// Pre-detect monitor & hovered window under current cursor on Frame 0 so auto-snap shows immediately!
-	curX, curY := winapi.CursorPos()
-	for i, mc := range caps {
-		if image.Pt(curX, curY).In(mc.Monitor.Bounds) {
-			sess.activeMon = i
-			sc := mc.Monitor.Scale
-			if sc <= 0 {
-				sc = 1
-			}
-			sess.cursorX = float32(float64(curX-mc.Monitor.Bounds.Min.X) / sc)
-			sess.cursorY = float32(float64(curY-mc.Monitor.Bounds.Min.Y) / sc)
-			if w, ok := winapi.SnapRectAt(wins, curX, curY); ok {
-				sess.snapRect = w.Bounds.Sub(mc.Monitor.Bounds.Min).Intersect(mc.Image.Bounds())
-				sess.snapTitle = w.Title
-			} else {
-				sess.snapRect = mc.Image.Bounds()
-				sess.snapTitle = "整个屏幕"
-			}
-			break
-		}
+	a.mu.Lock()
+	if a.activeOverlay != nil {
+		a.mu.Unlock()
+		return
 	}
+	a.activeOverlay = sess
+	a.mu.Unlock()
+
+	// Freeze the desktop and collect its hit geometry before any overlay can
+	// change focus or dismiss a menu. Neither operation needs the other.
+	windowsReady := make(chan []winapi.WindowInfo, 1)
+	go func() { windowsReady <- winapi.ListVisibleWindows() }()
+	caps, err := winapi.CaptureAllMonitors()
+	if err != nil || len(caps) == 0 {
+		sess.closeAll()
+		a.ShowToast(a.T("toast.capture_failed"))
+		return
+	}
+	sess.windows = <-windowsReady
 
 	mygo.RunOnMain(func() {
-		a.mu.Lock()
-		a.activeOverlay = sess
-		a.mu.Unlock()
-
+		displays := mygo.Screen.Displays()
 		for i, mc := range caps {
 			idx := i
-			sc := mc.Monitor.Scale
-			if sc <= 0 {
-				sc = 1
-			}
-			dipX := int(math.Round(float64(mc.Monitor.Bounds.Min.X) / sc))
-			dipY := int(math.Round(float64(mc.Monitor.Bounds.Min.Y) / sc))
-			dipW := max(1, int(math.Round(float64(mc.Monitor.Bounds.Dx())/sc)))
-			dipH := max(1, int(math.Round(float64(mc.Monitor.Bounds.Dy())/sc)))
-
 			om := &overlayMonitor{
 				capture: mc,
 				bmp:     ui.NewBitmap(mc.Image),
-				dipW:    float32(dipW),
-				dipH:    float32(dipH),
 			}
-			win := mygo.NewWindow(mygo.WindowOptions{
+			sess.monitors = append(sess.monitors, om)
+			// MyGo has an origin for each display in its desktop DIP space.
+			// Match the HMONITOR and finalize the client bounds in pixels.
+			b := mygo.Rectangle{Width: mc.Monitor.Bounds.Dx(), Height: mc.Monitor.Bounds.Dy()}
+			for _, d := range displays {
+				if d.ID == int64(mc.Monitor.Handle) {
+					b = d.Bounds
+					break
+				}
+			}
+			om.win = mygo.NewWindow(mygo.WindowOptions{
 				Title:         "PinPix Capture",
-				X:             dipX,
-				Y:             dipY,
-				Width:         dipW,
-				Height:        dipH,
+				X:             b.X,
+				Y:             b.Y,
+				Width:         b.Width,
+				Height:        b.Height,
+				Hidden:        true,
 				Frameless:     true,
 				AlwaysOnTop:   true,
 				SkipTaskbar:   true,
@@ -193,16 +172,26 @@ func (a *App) startOverlay(mode overlayMode, shape canvas.CaptureShape) {
 					sess.renderMonitor(c, idx)
 				}),
 			})
-			om.win = win
-			sess.monitors = append(sess.monitors, om)
-		}
-		if len(sess.monitors) > 0 {
-			focusIdx := sess.activeMon
-			if focusIdx < 0 || focusIdx >= len(sess.monitors) {
-				focusIdx = 0
+			sc, ok := winapi.PlaceCaptureOverlay(om.win.NativeHandle(), mc.Monitor.Bounds)
+			if !ok {
+				sess.closeAll()
+				a.ShowToast(a.T("toast.capture_failed"))
+				return
 			}
-			sess.monitors[focusIdx].win.Focus()
+			if sc > 0 {
+				om.capture.Monitor.Scale = sc
+			}
+			om.dipW = float32(float64(mc.Monitor.Bounds.Dx()) / sess.scaleOf(idx))
+			om.dipH = float32(float64(mc.Monitor.Bounds.Dy()) / sess.scaleOf(idx))
 		}
+		x, y := winapi.CursorPos()
+		sess.initSnap(image.Pt(x, y))
+		for i, om := range sess.monitors {
+			if i != sess.activeMon {
+				om.win.ShowInactive()
+			}
+		}
+		sess.monitors[sess.activeMon].win.Show()
 	})
 }
 
@@ -317,6 +306,40 @@ func (s *overlaySession) scaleOf(idx int) float64 {
 	return sc
 }
 
+func (s *overlaySession) initSnap(cursor image.Point) {
+	for i, om := range s.monitors {
+		if om.capture.Monitor.Primary {
+			s.activeMon = i
+		}
+		if cursor.In(om.capture.Monitor.Bounds) {
+			s.activeMon = i
+			break
+		}
+	}
+	local := cursor.Sub(s.activeMonitor().capture.Monitor.Bounds.Min)
+	sc := s.scaleOf(s.activeMon)
+	s.cursorX, s.cursorY = float32(float64(local.X)/sc), float32(float64(local.Y)/sc)
+	s.updateSnap(local)
+}
+
+func (s *overlaySession) updateSnap(local image.Point) {
+	if !s.snapEnabled {
+		s.snapRect, s.snapTitle = image.Rectangle{}, ""
+		return
+	}
+	om := s.activeMonitor()
+	client := om.capture.Image.Bounds()
+	if local.In(client) {
+		absolute := local.Add(om.capture.Monitor.Bounds.Min)
+		if w, ok := winapi.SnapRectAt(s.windows, absolute.X, absolute.Y); ok {
+			s.snapRect = w.Bounds.Sub(om.capture.Monitor.Bounds.Min).Intersect(client)
+			s.snapTitle = w.Title
+			return
+		}
+	}
+	s.snapRect, s.snapTitle = client, s.app.T("ov.entire_screen")
+}
+
 func (s *overlaySession) pushUndo() {
 	cp := append([]canvas.Annotation(nil), s.anns...)
 	s.undoStack = append(s.undoStack, cp)
@@ -377,15 +400,13 @@ func (s *overlaySession) renderMonitor(c *ui.Context, idx int) {
 		}
 		if c.Shortcut(0, ui.KeySpace) && !s.hasSel && !s.selecting {
 			s.snapEnabled = !s.snapEnabled
-			if !s.snapEnabled {
-				s.snapRect = image.Rectangle{}
-				s.snapTitle = ""
-			}
+			scale := s.scaleOf(s.activeMon)
+			s.updateSnap(pointerPixel(float64(s.cursorX)*scale, float64(s.cursorY)*scale))
 		}
 		if c.Shortcut(0, ui.KeyC) && !s.hasSel {
 			txt := canvas.FormatColor(s.hoverColor, s.colorMode)
 			mygo.Clipboard.WriteText(txt)
-			s.app.ShowToast("已复制色值 " + txt)
+			s.app.ShowToast(s.app.T("toast.copied_color", txt))
 			s.closeAll()
 			return
 		}
@@ -525,7 +546,7 @@ func (s *overlaySession) renderMonitor(c *ui.Context, idx int) {
 					if s.snapTitle != "" {
 						dimText += " · " + truncateRunes(s.snapTitle, 18)
 					}
-					dimText += " · 单击选中 / 拖动框选"
+					dimText += " · " + s.app.T("ov.snap_hint")
 				}
 				bw := estimatePillWidth(dimText) + 18
 				bx := sr.X
@@ -535,7 +556,9 @@ func (s *overlaySession) renderMonitor(c *ui.Context, idx int) {
 				if bx < 8 {
 					bx = 8
 				}
-				p.Fill(ui.Rect{X: bx, Y: badgeY, W: bw, H: 22}, tk.BadgeBg, 6)
+				badgeRect := ui.Rect{X: bx, Y: badgeY, W: bw, H: 22}
+				p.Fill(badgeRect, tk.BadgeBg, 6)
+				p.Stroke(badgeRect, tk.BadgeBorder, 6, 1)
 				p.Text(bx+9, badgeY+4.5, dimText, 11.5, tk.BadgeText)
 			} else {
 				p.Fill(r, tk.Scrim, 0)
@@ -562,7 +585,9 @@ func (s *overlaySession) renderMonitor(c *ui.Context, idx int) {
 				p.Line(x0, y0, x1, y1, 1.5, tk.Accent)
 				dist := math.Hypot(s.curAnn.End.X-s.curAnn.Start.X, s.curAnn.End.Y-s.curAnn.Start.Y)
 				lbl := fmt.Sprintf("%.0f px (Δ%d, %d)", dist, int(math.Abs(s.curAnn.End.X-s.curAnn.Start.X)), int(math.Abs(s.curAnn.End.Y-s.curAnn.Start.Y)))
-				p.Fill(ui.Rect{X: x1 + 8, Y: y1 - 12, W: float32(len(lbl)*7 + 16), H: 22}, tk.BadgeBg, 6)
+				rb := ui.Rect{X: x1 + 8, Y: y1 - 12, W: estimatePillWidth(lbl) + 16, H: 22}
+				p.Fill(rb, tk.BadgeBg, 6)
+				p.Stroke(rb, tk.BadgeBorder, 6, 1)
 				p.Text(x1+16, y1-7, lbl, 11.5, tk.BadgeText)
 			}
 		}).
@@ -598,10 +623,10 @@ func (s *overlaySession) renderMonitor(c *ui.Context, idx int) {
 }
 
 func (s *overlaySession) renderShapeBar(c *ui.Context, om *overlayMonitor, tk theme.Tokens) {
-	barW := float32(226)
+	barW := float32(236)
 	ui.Row(c).
 		Absolute().
-		Left((om.dipW - barW) / 2).
+		Left((om.dipW-barW)/2).
 		Top(18).
 		Width(barW).
 		Height(34).
@@ -610,34 +635,38 @@ func (s *overlaySession) renderShapeBar(c *ui.Context, om *overlayMonitor, tk th
 		AlignItems(ui.Center).
 		Justify(ui.Center).
 		Background(tk.ToolbarBg).
-		Border(1, ui.RGBA(255, 255, 255, 0.14)).
+		Border(1, tk.ToolbarBorder).
+		InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).
 		Radius(17).
-		Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.34)).
+		Shadow(0, 8, 24, 0, tk.ToolbarShadow).
 		Children(func() {
 			shapes := []struct {
 				sh    canvas.CaptureShape
 				label string
 				icon  *ui.SVG
 			}{
-				{canvas.ShapeRect, "矩形", icons.CaptureRect},
-				{canvas.ShapeFreehand, "自由", icons.CaptureFree},
-				{canvas.ShapePolygon, "多边形", icons.CapturePoly},
+				{canvas.ShapeRect, s.app.T("ov.shape_rect"), icons.CaptureRect},
+				{canvas.ShapeFreehand, s.app.T("ov.shape_free"), icons.CaptureFree},
+				{canvas.ShapePolygon, s.app.T("ov.shape_poly"), icons.CapturePoly},
 			}
 			for _, item := range shapes {
 				active := s.shape == item.sh
 				bg := ui.Transparent
-				fg := ui.RGBA(245, 245, 247, 0.78)
+				fg := tk.ToolbarTextMuted
 				if active {
-					bg = ui.RGBA(255, 255, 255, 0.20)
-					fg = ui.Hex("#FFFFFF")
+					bg = tk.ToolbarActiveBg
+					fg = tk.ToolbarActiveText
 				}
 				btn := ui.Row(c).
 					Height(24).PaddingX(9).Gap(5).AlignItems(ui.Center).Radius(12).
 					Background(bg).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(item.label).
 					Children(func() {
 						ui.Icon(c, item.icon).Size(12.5, 12.5).TextColor(fg)
-						ui.Text(c, item.label).FontSize(11.5).FontWeight(ifInt(active, 500, 400)).TextColor(fg)
+						ui.Text(c, item.label).SingleLine().FontSize(11.5).FontWeight(ifInt(active, 600, 400)).TextColor(fg)
 					})
+				if !active && btn.Hovered() {
+					btn.Background(tk.ToolbarHover)
+				}
 				if btn.Clicked() {
 					s.shape = item.sh
 					s.polyPts = nil
@@ -654,7 +683,7 @@ func (s *overlaySession) renderFloatingToolbar(c *ui.Context, om *overlayMonitor
 		H: float32(s.selRect.Dy()) / sc,
 	}
 
-	barW := float32(688)
+	barW := float32(692)
 	barH := float32(42)
 	bx := sr.X + sr.W - barW
 	if bx < 12 {
@@ -675,10 +704,10 @@ func (s *overlaySession) renderFloatingToolbar(c *ui.Context, om *overlayMonitor
 
 	iconBtn := func(ic *ui.SVG, tip string, active bool, fn func()) {
 		bg := ui.Transparent
-		fg := ui.RGBA(245, 245, 247, 0.86)
+		fg := tk.ToolbarText
 		if active {
-			bg = ui.RGBA(255, 255, 255, 0.20)
-			fg = ui.Hex("#FFFFFF")
+			bg = tk.ToolbarActiveBg
+			fg = tk.ToolbarActiveText
 		}
 		b := ui.Box(c).
 			Size(28, 28).
@@ -694,7 +723,7 @@ func (s *overlaySession) renderFloatingToolbar(c *ui.Context, om *overlayMonitor
 				ui.Icon(c, ic).Size(15, 15).TextColor(fg)
 			})
 		if !active && b.Hovered() {
-			b.Background(ui.RGBA(255, 255, 255, 0.11))
+			b.Background(tk.ToolbarHover)
 		}
 		if b.Clicked() {
 			fn()
@@ -702,10 +731,10 @@ func (s *overlaySession) renderFloatingToolbar(c *ui.Context, om *overlayMonitor
 	}
 
 	sep := func() {
-		ui.Box(c).Size(1, 16).Background(ui.RGBA(255, 255, 255, 0.14))
+		ui.Box(c).Size(1, 16).Background(tk.ToolbarDivider)
 	}
 
-	// Official Apple macOS Screenshot.app dark frosted HUD capsule
+	// Apple macOS Screenshot.app adaptive frosted HUD capsule (follows Light / Dark theme!)
 	ui.Row(c).
 		Absolute().
 		Left(bx).
@@ -715,22 +744,22 @@ func (s *overlaySession) renderFloatingToolbar(c *ui.Context, om *overlayMonitor
 		Gap(3).
 		AlignItems(ui.Center).
 		Background(tk.ToolbarBg).
-		Border(1, ui.RGBA(255, 255, 255, 0.14)).
-		InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.10)).
+		Border(1, tk.ToolbarBorder).
+		InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).
 		Radius(12).
-		Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.36)).
+		Shadow(0, 10, 28, 0, tk.ToolbarShadow).
 		Children(func() {
 			// Core Annotation Tools (compact primary set)
-			iconBtn(icons.ToolRect, "矩形 (R)", s.tool == canvas.ToolRect, func() { s.setTool(canvas.ToolRect) })
-			iconBtn(icons.ToolEllipse, "椭圆 (O)", s.tool == canvas.ToolEllipse, func() { s.setTool(canvas.ToolEllipse) })
-			iconBtn(icons.ToolArrow, "箭头 (A)", s.tool == canvas.ToolArrow, func() { s.setTool(canvas.ToolArrow) })
-			iconBtn(icons.ToolBrush, "画笔 (P)", s.tool == canvas.ToolBrush, func() { s.setTool(canvas.ToolBrush) })
-			iconBtn(icons.ToolHighlight, "荧光笔 (H)", s.tool == canvas.ToolHighlight, func() { s.setTool(canvas.ToolHighlight) })
-			iconBtn(icons.ToolText, "文字 (T)", s.tool == canvas.ToolText, func() { s.setTool(canvas.ToolText) })
-			iconBtn(icons.ToolStep, "序号 (N)", s.tool == canvas.ToolStep, func() { s.setTool(canvas.ToolStep) })
-			iconBtn(icons.ToolMosaic, "马赛克 (X)", s.tool == canvas.ToolMosaic, func() { s.setTool(canvas.ToolMosaic) })
-			iconBtn(icons.ToolAutoMosaic, "智能自动打码", false, s.runAutoMosaic)
-			iconBtn(icons.More, "更多标注（聚光灯/折线/放大镜/水印/擦除/测距）", s.moreOpen, func() {
+			iconBtn(icons.ToolRect, s.app.T("ov.tool_rect"), s.tool == canvas.ToolRect, func() { s.setTool(canvas.ToolRect) })
+			iconBtn(icons.ToolEllipse, s.app.T("ov.tool_ellipse"), s.tool == canvas.ToolEllipse, func() { s.setTool(canvas.ToolEllipse) })
+			iconBtn(icons.ToolArrow, s.app.T("ov.tool_arrow"), s.tool == canvas.ToolArrow, func() { s.setTool(canvas.ToolArrow) })
+			iconBtn(icons.ToolBrush, s.app.T("ov.tool_brush"), s.tool == canvas.ToolBrush, func() { s.setTool(canvas.ToolBrush) })
+			iconBtn(icons.ToolHighlight, s.app.T("ov.tool_highlight"), s.tool == canvas.ToolHighlight, func() { s.setTool(canvas.ToolHighlight) })
+			iconBtn(icons.ToolText, s.app.T("ov.tool_text"), s.tool == canvas.ToolText, func() { s.setTool(canvas.ToolText) })
+			iconBtn(icons.ToolStep, s.app.T("ov.tool_step"), s.tool == canvas.ToolStep, func() { s.setTool(canvas.ToolStep) })
+			iconBtn(icons.ToolMosaic, s.app.T("ov.tool_mosaic"), s.tool == canvas.ToolMosaic, func() { s.setTool(canvas.ToolMosaic) })
+			iconBtn(icons.ToolAutoMosaic, s.app.T("ov.tool_automosaic"), false, s.runAutoMosaic)
+			iconBtn(icons.More, s.app.T("ov.tool_more"), s.moreOpen, func() {
 				s.moreOpen = !s.moreOpen
 				s.aiMenuOpen = false
 			})
@@ -738,10 +767,10 @@ func (s *overlaySession) renderFloatingToolbar(c *ui.Context, om *overlayMonitor
 			sep()
 
 			// Smart Workflows
-			iconBtn(icons.CaptureScroll, "转为滚动长截图", false, s.switchToScroll)
-			iconBtn(icons.CaptureRecord, "录制此区域 (GIF/MP4)", false, s.switchToRecord)
-			iconBtn(icons.OCR, "识别文字 (本地 OCR)", false, s.runLocalOCR)
-			iconBtn(icons.Sparkles, "AI 翻译 / 文档 / 表格 / 公式 / 扫码", s.aiMenuOpen, func() {
+			iconBtn(icons.CaptureScroll, s.app.T("ov.switch_scroll"), false, s.switchToScroll)
+			iconBtn(icons.CaptureRecord, s.app.T("ov.switch_record"), false, s.switchToRecord)
+			iconBtn(icons.OCR, s.app.T("ov.local_ocr"), false, s.runLocalOCR)
+			iconBtn(icons.Sparkles, s.app.T("ov.ai_suite"), s.aiMenuOpen, func() {
 				s.aiMenuOpen = !s.aiMenuOpen
 				s.moreOpen = false
 			})
@@ -749,10 +778,10 @@ func (s *overlaySession) renderFloatingToolbar(c *ui.Context, om *overlayMonitor
 			sep()
 
 			// History & Output Actions
-			iconBtn(icons.Undo, "撤销 (Ctrl+Z)", false, s.undo)
-			iconBtn(icons.Redo, "重做 (Ctrl+Y)", false, s.redo)
-			iconBtn(icons.Pin, "贴到屏幕 (Pin)", false, s.finishPin)
-			iconBtn(icons.Save, "导出预览 / 保存 (PNG/JPG/WebP/PDF)", false, s.finishExportPreview)
+			iconBtn(icons.Undo, s.app.T("ov.undo"), false, s.undo)
+			iconBtn(icons.Redo, s.app.T("ov.redo"), false, s.redo)
+			iconBtn(icons.Pin, s.app.T("ov.pin"), false, s.finishPin)
+			iconBtn(icons.Save, s.app.T("ov.export"), false, s.finishExportPreview)
 
 			// Compact Apple #007AFF macOS pill CTA — Copy & Finish
 			copyBtn := ui.Row(c).
@@ -765,11 +794,11 @@ func (s *overlaySession) renderFloatingToolbar(c *ui.Context, om *overlayMonitor
 				InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.22)).
 				Cursor(ui.CursorPointer).
 				Role(ui.RoleButton).
-				Label("复制").
-				Tooltip("复制并完成 (Enter / 双击)").
+				Label(s.app.T("ov.done")).
+				Tooltip(s.app.T("ov.copy_tip")).
 				Children(func() {
 					ui.Icon(c, icons.Check).Size(13, 13).TextColor(ui.Hex("#FFFFFF"))
-					ui.Text(c, "完成").FontSize(12).FontWeight(500).TextColor(ui.Hex("#FFFFFF"))
+					ui.Text(c, s.app.T("ov.done")).SingleLine().FontSize(12).FontWeight(500).TextColor(ui.Hex("#FFFFFF"))
 				})
 			if copyBtn.Hovered() {
 				copyBtn.Background(ui.Hex("#3096FF"))
@@ -778,7 +807,7 @@ func (s *overlaySession) renderFloatingToolbar(c *ui.Context, om *overlayMonitor
 				s.finishCopy()
 			}
 
-			iconBtn(icons.Close, "取消 (Esc)", false, s.closeAll)
+			iconBtn(icons.Close, s.app.T("ov.cancel"), false, s.closeAll)
 		})
 
 	subY := by + barH + 6
@@ -786,43 +815,44 @@ func (s *overlaySession) renderFloatingToolbar(c *ui.Context, om *overlayMonitor
 		subY = by - 44
 	}
 
-	// Progressive Disclosure Sub-Bar 1: More Annotation Tools (dark macOS frosted pill)
+	// Progressive Disclosure Sub-Bar 1: More Annotation Tools (adaptive Light/Dark frosted pill)
 	if s.moreOpen {
 		ui.Row(c).
 			Absolute().Left(bx).Top(subY).Height(36).PaddingX(8).Gap(4).
-			AlignItems(ui.Center).Background(tk.ToolbarBg).Border(1, ui.RGBA(255, 255, 255, 0.14)).Radius(10).
-			Shadow(0, 8, 22, 0, ui.RGBA(0, 0, 0, 0.32)).
+			AlignItems(ui.Center).Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).
+			InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).Radius(10).
+			Shadow(0, 8, 22, 0, tk.ToolbarShadow).
 			Children(func() {
 				extras := []struct {
 					t    canvas.Tool
 					ic   *ui.SVG
 					name string
 				}{
-					{canvas.ToolSelect, icons.ToolSelect, "选择移动"},
-					{canvas.ToolSpotlight, icons.ToolSpotlight, "聚光灯"},
-					{canvas.ToolPolyline, icons.ToolPolyline, "折线"},
-					{canvas.ToolMagnifier, icons.ToolMagnifier, "放大镜"},
-					{canvas.ToolWatermark, icons.ToolWatermark, "水印"},
-					{canvas.ToolBlur, icons.ToolMosaic, "高斯模糊"},
-					{canvas.ToolSmartErase, icons.ToolEraser, "智能擦除"},
-					{canvas.ToolRuler, icons.ToolRuler, "像素测距"},
+					{canvas.ToolSelect, icons.ToolSelect, s.app.T("ov.more_select")},
+					{canvas.ToolSpotlight, icons.ToolSpotlight, s.app.T("ov.more_spotlight")},
+					{canvas.ToolPolyline, icons.ToolPolyline, s.app.T("ov.more_polyline")},
+					{canvas.ToolMagnifier, icons.ToolMagnifier, s.app.T("ov.more_magnifier")},
+					{canvas.ToolWatermark, icons.ToolWatermark, s.app.T("ov.more_watermark")},
+					{canvas.ToolBlur, icons.ToolMosaic, s.app.T("ov.more_blur")},
+					{canvas.ToolSmartErase, icons.ToolEraser, s.app.T("ov.more_eraser")},
+					{canvas.ToolRuler, icons.ToolRuler, s.app.T("ov.more_ruler")},
 				}
 				for _, ex := range extras {
 					active := s.tool == ex.t
 					bg := ui.Transparent
-					fg := ui.RGBA(245, 245, 247, 0.88)
+					fg := tk.ToolbarText
 					if active {
-						bg = ui.RGBA(255, 255, 255, 0.20)
-						fg = ui.Hex("#FFFFFF")
+						bg = tk.ToolbarActiveBg
+						fg = tk.ToolbarActiveText
 					}
 					b := ui.Row(c).Height(26).PaddingX(8).Gap(5).AlignItems(ui.Center).
 						Radius(6).Background(bg).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(ex.name).
 						Children(func() {
 							ui.Icon(c, ex.ic).Size(13.5, 13.5).TextColor(fg)
-							ui.Text(c, ex.name).FontSize(11.5).TextColor(fg)
+							ui.Text(c, ex.name).SingleLine().FontSize(11.5).TextColor(fg)
 						})
 					if !active && b.Hovered() {
-						b.Background(ui.RGBA(255, 255, 255, 0.11))
+						b.Background(tk.ToolbarHover)
 					}
 					if b.Clicked() {
 						s.setTool(ex.t)
@@ -836,49 +866,55 @@ func (s *overlaySession) renderFloatingToolbar(c *ui.Context, om *overlayMonitor
 		return
 	}
 
-	// Progressive Disclosure Sub-Bar 2: AI Vision & Barcode Suite (dark macOS frosted pill)
+	// Progressive Disclosure Sub-Bar 2: AI Vision & Barcode Suite (adaptive Light/Dark frosted pill)
 	if s.aiMenuOpen {
 		ui.Row(c).
-			Absolute().Left(bx + 240).Top(subY).Height(36).PaddingX(8).Gap(4).
-			AlignItems(ui.Center).Background(tk.ToolbarBg).Border(1, ui.RGBA(255, 255, 255, 0.14)).Radius(10).
-			Shadow(0, 8, 22, 0, ui.RGBA(0, 0, 0, 0.32)).
+			Absolute().Left(bx+200).Top(subY).Height(36).PaddingX(8).Gap(4).
+			AlignItems(ui.Center).Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).
+			InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).Radius(10).
+			Shadow(0, 8, 22, 0, tk.ToolbarShadow).
 			Children(func() {
 				items := []struct {
 					ic   *ui.SVG
 					name string
 					fn   func()
 				}{
-					{icons.Translate, "AI 翻译", func() { s.runAI(ai.TaskTranslate) }},
-					{icons.Document, "文档识别", func() { s.runAI(ai.TaskDocument) }},
-					{icons.Table, "转表格", func() { s.runAI(ai.TaskTable) }},
-					{icons.Formula, "公式 LaTeX", func() { s.runAI(ai.TaskFormula) }},
-					{icons.QRCode, "识别条码/QR", s.runBarcodeScan},
+					{icons.Translate, s.app.T("ov.ai_translate"), func() { s.runAI(ai.TaskTranslate) }},
+					{icons.Document, s.app.T("ov.ai_document"), func() { s.runAI(ai.TaskDocument) }},
+					{icons.Table, s.app.T("ov.ai_table"), func() { s.runAI(ai.TaskTable) }},
+					{icons.Formula, s.app.T("ov.ai_formula"), func() { s.runAI(ai.TaskFormula) }},
+					{icons.QRCode, s.app.T("ov.ai_barcode"), s.runBarcodeScan},
 				}
 				for _, it := range items {
 					b := ui.Row(c).Height(26).PaddingX(9).Gap(5).AlignItems(ui.Center).
 						Radius(6).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(it.name).
 						Children(func() {
-							ui.Icon(c, it.ic).Size(13.5, 13.5).TextColor(ui.Hex("#0A84FF"))
-							ui.Text(c, it.name).FontSize(11.5).FontWeight(500).TextColor(ui.Hex("#F5F5F7"))
+							ui.Icon(c, it.ic).Size(13.5, 13.5).TextColor(tk.Accent)
+							ui.Text(c, it.name).SingleLine().FontSize(11.5).FontWeight(500).TextColor(tk.ToolbarText)
 						})
 					if b.Hovered() {
-						b.Background(ui.RGBA(255, 255, 255, 0.11))
+						b.Background(tk.ToolbarHover)
 					}
 					if b.Clicked() {
 						s.aiMenuOpen = false
 						it.fn()
 					}
 				}
+				if prof := s.app.settings.ActiveAIProfile(); prof != nil && strings.TrimSpace(prof.Name) != "" {
+					sep()
+					ui.Text(c, truncateRunes(prof.Name, 14)).SingleLine().PaddingX(4).FontSize(10.5).TextColor(tk.ToolbarTextMuted)
+				}
 			})
 		return
 	}
 
-	// Progressive Disclosure Sub-Bar 3: Tool Property Bar (dark macOS frosted pill matching main HUD)
+	// Progressive Disclosure Sub-Bar 3: Tool Property Bar (adaptive Light/Dark frosted pill)
 	if s.tool != canvas.ToolNone && s.tool != canvas.ToolSelect && s.tool != canvas.ToolRuler {
 		ui.Row(c).
 			Absolute().Left(bx).Top(subY).Height(34).PaddingX(10).Gap(8).
-			AlignItems(ui.Center).Background(tk.ToolbarBg).Border(1, ui.RGBA(255, 255, 255, 0.14)).Radius(10).
-			Shadow(0, 8, 22, 0, ui.RGBA(0, 0, 0, 0.32)).
+			AlignItems(ui.Center).Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).
+			InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).Radius(10).
+			Shadow(0, 8, 22, 0, tk.ToolbarShadow).
 			Children(func() {
 				// 3 clean stroke weights
 				weights := []float64{2, 4, 7}
@@ -886,11 +922,14 @@ func (s *overlaySession) renderFloatingToolbar(c *ui.Context, om *overlayMonitor
 					active := math.Abs(s.strokeWidth-w) < 0.6
 					sz := float32(w + 4.5)
 					b := ui.Box(c).Size(22, 22).Radius(11).Justify(ui.Center).AlignItems(ui.Center).
-						Background(ifColor(active, ui.RGBA(255, 255, 255, 0.22), ui.Transparent)).
-						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(fmt.Sprintf("粗细 %.0f", w)).
+						Background(ifColor(active, tk.ToolbarActiveBg, ui.Transparent)).
+						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.app.T("ov.stroke_weight", w)).
 						Children(func() {
-							ui.Box(c).Size(sz, sz).Radius(sz / 2).Background(ifColor(active, ui.Hex("#FFFFFF"), ui.RGBA(255, 255, 255, 0.55)))
+							ui.Box(c).Size(sz, sz).Radius(sz / 2).Background(ifColor(active, tk.ToolbarActiveText, tk.ToolbarTextMuted))
 						})
+					if !active && b.Hovered() {
+						b.Background(tk.ToolbarHover)
+					}
 					if b.Clicked() {
 						s.strokeWidth = w
 						s.blockSize = int(w*2 + 6)
@@ -903,8 +942,8 @@ func (s *overlaySession) renderFloatingToolbar(c *ui.Context, om *overlayMonitor
 				for _, sw := range theme.AnnotationSwatches {
 					active := sw == s.inkColor
 					b := ui.Box(c).Size(18, 18).Radius(9).Background(sw).
-						Border(ifFloat(active, 2, 1), ifColor(active, ui.Hex("#FFFFFF"), ui.RGBA(255, 255, 255, 0.25))).
-						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("颜色")
+						Border(ifFloat(active, 2, 1), ifColor(active, tk.Accent, tk.ToolbarBorder)).
+						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.app.T("ov.color_swatch"))
 					if b.Clicked() {
 						s.inkColor = sw
 						if s.selectedAnn >= 0 && s.selectedAnn < len(s.anns) {
@@ -916,11 +955,15 @@ func (s *overlaySession) renderFloatingToolbar(c *ui.Context, om *overlayMonitor
 				if s.tool == canvas.ToolRect || s.tool == canvas.ToolEllipse {
 					sep()
 					fillBtn := ui.Row(c).Height(22).PaddingX(8).AlignItems(ui.Center).Radius(6).
-						Background(ifColor(s.filled, ui.RGBA(255, 255, 255, 0.20), ui.Transparent)).
-						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("填充切换").
+						Background(ifColor(s.filled, tk.ToolbarActiveBg, ui.Transparent)).
+						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.app.T("ov.fill_toggle")).
 						Children(func() {
-							ui.Text(c, ifStr(s.filled, "实心", "描边")).FontSize(11.5).TextColor(ui.Hex("#FFFFFF"))
+							ui.Text(c, ifStr(s.filled, s.app.T("ov.filled"), s.app.T("ov.stroked"))).
+								SingleLine().FontSize(11.5).TextColor(ifColor(s.filled, tk.ToolbarActiveText, tk.ToolbarText))
 						})
+					if !s.filled && fillBtn.Hovered() {
+						fillBtn.Background(tk.ToolbarHover)
+					}
 					if fillBtn.Clicked() {
 						s.filled = !s.filled
 					}
@@ -954,7 +997,7 @@ func (s *overlaySession) drawMagnifierLoupe(p *ui.Painter, om *overlayMonitor, t
 
 	card := ui.Rect{X: lx, Y: ly, W: loupeW, H: loupeH}
 	p.Fill(card, tk.BadgeBg, 8)
-	p.Stroke(card, tk.BorderStrong, 8, 1)
+	p.Stroke(card, tk.BadgeBorder, 8, 1)
 
 	half := gridN / 2
 	for gy := 0; gy < gridN; gy++ {
@@ -976,12 +1019,22 @@ func (s *overlaySession) drawMagnifierLoupe(p *ui.Painter, om *overlayMonitor, t
 	// Coordinates & formatted color readout
 	infoY := ly + loupeW + 6
 	p.Fill(ui.Rect{X: lx + 8, Y: infoY + 2, W: 12, H: 12}, ui.RGB(s.hoverColor.R, s.hoverColor.G, s.hoverColor.B), 3)
+	p.Stroke(ui.Rect{X: lx + 8, Y: infoY + 2, W: 12, H: 12}, tk.BadgeBorder, 3, 1)
 	p.Text(lx+26, infoY, canvas.FormatColor(s.hoverColor, s.colorMode), 11, tk.BadgeText)
-	p.Text(lx+8, infoY+19, fmt.Sprintf("%d, %d  ·  C复制", px, py), 10.5, tk.BadgeText.Alpha(0.72))
+	p.Text(lx+8, infoY+19, fmt.Sprintf("%d, %d · %s", px, py, s.app.T("ov.loupe_copy")), 10.5, tk.BadgeText.Alpha(0.72))
+}
+
+func pointerPixel(x, y float64) image.Point {
+	// Native input starts in integer client pixels. Round the conversion
+	// back to pixels to avoid floating-point drift at window edges.
+	return image.Pt(int(math.Round(x)), int(math.Round(y)))
 }
 
 func (s *overlaySession) handleCanvasInput(idx int, ev ui.InputEvent) bool {
 	om := s.monitors[idx]
+	if (s.hasSel || s.selecting) && idx != s.activeMon {
+		return false
+	}
 	sc := s.scaleOf(idx)
 	px := float64(ev.X) * sc
 	py := float64(ev.Y) * sc
@@ -991,25 +1044,11 @@ func (s *overlaySession) handleCanvasInput(idx int, ev ui.InputEvent) bool {
 		prevMon := s.activeMon
 		s.activeMon = idx
 		s.cursorX, s.cursorY = ev.X, ev.Y
-		if prevMon != idx {
-			s.invalidateAll()
-		}
 
 		if !s.hasSel && !s.selecting {
-			if s.snapEnabled {
-				absX := om.capture.Monitor.Bounds.Min.X + int(px)
-				absY := om.capture.Monitor.Bounds.Min.Y + int(py)
-				if w, ok := winapi.SnapRectAt(s.windows, absX, absY); ok {
-					local := w.Bounds.Sub(om.capture.Monitor.Bounds.Min).Intersect(om.capture.Image.Bounds())
-					s.snapRect = local
-					s.snapTitle = w.Title
-				} else {
-					s.snapRect = om.capture.Image.Bounds()
-					s.snapTitle = "整个屏幕"
-				}
-			} else {
-				s.snapRect = image.Rectangle{}
-				s.snapTitle = ""
+			s.updateSnap(pointerPixel(px, py))
+			if prevMon != idx {
+				s.invalidateAll()
 			}
 			return true
 		}
@@ -1019,7 +1058,7 @@ func (s *overlaySession) handleCanvasInput(idx int, ev ui.InputEvent) bool {
 				s.polyPts = append(s.polyPts, canvas.Pt{X: px, Y: py})
 				s.selRect = polyBounds(s.polyPts).Intersect(om.capture.Image.Bounds())
 			} else if s.shape == canvas.ShapeRect {
-				s.selRect = image.Rect(int(s.selStart.X), int(s.selStart.Y), int(px), int(py)).Canon().Intersect(om.capture.Image.Bounds())
+				s.updateRectDrag(px, py, om.capture.Image.Bounds())
 			}
 			return true
 		}
@@ -1049,7 +1088,12 @@ func (s *overlaySession) handleCanvasInput(idx int, ev ui.InputEvent) bool {
 		return false
 
 	case ui.InputPointerDown:
+		prevMon := s.activeMon
 		s.activeMon = idx
+		s.cursorX, s.cursorY = ev.X, ev.Y
+		if prevMon != idx {
+			s.invalidateAll()
+		}
 		s.moreOpen = false
 		s.aiMenuOpen = false
 
@@ -1088,10 +1132,11 @@ func (s *overlaySession) handleCanvasInput(idx int, ev ui.InputEvent) bool {
 
 		// Start region drag selection
 		if !s.hasSel {
+			s.updateSnap(pointerPixel(px, py))
 			s.selecting = true
 			s.selStart = canvas.Pt{X: px, Y: py}
 			s.polyPts = []canvas.Pt{{X: px, Y: py}}
-			s.selRect = image.Rect(int(px), int(py), int(px), int(py))
+			s.selRect = image.Rectangle{}
 			return true
 		}
 
@@ -1190,16 +1235,23 @@ func (s *overlaySession) handleCanvasInput(idx int, ev ui.InputEvent) bool {
 		return false
 
 	case ui.InputPointerUp:
-		if s.selecting {
+		if s.selecting && ev.Button == 0 {
 			s.selecting = false
-			if s.selRect.Dx() < 8 || s.selRect.Dy() < 8 {
-				if !s.snapRect.Empty() {
-					s.selRect = s.snapRect
-					s.hasSel = true
-				}
-			} else {
-				s.hasSel = true
+			if ev.Canceled {
+				s.selRect, s.polyPts = image.Rectangle{}, nil
+				return true
 			}
+			if s.shape == canvas.ShapeRect {
+				s.updateRectDrag(px, py, om.capture.Image.Bounds())
+			}
+			if s.selRect.Dx() < 8 || s.selRect.Dy() < 8 {
+				s.selRect = image.Rectangle{}
+				if math.Abs(px-s.selStart.X) < 8 && math.Abs(py-s.selStart.Y) < 8 {
+					s.selRect = s.snapRect
+				}
+				s.polyPts = nil
+			}
+			s.hasSel = !s.selRect.Empty()
 			if s.hasSel {
 				if s.mode == modeScrollSelect {
 					s.switchToScroll()
@@ -1230,6 +1282,12 @@ func (s *overlaySession) handleCanvasInput(idx int, ev ui.InputEvent) bool {
 		}
 	}
 	return false
+}
+
+func (s *overlaySession) updateRectDrag(x, y float64, clip image.Rectangle) {
+	start := pointerPixel(s.selStart.X, s.selStart.Y)
+	end := pointerPixel(x, y)
+	s.selRect = image.Rect(start.X, start.Y, end.X, end.Y).Intersect(clip)
 }
 
 func (s *overlaySession) commitCurrentAnnotation() {
@@ -1273,7 +1331,7 @@ func (s *overlaySession) addWatermarkAnnotation() {
 		Text:    txt,
 		Start:   canvas.Pt{X: 24, Y: 24},
 	})
-	s.app.ShowToast("已添加水印：" + txt)
+	s.app.ShowToast(s.app.T("toast.watermark_added", txt))
 }
 
 func (s *overlaySession) setTool(t canvas.Tool) {
@@ -1358,7 +1416,7 @@ func (s *overlaySession) runAutoMosaic() {
 				return
 			}
 			if len(matches) == 0 {
-				s.app.ShowToast("未检测到手机号、邮箱、IP 或密钥等敏感信息")
+				s.app.ShowToast(s.app.T("toast.no_sensitive"))
 				return
 			}
 			s.pushUndo()
@@ -1373,7 +1431,7 @@ func (s *overlaySession) runAutoMosaic() {
 				})
 			}
 			s.invalidateAll()
-			s.app.ShowToast(fmt.Sprintf("已自动识别并打码 %d 处敏感信息", len(matches)))
+			s.app.ShowToast(s.app.T("toast.redacted_count", len(matches)))
 		})
 	}()
 }

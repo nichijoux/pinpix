@@ -17,6 +17,7 @@ import (
 	"pinpix/internal/barcode"
 	"pinpix/internal/canvas"
 	"pinpix/internal/export"
+	"pinpix/internal/i18n"
 	"pinpix/internal/icons"
 	"pinpix/internal/ocr"
 	"pinpix/internal/record"
@@ -78,6 +79,28 @@ func TestCanvasAnnotationsAndColorFormats(t *testing.T) {
 	}
 	if updater.CompareSemver("v1.2.0", "1.0.0") <= 0 || updater.CompareSemver("1.2.0-beta.1", "1.2.0") >= 0 {
 		t.Fatal("unexpected semver comparison result")
+	}
+
+	// Verify i18n translations & multi-AI profile persistence
+	if i18n.T(i18n.LocaleZhCN, "nav.general") != "常规与外观" || i18n.T(i18n.LocaleEn, "nav.general") != "General" {
+		t.Fatal("unexpected i18n lookup results")
+	}
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	st := app.DefaultSettings()
+	if len(st.AIProfiles) < 2 {
+		t.Fatalf("expected >=2 starter AI profiles, got %d", len(st.AIProfiles))
+	}
+	added := st.AddAIProfile("DeepSeek VL")
+	added.Model = "deepseek-vl2"
+	if err := app.SaveSettings(cfgPath, st); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	reloaded := app.LoadSettings(cfgPath)
+	if len(reloaded.AIProfiles) != len(st.AIProfiles) || reloaded.ActiveAIConfig().Model != "deepseek-vl2" {
+		t.Fatalf("multi-AI profile persistence failed: %+v", reloaded.AIProfiles)
+	}
+	if !reloaded.DeleteAIProfile(added.ID) || len(reloaded.AIProfiles) != len(st.AIProfiles)-1 {
+		t.Fatalf("DeleteAIProfile failed: %+v", reloaded.AIProfiles)
 	}
 }
 
@@ -207,16 +230,46 @@ func TestPinPixHeadlessUIAndGenerateIcon(t *testing.T) {
 	}
 
 	application := app.NewWithSettingsPath(filepath.Join(t.TempDir(), "settings.json"))
+	application.SetThemeForTest(app.ThemeLight)
+	application.SetLanguageForTest("zh-CN")
 	application.RecordHistory(makeSampleImage(480, 300), "示例截图")
 
-	// 1. Test Swiss Control Panel (Light mode + Tactile Buttons + PP-OCRv6 + About/Updater Tab)
+	// 1. Test Apple macOS Control Panel (Light mode + Folder Picker + Multi-AI + i18n + Hotkey Recorder)
 	tt := ui.NewTesterWith(application.RenderPanelForTest, 760, 520, opts)
 	savePNG("panel_light_home.png", tt.Image())
 
 	if err := tt.Click("常规与外观"); err != nil {
 		t.Fatalf("failed to click 常规与外观 tab: %v", err)
 	}
+	if !tt.HasText("选择…") {
+		t.Fatalf("expected folder picker button 选择… in General tab, texts=%v", tt.Texts())
+	}
 	savePNG("panel_light_general.png", tt.Image())
+
+	// Verify live i18n switch to English and back to Simplified Chinese
+	if err := tt.Click("English"); err != nil {
+		t.Fatalf("failed to switch language to English: %v", err)
+	}
+	if !tt.HasText("Save Directory") || !tt.HasText("Browse…") {
+		t.Fatalf("expected English UI labels after i18n switch, texts=%v", tt.Texts())
+	}
+	savePNG("panel_en_general.png", tt.Image())
+
+	if err := tt.Click("OCR & AI"); err != nil {
+		t.Fatalf("failed to click OCR & AI tab in English: %v", err)
+	}
+	if !tt.HasText("Active AI Profile") {
+		t.Fatalf("expected multi-AI profile UI in English, texts=%v", tt.Texts())
+	}
+	savePNG("panel_en_ai.png", tt.Image())
+
+	// Switch back to Simplified Chinese for Chinese previews
+	if err := tt.Click("General"); err != nil {
+		t.Fatalf("failed to return to General tab: %v", err)
+	}
+	if err := tt.Click("简体中文"); err != nil {
+		t.Fatalf("failed to switch language back to 简体中文: %v", err)
+	}
 
 	if err := tt.Click("快捷键"); err != nil {
 		t.Fatalf("failed to click 快捷键 tab: %v", err)
@@ -241,6 +294,13 @@ func TestPinPixHeadlessUIAndGenerateIcon(t *testing.T) {
 	if err := tt.Click("识别与 AI"); err != nil {
 		t.Fatalf("failed to click 识别与 AI tab: %v", err)
 	}
+	// Verify adding a new AI profile works live in the UI
+	if err := tt.Click("新增配置"); err != nil {
+		t.Fatalf("failed to click 新增配置 button: %v", err)
+	}
+	if !tt.HasText("已保存 3 套配置，可随时切换或在结果页即时选用") {
+		t.Fatalf("expected 3 AI profiles after adding one, texts=%v", tt.Texts())
+	}
 	savePNG("panel_light_ai.png", tt.Image())
 
 	if err := tt.Click("关于"); err != nil {
@@ -258,10 +318,28 @@ func TestPinPixHeadlessUIAndGenerateIcon(t *testing.T) {
 	}
 	savePNG("panel_dark_home.png", tt.Image())
 
-	// 2. Test Capture Overlay + Minimal Single-Row Floating Capsule Toolbar
-	ovView := application.NewOverlaySessionForTest(makeSampleImage(960, 600))
-	ttOv := ui.NewTesterWith(ovView, 960, 600, opts)
-	savePNG("overlay_toolbar.png", ttOv.Image())
+	// 2. Test Capture Overlay Floating Toolbar in BOTH Light and Dark themes!
+	application.SetThemeForTest(app.ThemeLight)
+	ovViewLight := application.NewOverlaySessionForTest(makeSampleImage(960, 600))
+	ttOvLight := ui.NewTesterWith(ovViewLight, 960, 600, opts)
+	lightToolbarImg := ttOvLight.Image()
+	savePNG("overlay_toolbar_light.png", lightToolbarImg)
+	savePNG("overlay_toolbar.png", lightToolbarImg)
+
+	application.SetThemeForTest(app.ThemeDark)
+	ovViewDark := application.NewOverlaySessionForTest(makeSampleImage(960, 600))
+	ttOvDark := ui.NewTesterWith(ovViewDark, 960, 600, opts)
+	darkToolbarImg := ttOvDark.Image()
+	savePNG("overlay_toolbar_dark.png", darkToolbarImg)
+
+	// Verify toolbar pill background genuinely follows Light (bright) vs Dark (dark) theme
+	// Toolbar pill sits at y ~ 490..530 (below selRect.Max.Y = 480)
+	lightBarPx := lightToolbarImg.RGBAAt(460, 505)
+	darkBarPx := darkToolbarImg.RGBAAt(460, 505)
+	if lightBarPx.R <= darkBarPx.R+100 {
+		t.Fatalf("expected light toolbar pill to be much brighter than dark toolbar pill: light=%v dark=%v", lightBarPx, darkBarPx)
+	}
+	application.SetThemeForTest(app.ThemeLight)
 
 	// 3. Test Auto Window Snapping on hover + Live Drag Selection Box while dragging
 	base := makeSampleImage(960, 600)
@@ -270,7 +348,9 @@ func TestPinPixHeadlessUIAndGenerateIcon(t *testing.T) {
 		base.Pix[i], base.Pix[i+1], base.Pix[i+2], base.Pix[i+3] = 240, 244, 248, 255
 	}
 	wins := []winapi.WindowInfo{
-		{Handle: 1, Title: "Visual Studio Code", Bounds: image.Rect(140, 90, 780, 500)},
+		{Handle: 1, Title: "Visual Studio Code", Bounds: image.Rect(140, 90, 780, 500), Children: []winapi.WindowInfo{
+			{Handle: 2, Title: "Explorer", Bounds: image.Rect(150, 130, 280, 475)},
+		}},
 	}
 	interView := application.NewInteractiveOverlayForTest(base, wins)
 	ttInter := ui.NewTesterWith(interView, 960, 600, opts)
@@ -296,4 +376,15 @@ func TestPinPixHeadlessUIAndGenerateIcon(t *testing.T) {
 		t.Fatalf("expected live drag selection box to show bright cutout while dragging: inside=%v outside=%v", insideDrag, outsideDrag)
 	}
 	ttInter.Release(540, 390)
+
+	// A click at an unhovered child pane must commit that pane, even if
+	// the last preview highlighted the whole parent window.
+	ttClick := ui.NewTesterWith(application.NewInteractiveOverlayForTest(base, wins), 960, 600, opts)
+	ttClick.Move(400, 300)
+	ttClick.Press(185, 250)
+	ttClick.Release(185, 250)
+	clickImg := ttClick.Image()
+	if inside, outside := clickImg.RGBAAt(230, 290), clickImg.RGBAAt(400, 300); inside.R <= outside.R+40 {
+		t.Fatalf("expected single click to select the child pane: inside=%v outside=%v", inside, outside)
+	}
 }
