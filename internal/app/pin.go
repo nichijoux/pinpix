@@ -14,7 +14,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"pinpix/internal/ai"
 	"pinpix/internal/canvas"
 	"pinpix/internal/export"
 	"pinpix/internal/icons"
@@ -76,19 +75,20 @@ type PinWindow struct {
 	resizing     bool
 	position     image.Point // Last desktop pixel origin of an image pin.
 
-	// Direct OCR text selection on pinned images
-	ocrReady     bool
-	ocrLoading   bool
-	ocrWords     []winapi.OCRWord
-	selectMode   bool
-	selDragging  bool
-	textHovered  bool
-	selStartPt   canvas.Pt
-	selEndPt     canvas.Pt
-	selectedWord map[int]bool
-	textMarks    []TextMark
+	// Direct OCR text selection on pinned images (always active by default)
+	ocrReady            bool
+	ocrLoading          bool
+	ocrWords            []winapi.OCRWord
+	selDragging         bool
+	textHovered         bool
+	selStartPt          canvas.Pt
+	selEndPt            canvas.Pt
+	selectedWord        map[int]bool
+	textMarks           []TextMark
+	rightPressing       bool
+	contextMenuRequests int
 
-	// In-pin annotation mode
+	// In-pin annotation mode (toggled via right-click context menu)
 	annotateMode bool
 	tool         canvas.Tool
 	inkColor     ui.Color
@@ -193,6 +193,10 @@ func (p *PinWindow) createWindow(x, y, w, h int) {
 		win.OnClosed(func() {
 			p.snapshotToClosed()
 			p.app.mu.Lock()
+			var menuWin *mygo.Window
+			if p.app.pinMenuOwner == p {
+				menuWin = p.app.pinMenuWin
+			}
 			for i, item := range p.app.pins {
 				if item == p {
 					p.app.pins = append(p.app.pins[:i], p.app.pins[i+1:]...)
@@ -200,6 +204,9 @@ func (p *PinWindow) createWindow(x, y, w, h int) {
 				}
 			}
 			p.app.mu.Unlock()
+			if menuWin != nil {
+				p.app.closePinContextMenu(menuWin)
+			}
 			p.img = nil
 			p.bmp = nil
 			p.app.scheduleMemoryTrim()
@@ -360,6 +367,92 @@ func (p *PinWindow) ensureOCR(reportError bool) {
 	}()
 }
 
+func (p *PinWindow) invalidate() {
+	if p.win != nil && !p.win.IsDestroyed() {
+		p.win.Invalidate()
+	}
+}
+
+func (p *PinWindow) toggleAnnotateMode() {
+	if p.kind != PinKindImage {
+		return
+	}
+	p.annotateMode = !p.annotateMode
+	p.drawing = false
+	if p.annotateMode {
+		if p.tool == canvas.ToolNone {
+			p.tool = canvas.ToolArrow
+		}
+		p.selectedWord = nil
+		p.selDragging = false
+		p.textHovered = false
+	}
+	p.invalidate()
+}
+
+func (p *PinWindow) rotate90() {
+	if p.kind != PinKindImage {
+		return
+	}
+	p.rotation = (p.rotation + 90) % 360
+	p.rebuildBitmap()
+	p.applyWindowTransform()
+}
+
+func (p *PinWindow) toggleFlipH() {
+	if p.kind != PinKindImage {
+		return
+	}
+	p.flipH = !p.flipH
+	p.rebuildBitmap()
+}
+
+func (p *PinWindow) toggleGrayscale() {
+	if p.kind != PinKindImage {
+		return
+	}
+	p.grayscale = !p.grayscale
+	p.rebuildBitmap()
+}
+
+func (p *PinWindow) resetActualSize() {
+	if p.kind != PinKindImage {
+		return
+	}
+	p.thumbnail = false
+	p.scale = 1.0
+	p.applyWindowTransform()
+}
+
+func (p *PinWindow) toggleThumbnail() {
+	p.thumbnail = !p.thumbnail
+	if p.thumbnail {
+		p.annotateMode = false
+		p.drawing = false
+		p.selDragging = false
+		p.textHovered = false
+	}
+	p.applyWindowTransform()
+}
+
+func (p *PinWindow) toggleClickThrough() {
+	p.clickThrough = !p.clickThrough
+	if p.win != nil && !p.win.IsDestroyed() {
+		p.win.SetIgnoreMouseEvents(p.clickThrough)
+	}
+	if p.clickThrough {
+		p.app.ShowToast(p.app.T("toast.pin_passthrough"))
+	}
+}
+
+func (p *PinWindow) undoAnnotation() {
+	if len(p.anns) == 0 {
+		return
+	}
+	p.anns = p.anns[:len(p.anns)-1]
+	p.rebuildBitmap()
+}
+
 func (p *PinWindow) render(c *ui.Context) {
 	tk := p.app.Tokens()
 	c.SetTheme(tk.MyGoTheme())
@@ -369,35 +462,42 @@ func (p *PinWindow) render(c *ui.Context) {
 
 	// Keyboard shortcuts on focused pin
 	if c.Shortcut(0, ui.KeyEscape) {
-		p.win.Close()
-		return
+		switch {
+		case p.annotateMode:
+			p.annotateMode = false
+			p.drawing = false
+		case len(p.selectedWord) > 0:
+			p.selectedWord = nil
+		default:
+			if p.win != nil && !p.win.IsDestroyed() {
+				p.win.Close()
+			}
+			return
+		}
 	}
 	if c.Shortcut(ui.Ctrl, ui.KeyC) {
 		p.copySelectedOrWhole()
 	}
+	if c.Shortcut(ui.Ctrl, ui.KeyZ) && p.annotateMode {
+		p.undoAnnotation()
+	}
 	if c.Shortcut(0, ui.KeyR) && p.kind == PinKindImage {
-		p.rotation = (p.rotation + 90) % 360
-		p.rebuildBitmap()
-		p.applyWindowTransform()
+		p.rotate90()
 	}
 	if c.Shortcut(0, ui.KeyH) && p.kind == PinKindImage {
-		p.flipH = !p.flipH
-		p.rebuildBitmap()
+		p.toggleFlipH()
 	}
 	if c.Shortcut(0, ui.KeyG) && p.kind == PinKindImage {
-		p.grayscale = !p.grayscale
-		p.rebuildBitmap()
+		p.toggleGrayscale()
+	}
+	if c.Shortcut(0, ui.Key0) && p.kind == PinKindImage {
+		p.resetActualSize()
 	}
 	if c.Shortcut(0, ui.KeyM) {
-		p.thumbnail = !p.thumbnail
-		p.applyWindowTransform()
+		p.toggleThumbnail()
 	}
 	if c.Shortcut(0, ui.KeyT) {
-		p.clickThrough = !p.clickThrough
-		p.win.SetIgnoreMouseEvents(p.clickThrough)
-		if p.clickThrough {
-			p.app.ShowToast(p.app.T("toast.pin_passthrough"))
-		}
+		p.toggleClickThrough()
 	}
 
 	root := ui.Box(c).
@@ -407,14 +507,19 @@ func (p *PinWindow) render(c *ui.Context) {
 		Clip()
 
 	root.DragWindow().HandleInput(func(ev ui.InputEvent) bool {
-		return ev.Kind == ui.InputScroll && p.handlePinInput(ev, w, h)
+		return p.handleRootInput(ev, w, h)
 	})
 	// WindowDoubleClicked keeps the element eligible for native window dragging.
-	if root.WindowDoubleClicked() && (p.thumbnail || !p.selectMode && !p.annotateMode) {
-		p.win.Close()
+	if root.WindowDoubleClicked() && (p.thumbnail || !p.annotateMode) {
+		if p.win != nil && !p.win.IsDestroyed() {
+			p.win.Close()
+		}
 		return
 	}
 	p.hovered = root.Hovered()
+	if !p.hovered && !p.selDragging {
+		p.textHovered = false
+	}
 
 	switch p.kind {
 	case PinKindText:
@@ -477,122 +582,126 @@ func (p *PinWindow) renderImagePin(c *ui.Context, root ui.Element, tk theme.Toke
 			canvas.PaintAnnotations(pt, []canvas.Annotation{p.curAnn}, -1, 0, 0, scX)
 		}
 	}).Children(func() {
-		// Normal image mode has no input layer: the root DragWindow above
-		// receives every primary drag, including drags that start on OCR text.
-		// Selection and annotation are explicit modes and temporarily take
-		// over the image surface only while they are active.
-		if !p.thumbnail && (p.selectMode || p.annotateMode) {
-			ui.Box(c).Absolute().Size(w, h).
+		// Default mode seamlessly combines window dragging (blank pixels or Alt+drag)
+		// and direct OCR text selection (pressing on recognized text) with zero
+		// mode-switch buttons. HandleInput does not set interactive flags, so any
+		// unhandled primary press falls through to root.DragWindow().
+		if !p.thumbnail {
+			surface := ui.Box(c).Absolute().Size(w, h).
 				HandleInput(func(ev ui.InputEvent) bool { return p.handlePinInput(ev, w, h) })
+			if p.annotateMode {
+				surface.Cursor(ui.CursorCrosshair)
+			} else if p.ocrReady && c.Modifiers()&ui.Alt == 0 && (p.textHovered || p.selDragging) {
+				surface.Cursor(ui.CursorText)
+			}
 		}
 
-		// Leave very small pins clear so there is room to grab the image.
-		if w >= 222 && h >= 42 && !p.thumbnail && (p.hovered || p.selectMode || p.annotateMode || len(p.selectedWord) > 0) {
-			p.renderPinHoverBar(c, tk, w)
+		// Contextual selection actions appear only while OCR text is actively selected.
+		if !p.thumbnail && !p.annotateMode && len(p.selectedWord) > 0 && w >= 200 && h >= 56 {
+			p.renderSelectionBar(c, tk)
+		}
+
+		// Compact annotation controls appear only while annotation mode is toggled on via right-click menu.
+		if !p.thumbnail && p.annotateMode && w >= 200 && h >= 56 {
+			p.renderAnnotateBar(c, tk)
 		}
 	})
 }
 
-func (p *PinWindow) renderPinHoverBar(c *ui.Context, tk theme.Tokens, w float32) {
-	btn := func(ic *ui.SVG, tip string, active bool, fn func()) {
-		b := ui.Box(c).Size(24, 24).Radius(5).Justify(ui.Center).AlignItems(ui.Center).
-			Background(ifColor(active, tk.ToolbarActiveBg, ui.Transparent)).
-			Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(tip).Tooltip(tip).
-			Children(func() {
-				ui.Icon(c, ic).Size(13, 13).TextColor(ifColor(active, tk.ToolbarActiveText, tk.ToolbarText))
-			})
-		if !active && b.Hovered() {
-			b.Background(tk.ToolbarHover)
-		}
-		if b.Clicked() {
-			fn()
-		}
-	}
-
+func (p *PinWindow) renderSelectionBar(c *ui.Context, tk theme.Tokens) {
 	ui.Row(c).
-		Absolute().Top(6).Right(6).
-		Height(30).PaddingX(5).Gap(2).AlignItems(ui.Center).
-		Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).Radius(tk.RadiusMD).
-		Shadow(0, 4, 14, 0, tk.ToolbarShadow).
+		Absolute().Bottom(8).Left(8).
+		Height(30).PaddingX(6).Gap(3).AlignItems(ui.Center).
+		Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).
+		InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).
+		Radius(tk.RadiusMD).Shadow(0, 6, 18, 0, tk.ToolbarShadow).
 		Children(func() {
-			btn(icons.OCR, p.app.T("pin.select_text"), p.selectMode, func() {
-				p.selectMode = !p.selectMode
-				p.annotateMode = false
-				if p.selectMode {
-					p.ensureOCR(true)
+			action := func(lbl string, fn func()) {
+				b := ui.Row(c).Height(22).PaddingX(7).AlignItems(ui.Center).Radius(tk.RadiusSM).
+					Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(lbl).
+					Children(func() { ui.Text(c, lbl).SingleLine().FontSize(11.5).FontWeight(500).TextColor(tk.ToolbarText) })
+				if b.Hovered() {
+					b.Background(tk.ToolbarHover)
 				}
-			})
-			btn(icons.ToolBrush, p.app.T("pin.annotate"), p.annotateMode, func() {
-				p.annotateMode = !p.annotateMode
-				p.selectMode = false
-				if p.annotateMode {
-					p.tool = canvas.ToolArrow
-					p.selectedWord = nil
+				if b.Clicked() {
+					fn()
 				}
-			})
-			btn(icons.Translate, p.app.T("ov.ai_translate"), false, func() { p.app.OpenAIWindow(p.img, ai.TaskTranslate) })
-			btn(icons.Rotate, p.app.T("pin.rotate"), false, func() {
-				p.rotation = (p.rotation + 90) % 360
-				p.rebuildBitmap()
-				p.applyWindowTransform()
-			})
-			btn(icons.FlipH, p.app.T("pin.flip_h"), p.flipH, func() {
-				p.flipH = !p.flipH
-				p.rebuildBitmap()
-			})
-			btn(icons.Copy, p.app.T("home.copy"), false, p.copySelectedOrWhole)
-			btn(icons.Save, p.app.T("home.export_preview"), false, func() { p.app.OpenExportPreview(p.img, p.anns) })
-			btn(icons.Close, p.app.T("pin.close_tip"), false, func() { p.win.Close() })
+			}
+			action(p.app.T("pin.copy_text"), p.copySelectedText)
+			action(p.app.T("pin.mark_highlight"), func() { p.addMarkToSelection(MarkHighlight) })
+			action(p.app.T("pin.mark_wavy"), func() { p.addMarkToSelection(MarkWavy) })
+			action(p.app.T("pin.mark_underline"), func() { p.addMarkToSelection(MarkUnderline) })
+			action(p.app.T("pin.mark_strike"), func() { p.addMarkToSelection(MarkStrike) })
 		})
+}
 
-	// When OCR words are selected on the pinned image, show PixPin's Copy / Highlight / Wavy / Line / Strike mini-bar!
-	if !p.annotateMode && len(p.selectedWord) > 0 && w >= 200 {
-		ui.Row(c).
-			Absolute().Bottom(8).Left(8).
-			Height(30).PaddingX(8).Gap(6).AlignItems(ui.Center).
-			Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).Radius(tk.RadiusMD).
-			Children(func() {
-				action := func(lbl string, fn func()) {
-					b := ui.Row(c).Height(22).PaddingX(6).AlignItems(ui.Center).Radius(4).
-						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(lbl).
-						Children(func() { ui.Text(c, lbl).FontSize(11.5).TextColor(tk.ToolbarText) })
-					if b.Hovered() {
-						b.Background(tk.ToolbarHover)
-					}
-					if b.Clicked() {
-						fn()
-					}
+func (p *PinWindow) renderAnnotateBar(c *ui.Context, tk theme.Tokens) {
+	ui.Row(c).
+		Absolute().Bottom(8).Left(8).
+		Height(32).PaddingX(6).Gap(3).AlignItems(ui.Center).
+		Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).
+		InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).
+		Radius(tk.RadiusMD).Shadow(0, 6, 18, 0, tk.ToolbarShadow).
+		Children(func() {
+			toolBtn := func(t canvas.Tool, ic *ui.SVG, lbl string) {
+				active := p.tool == t
+				b := ui.Box(c).Size(24, 24).Radius(tk.RadiusSM).Justify(ui.Center).AlignItems(ui.Center).
+					Background(ifColor(active, tk.ToolbarActiveBg, ui.Transparent)).
+					Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(lbl).Tooltip(lbl).
+					Children(func() {
+						ui.Icon(c, ic).Size(13, 13).TextColor(ifColor(active, tk.ToolbarActiveText, tk.ToolbarText))
+					})
+				if !active && b.Hovered() {
+					b.Background(tk.ToolbarHover)
 				}
-				action(p.app.T("pin.copy_text"), p.copySelectedText)
-				action(p.app.T("pin.mark_highlight"), func() { p.addMarkToSelection(MarkHighlight) })
-				action(p.app.T("pin.mark_wavy"), func() { p.addMarkToSelection(MarkWavy) })
-				action(p.app.T("pin.mark_underline"), func() { p.addMarkToSelection(MarkUnderline) })
-				action(p.app.T("pin.mark_strike"), func() { p.addMarkToSelection(MarkStrike) })
-			})
-	}
+				if b.Clicked() {
+					p.tool = t
+				}
+			}
+			toolBtn(canvas.ToolArrow, icons.ToolArrow, p.app.T("pin.annotate_arrow"))
+			toolBtn(canvas.ToolBrush, icons.ToolBrush, p.app.T("pin.annotate_brush"))
+			toolBtn(canvas.ToolRect, icons.ToolRect, p.app.T("pin.annotate_rect"))
+
+			ui.Box(c).Width(1).Height(14).Margin(0, 2, 0, 2).Background(tk.ToolbarDivider)
+
+			undo := ui.Box(c).Size(24, 24).Radius(tk.RadiusSM).Justify(ui.Center).AlignItems(ui.Center).
+				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(p.app.T("pin.annotate_undo")).
+				Disabled(len(p.anns) == 0).
+				Children(func() {
+					col := tk.ToolbarText
+					if len(p.anns) == 0 {
+						col = tk.TextMuted.Alpha(0.45)
+					}
+					ui.Icon(c, icons.Undo).Size(13, 13).TextColor(col)
+				})
+			if len(p.anns) > 0 && undo.Hovered() {
+				undo.Background(tk.ToolbarHover)
+			}
+			if len(p.anns) > 0 && undo.Clicked() {
+				p.undoAnnotation()
+			}
+
+			done := ui.Row(c).Height(22).PaddingX(8).Gap(4).AlignItems(ui.Center).
+				Radius(tk.RadiusSM).Background(tk.Accent).
+				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(p.app.T("pin.annotate_done")).
+				Children(func() {
+					ui.Icon(c, icons.Check).Size(11.5, 11.5).TextColor(tk.AccentText)
+					ui.Text(c, p.app.T("pin.annotate_done")).SingleLine().FontSize(11.5).FontWeight(500).TextColor(tk.AccentText)
+				})
+			if done.Hovered() {
+				done.Background(tk.AccentHover)
+			}
+			if done.Clicked() {
+				p.annotateMode = false
+				p.drawing = false
+			}
+		})
 }
 
 func (p *PinWindow) renderTextCard(c *ui.Context, root ui.Element, tk theme.Tokens, w, h float32) {
 	root.Background(tk.Surface).Children(func() {
 		ui.Column(c).Size(w, h).Padding(14).Gap(8).Children(func() {
-			ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).WidthPercent(100).Children(func() {
-				ui.Text(c, "文本贴图").FontSize(11).FontWeight(600).TextColor(tk.Accent)
-				ui.Row(c).Gap(4).Children(func() {
-					cp := ui.Box(c).Size(22, 22).Radius(4).Justify(ui.Center).AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("复制").
-						Children(func() { ui.Icon(c, icons.Copy).Size(12, 12).TextColor(tk.TextSecondary) })
-					if cp.Clicked() {
-						mygo.Clipboard.WriteText(p.textContent)
-						p.app.ShowToast("已复制文本")
-					}
-					cl := ui.Box(c).Size(22, 22).Radius(4).Justify(ui.Center).AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("关闭").
-						Children(func() { ui.Icon(c, icons.Close).Size(12, 12).TextColor(tk.TextSecondary) })
-					if cl.Clicked() {
-						p.win.Close()
-					}
-				})
-			})
+			ui.Text(c, p.app.T("pin.text_card")).FontSize(11).FontWeight(600).TextColor(tk.Accent)
 			ui.Scroll(c).Grow(1).WidthPercent(100).Children(func() {
 				ui.Text(c, p.textContent).FontSize(13).TextColor(tk.Text).Selectable()
 			})
@@ -644,17 +753,11 @@ func (p *PinWindow) renderFileCard(c *ui.Context, root ui.Element, tk theme.Toke
 				ui.Text(c, truncateRunes(base, 20)).FontSize(13).FontWeight(600).TextColor(tk.Text)
 				ui.Text(c, p.fileSize).FontSize(11.5).TextColor(tk.TextMuted)
 			})
-			cl := ui.Box(c).Size(24, 24).Radius(5).Justify(ui.Center).AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("关闭").
-				Children(func() { ui.Icon(c, icons.Close).Size(13, 13).TextColor(tk.TextMuted) })
-			if cl.Clicked() {
-				p.win.Close()
-			}
 		})
 	})
 }
 
-func (p *PinWindow) handlePinInput(ev ui.InputEvent, w, h float32) bool {
+func (p *PinWindow) handleRootInput(ev ui.InputEvent, w, h float32) bool {
 	if ev.Kind == ui.InputScroll {
 		if (ev.Mods & ui.Ctrl) != 0 {
 			// Ctrl + Scroll adjusts opacity cleanly
@@ -663,7 +766,9 @@ func (p *PinWindow) handlePinInput(ev ui.InputEvent, w, h float32) bool {
 				delta = -0.08
 			}
 			p.opacity = math.Max(0.2, math.Min(1.0, p.opacity+delta))
-			p.win.SetOpacity(p.opacity)
+			if p.win != nil && !p.win.IsDestroyed() {
+				p.win.SetOpacity(p.opacity)
+			}
 			return true
 		}
 		if p.kind == PinKindImage && !p.thumbnail {
@@ -677,6 +782,29 @@ func (p *PinWindow) handlePinInput(ev ui.InputEvent, w, h float32) bool {
 		}
 	}
 
+	if ev.Button == 1 {
+		switch ev.Kind {
+		case ui.InputPointerDown:
+			p.rightPressing = true
+			return true
+		case ui.InputPointerUp:
+			if p.rightPressing {
+				p.rightPressing = false
+				if !ev.Canceled {
+					p.openContextMenu()
+				}
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (p *PinWindow) handlePinInput(ev ui.InputEvent, w, h float32) bool {
+	if p.handleRootInput(ev, w, h) {
+		return true
+	}
+
 	if p.kind != PinKindImage || p.thumbnail || p.baseW <= 0 || p.baseH <= 0 {
 		return false
 	}
@@ -687,17 +815,31 @@ func (p *PinWindow) handlePinInput(ev ui.InputEvent, w, h float32) bool {
 	if ev.Kind == ui.InputPointerDown && ev.Mods&ui.Alt != 0 {
 		return false
 	}
-	// Text selection is intentionally available only in the explicit
-	// selection mode. Normal image dragging must never be intercepted by OCR.
-	if !p.annotateMode && p.ocrReady && p.selectMode {
+
+	// Default mode: pressing directly on OCR text selects text; pressing on
+	// blank pixels leaves the press to root.DragWindow() so the pin moves
+	// immediately without any mode-switch button.
+	if !p.annotateMode && p.ocrReady {
 		switch ev.Kind {
 		case ui.InputPointerDown:
 			if ev.Button == 0 {
-				p.selDragging = true
-				p.selStartPt = pt
-				p.selEndPt = pt
-				p.updateWordSelection()
-				return true
+				if idx := p.wordAtPoint(pt); idx >= 0 {
+					if ev.Clicks >= 2 {
+						p.selDragging = false
+						p.selectLineOfWord(idx)
+						return true
+					}
+					p.selDragging = true
+					p.selStartPt = pt
+					p.selEndPt = pt
+					p.updateWordSelection()
+					return true
+				}
+				if len(p.selectedWord) > 0 {
+					p.selectedWord = nil
+					p.invalidate()
+				}
+				return false
 			}
 		case ui.InputPointerMove:
 			if p.selDragging {
@@ -705,7 +847,7 @@ func (p *PinWindow) handlePinInput(ev ui.InputEvent, w, h float32) bool {
 				p.updateWordSelection()
 				return true
 			}
-			overText := p.wordAtPoint(pt) >= 0
+			overText := ev.Mods&ui.Alt == 0 && p.wordAtPoint(pt) >= 0
 			if p.textHovered != overText {
 				p.textHovered = overText
 				return true
@@ -725,7 +867,7 @@ func (p *PinWindow) handlePinInput(ev ui.InputEvent, w, h float32) bool {
 	if p.annotateMode {
 		switch ev.Kind {
 		case ui.InputPointerDown:
-			if ev.Button == 0 && ev.Y > 40 {
+			if ev.Button == 0 {
 				p.drawing = true
 				p.curAnn = canvas.Annotation{
 					Tool:        p.tool,
@@ -744,15 +886,30 @@ func (p *PinWindow) handlePinInput(ev ui.InputEvent, w, h float32) bool {
 				return true
 			}
 		case ui.InputPointerUp:
-			if p.drawing {
+			if p.drawing && ev.Button == 0 {
 				p.drawing = false
-				p.anns = append(p.anns, p.curAnn)
-				p.rebuildBitmap()
+				if !ev.Canceled {
+					p.anns = append(p.anns, p.curAnn)
+					p.rebuildBitmap()
+				}
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func (p *PinWindow) selectLineOfWord(idx int) {
+	if idx < 0 || idx >= len(p.ocrWords) {
+		return
+	}
+	line := p.ocrWords[idx].Line
+	p.selectedWord = map[int]bool{}
+	for i, w := range p.ocrWords {
+		if w.Line == line {
+			p.selectedWord[i] = true
+		}
+	}
 }
 
 func (p *PinWindow) updateWordSelection() {
@@ -805,6 +962,13 @@ func (p *PinWindow) addMarkToSelection(st TextMarkStyle) {
 	p.selectedWord = map[int]bool{}
 }
 
+func (p *PinWindow) copyWholeImage() {
+	if p.img != nil {
+		final := canvas.RenderFinal(p.img, p.anns, canvas.ExportStyle{})
+		p.app.CopyImageToClipboard(final, "贴图")
+	}
+}
+
 func (p *PinWindow) copySelectedOrWhole() {
 	if len(p.selectedWord) > 0 {
 		p.copySelectedText()
@@ -817,11 +981,13 @@ func (p *PinWindow) copySelectedOrWhole() {
 	case PinKindColor:
 		mygo.Clipboard.WriteText(canvas.FormatColor(p.colorValue, canvas.ColorHEX))
 		p.app.ShowToast("已复制色值")
-	case PinKindImage:
-		if p.img != nil {
-			final := canvas.RenderFinal(p.img, p.anns, canvas.ExportStyle{})
-			p.app.CopyImageToClipboard(final, "贴图")
+	case PinKindFile:
+		if p.filePath != "" {
+			mygo.Clipboard.WriteText(p.filePath)
+			p.app.ShowToast(p.app.T("toast.copied"))
 		}
+	case PinKindImage:
+		p.copyWholeImage()
 	}
 }
 

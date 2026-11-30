@@ -90,6 +90,8 @@ type App struct {
 	activeRecord  *recordSession
 	pins          []*PinWindow
 	closedPins    []ClosedPinSnapshot
+	pinMenuWin    *mygo.Window
+	pinMenuOwner  *PinWindow
 
 	toastWin *mygo.Window
 	toastMsg string
@@ -367,11 +369,15 @@ func (a *App) invalidateAllWindows() {
 	}
 	a.mu.Lock()
 	pins := append([]*PinWindow(nil), a.pins...)
+	menuWin := a.pinMenuWin
 	a.mu.Unlock()
 	for _, p := range pins {
 		if p != nil && p.win != nil && !p.win.IsDestroyed() {
 			p.win.Invalidate()
 		}
+	}
+	if menuWin != nil && !menuWin.IsDestroyed() {
+		menuWin.Invalidate()
 	}
 }
 

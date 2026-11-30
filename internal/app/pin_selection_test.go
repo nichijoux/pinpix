@@ -30,11 +30,22 @@ func selectableTestPin() *PinWindow {
 		inkColor: theme.AnnotationSwatches[0],
 		ocrReady: true,
 		ocrWords: []winapi.OCRWord{
-			{Text: "Hello", Rect: image.Rect(50, 100, 120, 125)},
-			{Text: "world", Rect: image.Rect(150, 100, 220, 125)},
-			{Text: "Next", Rect: image.Rect(50, 150, 120, 175)},
-			{Text: "Top", Rect: image.Rect(20, 10, 80, 30)},
+			{Text: "Hello", Rect: image.Rect(50, 100, 120, 125), Line: 0},
+			{Text: "world", Rect: image.Rect(150, 100, 220, 125), Line: 0},
+			{Text: "Next", Rect: image.Rect(50, 150, 120, 175), Line: 1},
+			{Text: "Top", Rect: image.Rect(20, 10, 80, 30), Line: 2},
 		},
+	}
+}
+
+func TestPinNoDefaultHoverToolbar(t *testing.T) {
+	p := selectableTestPin()
+	tester := ui.NewTester(p.render, 600, 240)
+	tester.Move(300, 120)
+	for _, key := range []string{"pin.select_text", "pin.annotate", "pin.rotate", "pin.flip_h", "home.copy", "pin.close_tip"} {
+		if _, ok := tester.Find(p.app.T(key)); ok {
+			t.Fatalf("pin unexpectedly rendered default hover toolbar item %q", key)
+		}
 	}
 }
 
@@ -46,10 +57,9 @@ func TestPinCanSelectPartOfOneRecognizedLine(t *testing.T) {
 	if len(p.ocrWords) != 10 {
 		t.Fatalf("line was not split into selectable characters: %d", len(p.ocrWords))
 	}
-	p.selectMode = true
-	// Select only the first two character boxes, not the whole source line.
+	// Select only the first two character boxes directly, without any mode button.
 	if !p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerDown, X: 52, Y: 110}, 600, 240) {
-		t.Fatal("character press was not accepted")
+		t.Fatal("character press was not accepted by default")
 	}
 	p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerMove, X: 78, Y: 110}, 600, 240)
 	p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerUp, X: 78, Y: 110}, 600, 240)
@@ -75,15 +85,14 @@ func TestSelectableOCRWordsPreserveWordAndLineGaps(t *testing.T) {
 	}
 }
 
-func TestPinSelectsTextInSelectionMode(t *testing.T) {
+func TestPinSelectsTextDirectlyByDefault(t *testing.T) {
 	p := selectableTestPin()
-	p.selectMode = true
 	tester := ui.NewTester(p.render, 600, 240)
 	tester.Press(60, 110)
 	tester.Move(210, 110)
 	tester.Release(210, 110)
-	if !p.selectMode || p.selDragging || len(p.selectedWord) != 2 || !p.selectedWord[0] || !p.selectedWord[1] {
-		t.Fatalf("selection failed: mode=%v dragging=%v words=%v", p.selectMode, p.selDragging, p.selectedWord)
+	if p.selDragging || len(p.selectedWord) != 2 || !p.selectedWord[0] || !p.selectedWord[1] {
+		t.Fatalf("default text selection failed: dragging=%v words=%v", p.selDragging, p.selectedWord)
 	}
 	if !tester.HasText(p.app.T("pin.copy_text")) {
 		t.Fatal("direct selection did not expose text actions")
@@ -96,19 +105,28 @@ func TestPinSelectsTextInSelectionMode(t *testing.T) {
 	}
 }
 
-func TestPinNormalDragLeavesTextSelectionToWindow(t *testing.T) {
+func TestPinHoverTracksOCRText(t *testing.T) {
 	p := selectableTestPin()
-	if p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerDown, X: 60, Y: 110}, 600, 240) || p.selDragging {
-		t.Fatal("normal drag on text was intercepted instead of moving the pin")
+	if !p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerMove, X: 60, Y: 110}, 600, 240) || !p.textHovered {
+		t.Fatal("hovering recognized text did not enable text hover state")
 	}
-	if p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerDown, X: 60, Y: 110, Mods: ui.Ctrl}, 600, 240) || p.selDragging {
-		t.Fatal("a modifier should not be required or used for normal pin dragging")
+	if !p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerMove, X: 300, Y: 180}, 600, 240) || p.textHovered {
+		t.Fatal("moving off recognized text did not clear text hover state")
+	}
+}
+
+func TestPinDoubleClickTextSelectsLine(t *testing.T) {
+	p := selectableTestPin()
+	if !p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerDown, X: 60, Y: 110, Clicks: 2}, 600, 240) {
+		t.Fatal("double-click on text was not accepted")
+	}
+	if p.selDragging || len(p.selectedWord) != 2 || !p.selectedWord[0] || !p.selectedWord[1] {
+		t.Fatalf("double-click on text did not select the OCR line: %v", p.selectedWord)
 	}
 }
 
 func TestPinCanSelectTextNearTop(t *testing.T) {
 	p := selectableTestPin()
-	p.selectMode = true
 	tester := ui.NewTester(p.render, 600, 240)
 	if !p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerDown, X: 30, Y: 20}, 600, 240) {
 		t.Fatal("text near the top of the image was not selectable")
@@ -131,8 +149,12 @@ func TestPinBlankAreasAndAltLeaveWindowDragging(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := selectableTestPin()
+			p.selectedWord = map[int]bool{0: true}
 			if p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerDown, X: tc.x, Y: tc.y, Mods: tc.mods}, 600, 240) || p.selDragging {
 				t.Fatal("image selection consumed a window-drag press")
+			}
+			if tc.mods == 0 && len(p.selectedWord) != 0 {
+				t.Fatal("clicking a blank area did not clear prior text selection")
 			}
 		})
 	}
@@ -143,36 +165,32 @@ func TestPinBlankAreasAndAltLeaveWindowDragging(t *testing.T) {
 	}
 }
 
-func TestPinBoxSelectionRemainsOptional(t *testing.T) {
-	p := selectableTestPin()
-	tester := ui.NewTester(p.render, 600, 240)
-	tester.Move(300, 180)
-	if err := tester.Click(p.app.T("pin.select_text")); err != nil {
-		t.Fatal(err)
-	}
-	if !p.selectMode {
-		t.Fatal("explicit box-selection mode did not activate")
-	}
-	tester.Press(30, 80)
-	tester.Move(230, 135)
-	tester.Release(230, 135)
-	if len(p.selectedWord) != 2 {
-		t.Fatalf("box selection from blank space failed: %v", p.selectedWord)
-	}
-}
-
-func TestPinAnnotationDoesNotSelectText(t *testing.T) {
+func TestPinAnnotationViaContextMenuDoesNotSelectText(t *testing.T) {
 	p := selectableTestPin()
 	p.selectedWord = map[int]bool{0: true}
-	tester := ui.NewTester(p.render, 600, 240)
-	if err := tester.Click(p.app.T("pin.annotate")); err != nil {
+
+	menuRender, mw, mh := p.NewPinContextMenuForTest()
+	menuTester := ui.NewTester(menuRender, mw, mh)
+	if err := menuTester.Click(p.app.T("pin.menu_annotate")); err != nil {
 		t.Fatal(err)
 	}
-	tester.Press(60, 110)
+	if !p.annotateMode || len(p.selectedWord) != 0 {
+		t.Fatalf("context menu did not enter annotation mode cleanly: annotate=%v words=%v", p.annotateMode, p.selectedWord)
+	}
+
+	tester := ui.NewTester(p.render, 600, 240)
+	// Annotation now also works near the top edge since there is no top-right hover bar.
+	tester.Press(60, 12)
 	tester.Move(210, 110)
 	tester.Release(210, 110)
 	if !p.annotateMode || len(p.anns) != 1 || p.drawing || len(p.selectedWord) != 0 {
 		t.Fatalf("annotation conflicted with direct selection: annotations=%d words=%v", len(p.anns), p.selectedWord)
+	}
+	if err := tester.Click(p.app.T("pin.annotate_done")); err != nil {
+		t.Fatal(err)
+	}
+	if p.annotateMode {
+		t.Fatal("clicking Done did not exit annotation mode")
 	}
 }
 
@@ -183,7 +201,6 @@ func TestPinSelectionCoordinatesFollowTransform(t *testing.T) {
 				t.Run(fmt.Sprintf("rotation=%d/flip=%v/scale=%g", rotation, flip, scale), func(t *testing.T) {
 					p := selectableTestPin()
 					p.rotation, p.flipH = rotation, flip
-					p.selectMode = true
 					w, h := float32(p.baseW)*scale, float32(p.baseH)*scale
 					if rotation%180 != 0 {
 						w, h = h, w
