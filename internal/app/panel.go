@@ -42,6 +42,7 @@ func (a *App) ShowPanel(tab int) {
 
 		if w != nil && !w.IsDestroyed() {
 			w.Show()
+			w.Restore()
 			w.Focus()
 			w.Invalidate()
 			return

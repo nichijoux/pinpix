@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -131,6 +132,7 @@ func (a *App) startOverlay(mode overlayMode, shape canvas.CaptureShape) {
 		sess.windows = winapi.ListVisibleWindows()
 		caps, err := winapi.CaptureAllMonitors()
 		if err != nil || len(caps) == 0 {
+			slog.Error("capture monitors failed", "error", err, "monitor_count", len(caps))
 			sess.closeAll()
 			a.ShowToast(a.T("toast.capture_failed"))
 			return

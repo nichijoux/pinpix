@@ -8,12 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"pinpix/internal/storage"
 )
 
 // Engine identifies which offline OCR backend PinPix uses.
@@ -110,13 +113,9 @@ type DownloadProgress struct {
 	Total      int64
 }
 
-// DefaultModelDir returns PinPix's per-user model cache directory (%AppData%\PinPix\ocr).
+// DefaultModelDir returns the OCR directory in the selected application data root.
 func DefaultModelDir() string {
-	dir, err := os.UserConfigDir()
-	if err != nil || dir == "" {
-		dir = "."
-	}
-	return filepath.Join(dir, "PinPix", "ocr")
+	return storage.Default().OCR()
 }
 
 // Installed reports whether all required PP-OCRv6 model and ONNX Runtime files exist.
@@ -289,6 +288,7 @@ func downloadAsset(ctx context.Context, client *http.Client, asset modelAsset, d
 			err = ctx.Err()
 			break
 		}
+		slog.Warn("OCR asset download attempt failed", "asset", asset.Name, "attempt", attempt+1, "error", err)
 		var retryable *retryableDownloadError
 		if !errors.As(err, &retryable) {
 			break

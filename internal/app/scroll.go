@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"image"
+	"log/slog"
 	"math"
 	"sync"
 	"time"
@@ -54,6 +55,7 @@ func (a *App) StartScrollSession(physRect image.Rectangle, scale float64) {
 
 	grab, err := winapi.NewScreenGrabber(physRect)
 	if err != nil {
+		slog.Error("cannot start scrolling capture", "error", err)
 		a.ShowToast("无法启动长截图: " + err.Error())
 		return
 	}

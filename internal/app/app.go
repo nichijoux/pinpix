@@ -9,6 +9,7 @@ import (
 	"image/draw"
 	_ "image/jpeg"
 	"image/png"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -79,10 +80,10 @@ type ClosedPinSnapshot struct {
 type App struct {
 	mu sync.Mutex
 
-	tray      *mygo.Tray
-	panelWin  *mygo.Window
-	panelTab  int // 0=快速开始, 1=常规与外观, 2=快捷键, 3=识别与AI
-	quitting  bool
+	tray     *mygo.Tray
+	panelWin *mygo.Window
+	panelTab int // 0=快速开始, 1=常规与外观, 2=快捷键, 3=识别与AI
+	quitting bool
 
 	activeOverlay *overlaySession
 	activeScroll  *scrollSession
@@ -161,12 +162,19 @@ func (a *App) RecognizeImage(img *image.RGBA) (winapi.OCRResult, error) {
 			return res, nil
 		}
 		// Graceful fallback to Windows native OCR if ONNX runtime fails on host
+		slog.Warn("offline OCR failed; falling back to Windows OCR", "error", err)
 		if fallback, fbErr := winapi.RecognizeImage(img); fbErr == nil {
 			return fallback, nil
+		} else {
+			slog.Error("Windows OCR fallback failed", "error", fbErr)
 		}
 		return winapi.OCRResult{}, err
 	}
-	return winapi.RecognizeImage(img)
+	res, err := winapi.RecognizeImage(img)
+	if err != nil {
+		slog.Error("Windows OCR failed", "error", err)
+	}
+	return res, err
 }
 
 // StartPPOCRDownload downloads & verifies PP-OCRv6 ONNX models and runtime DLLs.
@@ -186,6 +194,7 @@ func (a *App) StartPPOCRDownload() {
 	a.mu.Unlock()
 	a.invalidateAllWindows()
 
+	slog.Info("OCR model installation started", "directory", dir)
 	go func() {
 		err := ocr.DownloadPPOCRv6(ctx, dir, func(p ocr.DownloadProgress) {
 			a.mu.Lock()
@@ -194,6 +203,11 @@ func (a *App) StartPPOCRDownload() {
 			a.mu.Unlock()
 			mygo.RunOnMain(func() { a.invalidateAllWindows() })
 		})
+		if err != nil {
+			slog.Warn("OCR model installation stopped", "error", err)
+		} else {
+			slog.Info("OCR model installation completed", "directory", dir)
+		}
 		a.mu.Lock()
 		a.ocrDownloading = false
 		a.ocrDownloadStop = nil
@@ -238,7 +252,12 @@ func (a *App) UninstallPPOCR() {
 	if pp != nil {
 		pp.Release()
 	}
-	_ = ocr.Uninstall(dir)
+	if err := ocr.Uninstall(dir); err != nil {
+		slog.Error("OCR uninstall failed", "directory", dir, "error", err)
+		a.ShowToast("卸载 OCR 模型失败: " + err.Error())
+		return
+	}
+	slog.Info("OCR models uninstalled", "directory", dir)
 	a.mu.Lock()
 	a.settings.OCREngine = string(ocr.EngineSystem)
 	a.ocrDownloadMsg = ""
@@ -275,10 +294,23 @@ func (a *App) SetLanguageForTest(lang string) {
 	a.settings.Language = string(i18n.Normalize(lang))
 }
 
-// Run starts MyGo's native Direct3D 11 event loop and registers tray + hotkeys.
+// Run starts MyGo's native Direct3D 11 event loop in the system tray without
+// opening the control panel, and registers global hotkeys.
 func (a *App) Run() error {
 	mygo.App.SetName("PinPix")
 	mygo.App.SetVersion("1.0.0")
+
+	// Let the running instance handle repeated launches before creating any
+	// windows, tray icons, or global shortcuts in this process.
+	if !mygo.App.RequestSingleInstanceLock() {
+		return nil
+	}
+	mygo.App.OnSecondInstance(func(_ []string, _ string) {
+		slog.Info("second launch received; opening control panel")
+		mygo.App.WhenReady(func() {
+			a.ShowPanel(tabQuickStart)
+		})
+	})
 
 	mygo.App.WhenReady(func() {
 		a.systemDark = mygo.Theme.IsDark()
@@ -295,7 +327,8 @@ func (a *App) Run() error {
 		a.setupTray()
 		a.registerHotkeys()
 		a.startAutoUpdateCheckLoop()
-		a.ShowPanel(0)
+		slog.Info("application ready in system tray", "version", a.AppVersion(), "settings", a.settingsPath,
+			"ocr_dir", a.ocrDataDir, "save_dir", a.settings.SaveDir)
 	})
 
 	// Stay resident in the Windows system tray when all windows are closed.
@@ -304,6 +337,7 @@ func (a *App) Run() error {
 	})
 
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		slog.Info("application quitting")
 		a.mu.Lock()
 		a.quitting = true
 		a.mu.Unlock()
@@ -348,6 +382,7 @@ func (a *App) setupTray() {
 		ToolTip: a.T("app.tooltip"),
 	})
 	if err != nil {
+		slog.Error("cannot create system tray icon", "error", err)
 		return
 	}
 	a.tray = t
@@ -439,7 +474,9 @@ func (a *App) registerHotkeys() {
 		if acc == "" {
 			return
 		}
-		_ = mygo.GlobalShortcut.Register(acc, fn)
+		if err := mygo.GlobalShortcut.Register(acc, fn); err != nil {
+			slog.Warn("cannot register global shortcut", "shortcut", acc, "error", err)
+		}
 	}
 	reg(hk.Capture, func() { a.StartCapture(canvas.ShapeRect) })
 	reg(hk.PinClipboard, func() { a.PinFromClipboard() })
@@ -451,7 +488,9 @@ func (a *App) registerHotkeys() {
 }
 
 func (a *App) saveSettings() {
-	_ = SaveSettings(a.settingsPath, a.settings)
+	if err := SaveSettings(a.settingsPath, a.settings); err != nil {
+		slog.Error("cannot save settings", "path", a.settingsPath, "error", err)
+	}
 }
 
 // ShowToast displays a minimal, non-intrusive floating Swiss toast confirmation.
@@ -598,9 +637,14 @@ func (a *App) CopyImageToClipboard(img *image.RGBA, title string) {
 	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
+		slog.Error("cannot encode clipboard image", "error", err)
 		return
 	}
-	_ = mygo.Clipboard.WriteImage(buf.Bytes())
+	if err := mygo.Clipboard.WriteImage(buf.Bytes()); err != nil {
+		slog.Error("cannot write image to clipboard", "error", err)
+		a.ShowToast("复制失败: " + err.Error())
+		return
+	}
 	a.RecordHistory(img, title)
 	a.ShowToast(a.T("toast.copied"))
 }
@@ -618,6 +662,7 @@ func (a *App) SaveImageQuick(img *image.RGBA, anns []canvas.Annotation) {
 	fmtName := export.ImageFormat(a.settings.DefaultFormat)
 	res, err := export.EncodeImage(img, anns, style, fmtName, a.settings.JPEGQuality)
 	if err != nil {
+		slog.Error("cannot encode exported image", "format", fmtName, "error", err)
 		a.ShowToast("导出失败: " + err.Error())
 		return
 	}
@@ -655,6 +700,7 @@ func (a *App) SaveImageQuick(img *image.RGBA, anns []canvas.Annotation) {
 			}
 		}
 		if err := os.WriteFile(chosen, res.Data, 0o644); err != nil {
+			slog.Error("cannot save exported image", "path", chosen, "error", err)
 			a.ShowToast("保存失败: " + err.Error())
 			return
 		}
@@ -669,6 +715,7 @@ func (a *App) CaptureFullscreenNow() {
 		time.Sleep(120 * time.Millisecond)
 		img, _, err := winapi.CapturePrimaryMonitor()
 		if err != nil || img == nil {
+			slog.Error("fullscreen capture failed", "error", err)
 			a.ShowToast("全屏截图失败")
 			return
 		}

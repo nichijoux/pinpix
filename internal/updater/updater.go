@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"pinpix/internal/storage"
 )
 
 // DefaultRepo can be overridden at build time via:
@@ -140,8 +142,12 @@ func CheckGitHub(ctx context.Context, repo, currentVersion string) (CheckResult,
 	}, nil
 }
 
-// DownloadAsset downloads the release asset into a temp folder with live progress callbacks.
+// DownloadAsset downloads a release into the application data update cache.
 func DownloadAsset(ctx context.Context, rel *ReleaseInfo, onProgress func(pct float64, got, total int64)) (string, error) {
+	return downloadAssetTo(ctx, rel, storage.Default().Updates(), onProgress)
+}
+
+func downloadAssetTo(ctx context.Context, rel *ReleaseInfo, dir string, onProgress func(pct float64, got, total int64)) (string, error) {
 	if rel == nil || strings.TrimSpace(rel.DownloadURL) == "" {
 		return "", errors.New("当前发行版未提供可下载的 Windows 安装包")
 	}
@@ -149,8 +155,11 @@ func DownloadAsset(ctx context.Context, rel *ReleaseInfo, onProgress func(pct fl
 	if name == "" {
 		name = "PinPix-update.exe"
 	}
-	dir := filepath.Join(os.TempDir(), "PinPix-Updates")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if name == "." || name == ".." || strings.ContainsAny(name, `/\:`) {
+		return "", errors.New("invalid update asset filename")
+	}
+	storage.CleanupUpdates(dir, time.Now())
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	dst := filepath.Join(dir, name)
@@ -177,6 +186,10 @@ func DownloadAsset(ctx context.Context, rel *ReleaseInfo, onProgress func(pct fl
 	if err != nil {
 		return "", err
 	}
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+	}()
 	total := resp.ContentLength
 	if total <= 0 {
 		total = rel.AssetSize

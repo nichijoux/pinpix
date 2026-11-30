@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"pinpix/internal/ai"
 	"pinpix/internal/i18n"
+	"pinpix/internal/storage"
 )
 
 // ThemeMode controls light, dark, or system-adaptive appearance.
@@ -91,10 +93,7 @@ type Settings struct {
 
 // DefaultSettings returns crisp, sensible out-of-the-box defaults.
 func DefaultSettings() Settings {
-	picDir := ""
-	if home, err := os.UserHomeDir(); err == nil {
-		picDir = filepath.Join(home, "Pictures", "PinPix")
-	}
+	picDir := storage.Default().Captures()
 	profiles := DefaultAIProfiles()
 	return Settings{
 		Theme:             ThemeSystem,
@@ -211,11 +210,7 @@ func (s *Settings) DeleteAIProfile(id string) bool {
 }
 
 func defaultSettingsPath() string {
-	dir, err := os.UserConfigDir()
-	if err != nil || dir == "" {
-		dir = "."
-	}
-	return filepath.Join(dir, "PinPix", "settings.json")
+	return storage.Default().Settings()
 }
 
 // LoadSettings reads settings from path, filling any missing fields with defaults.
@@ -223,11 +218,22 @@ func LoadSettings(path string) Settings {
 	s := DefaultSettings()
 	raw, err := os.ReadFile(path)
 	if err != nil {
+		if !os.IsNotExist(err) {
+			slog.Error("cannot read settings", "path", path, "error", err)
+		}
 		return s
 	}
 	// Clear default profiles before unmarshaling so saved profiles don't merge strangely.
 	s.AIProfiles = nil
-	_ = json.Unmarshal(raw, &s)
+	if err := json.Unmarshal(raw, &s); err != nil {
+		slog.Error("invalid settings JSON; using defaults", "path", path, "error", err)
+		return DefaultSettings()
+	}
+	// Relocate only the old built-in export default, never a custom directory.
+	if home, err := os.UserHomeDir(); err == nil &&
+		filepath.Clean(s.SaveDir) == filepath.Join(home, "Pictures", "PinPix") {
+		s.SaveDir = storage.Default().Captures()
+	}
 	if s.JPEGQuality < 20 || s.JPEGQuality > 100 {
 		s.JPEGQuality = 92
 	}
@@ -261,7 +267,7 @@ func SaveSettings(path string, s Settings) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := storage.WriteFile(path, data); err != nil {
 		return err
 	}
 	if syncP := strings.TrimSpace(s.SyncPath); syncP != "" && syncP != path {
@@ -271,8 +277,9 @@ func SaveSettings(path string, s Settings) error {
 		} else if filepath.Ext(syncP) == "" {
 			target = filepath.Join(syncP, "pinpix-settings.json")
 		}
-		_ = os.MkdirAll(filepath.Dir(target), 0o755)
-		_ = os.WriteFile(target, data, 0o644)
+		if err := storage.WriteFile(target, data); err != nil {
+			return fmt.Errorf("settings saved locally but sync failed: %w", err)
+		}
 	}
 	return nil
 }

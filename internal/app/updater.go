@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -95,6 +96,7 @@ func (a *App) CheckForUpdates(silent bool) {
 	a.mu.Unlock()
 	a.invalidateAllWindows()
 
+	slog.Info("update check started", "silent", silent, "native", mygo.Updater.Enabled())
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -102,6 +104,11 @@ func (a *App) CheckForUpdates(silent bool) {
 		// 1. Prefer MyGo native signed updater when configured in mygo.json
 		if mygo.Updater.Enabled() {
 			upd, err := mygo.Updater.Check(ctx)
+			if err != nil {
+				slog.Warn("native update check failed", "error", err)
+			} else {
+				slog.Info("native update check completed", "update_available", upd != nil)
+			}
 			a.mu.Lock()
 			a.updateState.Checking = false
 			a.updateState.LastChecked = time.Now()
@@ -133,6 +140,11 @@ func (a *App) CheckForUpdates(silent bool) {
 
 		// 2. Fallback / default: Pure-Go GitHub Releases semver check
 		res, err := updater.CheckGitHub(ctx, repo, a.AppVersion())
+		if err != nil {
+			slog.Warn("GitHub update check failed", "error", err)
+		} else {
+			slog.Info("GitHub update check completed", "update_available", res.HasUpdate)
+		}
 		a.mu.Lock()
 		a.updateState.Checking = false
 		a.updateState.LastChecked = res.CheckedAt
@@ -179,6 +191,7 @@ func (a *App) InstallAvailableUpdate() {
 	a.mu.Unlock()
 	a.invalidateAllWindows()
 
+	slog.Info("update installation started")
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
@@ -197,6 +210,7 @@ func (a *App) InstallAvailableUpdate() {
 					mygo.App.Relaunch()
 					return
 				} else {
+					slog.Error("native update installation failed", "error", err)
 					a.mu.Lock()
 					a.updateState.Downloading = false
 					a.updateState.ErrorMsg = "安装失败: " + err.Error()
@@ -224,6 +238,7 @@ func (a *App) InstallAvailableUpdate() {
 			mygo.RunOnMain(func() { a.invalidateAllWindows() })
 		})
 		if err != nil {
+			slog.Error("update download failed", "error", err)
 			a.mu.Lock()
 			a.updateState.Downloading = false
 			a.updateState.ErrorMsg = err.Error()
@@ -241,12 +256,14 @@ func (a *App) InstallAvailableUpdate() {
 		mygo.RunOnMain(func() { a.invalidateAllWindows() })
 
 		if err := updater.LaunchInstaller(path); err != nil {
+			slog.Error("cannot launch update installer", "path", path, "error", err)
 			a.mu.Lock()
 			a.updateState.ErrorMsg = "启动安装程序失败: " + err.Error()
 			a.mu.Unlock()
 			mygo.RunOnMain(func() { a.invalidateAllWindows() })
 			return
 		}
+		slog.Info("update installer launched", "path", path)
 		mygo.RunOnMain(func() {
 			a.ShowToast("已启动新版安装程序，即将退出当前实例")
 			time.AfterFunc(800*time.Millisecond, func() { mygo.App.Quit() })

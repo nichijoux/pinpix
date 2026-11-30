@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"image"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -45,6 +46,7 @@ func (a *App) StartRecordSession(physRect image.Rectangle, scale float64) {
 		ShowCursor: true,
 	})
 	if err != nil {
+		slog.Error("cannot start recording", "error", err)
 		a.ShowToast("无法开始录屏: " + err.Error())
 		return
 	}
@@ -314,6 +316,9 @@ func (a *App) OpenRecordTrimWindow(clip *record.Clip) {
 										return
 									}
 									encErr := trimmed.Export(outPath, chosenFmt)
+									if encErr != nil {
+										slog.Error("recording export failed", "format", chosenFmt, "error", encErr)
+									}
 									mygo.RunOnMain(func() {
 										exporting = false
 										if encErr != nil {

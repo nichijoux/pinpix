@@ -5,6 +5,9 @@ dist/
 *.dll
 *.msi
 
+# Local application data (settings can contain API credentials)
+data/
+
 # Local scratch & test artifacts
 scratch/
 *.test

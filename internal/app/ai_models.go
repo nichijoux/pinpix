@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/egoist/mygo"
 
 	"pinpix/internal/ai"
+	"pinpix/internal/logging"
 )
 
 // Model is excluded from the source identity: editing it doesn't invalidate a list.
@@ -54,6 +56,11 @@ func (a *App) fetchAIModels(profile ai.Profile) {
 
 	go func() {
 		models, err := ai.ListModels(context.Background(), profile.Config())
+		if err != nil {
+			slog.Warn("AI model list request failed", "error", logging.RemoteError(err))
+		} else {
+			slog.Info("AI model list loaded", "model_count", len(models))
+		}
 		a.mu.Lock()
 		state.loading = false
 		if err != nil {

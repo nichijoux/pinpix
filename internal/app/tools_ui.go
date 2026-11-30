@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"pinpix/internal/canvas"
 	"pinpix/internal/export"
 	"pinpix/internal/icons"
+	"pinpix/internal/logging"
 )
 
 // OpenOCRWindow runs local offline WinRT OCR and opens a clean editable result sheet.
@@ -150,6 +152,9 @@ func (a *App) OpenAIWindow(img *image.RGBA, task ai.Task) {
 				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 				defer cancel()
 				out, err := ai.RunVisionTask(ctx, cfg, img, task, lang)
+				if err != nil {
+					slog.Warn("AI vision request failed", "task", task, "error", logging.RemoteError(err))
+				}
 				mygo.RunOnMain(func() {
 					loading = false
 					if err != nil {
@@ -471,6 +476,9 @@ func (a *App) OpenExportPreview(base *image.RGBA, anns []canvas.Annotation) {
 									if err := os.WriteFile(chosen, data, 0o644); err == nil {
 										a.ShowToast("已保存 " + filepath.Base(chosen) + " (" + sizeStr + ")")
 										mygo.RunOnMain(func() { win.Close() })
+									} else {
+										slog.Error("cannot save export preview", "path", chosen, "error", err)
+										a.ShowToast("保存失败: " + err.Error())
 									}
 								}
 							}()
@@ -486,6 +494,7 @@ func saveBytesDialog(a *App, defaultName, filterName, ext string, build func() (
 	go func() {
 		data, err := build()
 		if err != nil {
+			slog.Error("cannot generate export document", "format", ext, "error", err)
 			a.ShowToast("生成失败: " + err.Error())
 			return
 		}
@@ -503,6 +512,7 @@ func saveBytesDialog(a *App, defaultName, filterName, ext string, build func() (
 			return
 		}
 		if err := os.WriteFile(p, data, 0o644); err != nil {
+			slog.Error("cannot save export document", "path", p, "error", err)
 			a.ShowToast("保存失败: " + err.Error())
 			return
 		}

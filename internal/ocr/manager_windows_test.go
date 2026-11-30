@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Opt in to using the real per-user model cache. "download" also exercises
+// Opt in to using the selected application data model directory. "download" also exercises
 // downloading and SHA256 verification against the configured asset sources.
 func TestPPOCRv6Integration(t *testing.T) {
 	mode := os.Getenv("PINPIX_OCR_INTEGRATION")
