@@ -14,6 +14,7 @@ import (
 
 	"pinpix/internal/icons"
 	"pinpix/internal/record"
+	"pinpix/internal/theme"
 )
 
 type recordSession struct {
@@ -47,7 +48,7 @@ func (a *App) StartRecordSession(physRect image.Rectangle, scale float64) {
 	})
 	if err != nil {
 		slog.Error("cannot start recording", "error", err)
-		a.ShowToast("无法开始录屏: " + err.Error())
+		a.ShowToast(a.T("record.failed", err.Error()))
 		return
 	}
 
@@ -107,7 +108,7 @@ func (rs *recordSession) openHUD() {
 			c.SetTheme(tk.MyGoTheme())
 			c.Root().Background(ui.Transparent)
 			w, h := c.Size()
-			ui.Box(c).Size(w, h).Border(2, tk.Danger).Radius(3)
+			ui.Box(c).Size(w, h).Border(2, tk.Danger).Radius(4)
 		}),
 	})
 	rs.frameWin.SetIgnoreMouseEvents(true)
@@ -142,16 +143,25 @@ func (rs *recordSession) openHUD() {
 
 			ui.Row(c).Size(float32(barW), float32(barH)).PaddingX(12).Gap(10).
 				AlignItems(ui.Center).Justify(ui.SpaceBetween).
-				Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).Radius(21).
+				Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).
+				InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).
+				Radius(21).
 				Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						dotCol := tk.Danger
+						dotAlpha := float32(1.0)
 						if paused {
 							dotCol = tk.Warning
+						} else {
+							// Subtle breathing pulse while actively recording
+							phase := float64(elapsed.Milliseconds()%1400) / 1400.0
+							dotAlpha = float32(0.55 + 0.45*math.Sin(phase*2*math.Pi))
 						}
-						ui.Box(c).Size(8, 8).Radius(4).Background(dotCol)
-						ui.Textf(c, "%02d:%02d", sec/60, sec%60).FontSize(13).FontWeight(600).TextColor(tk.ToolbarText)
-						ui.Textf(c, "%d×%d · %df", rs.region.Dx(), rs.region.Dy(), frames).FontSize(11).TextColor(tk.ToolbarTextMuted)
+						ui.Box(c).Size(8, 8).Radius(4).Background(dotCol.Alpha(dotAlpha))
+						ui.Textf(c, "%02d:%02d", sec/60, sec%60).
+							SingleLine().Font(theme.FontMono).FontSize(12.5).FontWeight(600).TextColor(tk.ToolbarText)
+						ui.Textf(c, "%d×%d · %df", rs.region.Dx(), rs.region.Dy(), frames).
+							SingleLine().Font(theme.FontMono).FontSize(10.5).TextColor(tk.ToolbarTextMuted)
 					})
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 						pIcon := icons.Pause
@@ -160,22 +170,27 @@ func (rs *recordSession) openHUD() {
 							pIcon = icons.Play
 							pTip = rs.app.T("record.resume")
 						}
-						pb := ui.Box(c).Size(28, 28).Radius(6).Justify(ui.Center).AlignItems(ui.Center).
+						pb := ui.Box(c).Size(28, 28).Radius(tk.RadiusSM).Justify(ui.Center).AlignItems(ui.Center).
 							Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(pTip).Tooltip(pTip).
+							Transition(theme.MotionColorTransition).
 							Children(func() { ui.Icon(c, pIcon).Size(14, 14).TextColor(tk.ToolbarText) })
 						if pb.Hovered() {
 							pb.Background(tk.ToolbarHover)
 						}
+						pb.AnimatePose(theme.PressPose(pb.Pressed(), false), theme.MotionTap)
 						if pb.Clicked() {
 							rs.rec.TogglePause()
 						}
 
-						stopBtn := ui.Row(c).Height(28).PaddingX(10).Gap(5).AlignItems(ui.Center).Radius(6).
-							Background(tk.Danger).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(rs.app.T("record.stop_trim")).
+						stopBtn := ui.Row(c).Height(28).PaddingX(10).Gap(5).AlignItems(ui.Center).Radius(tk.RadiusSM).
+							Background(tk.Danger).InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.22)).
+							Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(rs.app.T("record.stop_trim")).
+							Transition(theme.MotionColorTransition).
 							Children(func() {
 								ui.Icon(c, icons.Stop).Size(12, 12).TextColor(ui.Hex("#FFFFFF"))
-								ui.Text(c, rs.app.T("ov.done")).FontSize(12).FontWeight(600).TextColor(ui.Hex("#FFFFFF"))
+								ui.Text(c, rs.app.T("ov.done")).SingleLine().FontSize(12).FontWeight(600).TextColor(ui.Hex("#FFFFFF"))
 							})
+						stopBtn.AnimatePose(theme.PressPose(stopBtn.Pressed(), false), theme.MotionTap)
 						if stopBtn.Clicked() {
 							rs.stopAndOpenTrimmer()
 						}
@@ -208,7 +223,7 @@ func (rs *recordSession) stopAndOpenTrimmer() {
 	rs.app.OpenRecordTrimWindow(clip)
 }
 
-// OpenRecordTrimWindow opens PinPix's clean post-recording clip trimmer & multi-format exporter (GIF / MP4 / APNG / WebP).
+// OpenRecordTrimWindow opens PinPix's post-recording clip trimmer & multi-format exporter.
 func (a *App) OpenRecordTrimWindow(clip *record.Clip) {
 	if clip == nil || len(clip.Frames) == 0 {
 		return
@@ -224,31 +239,32 @@ func (a *App) OpenRecordTrimWindow(clip *record.Clip) {
 	mygo.RunOnMain(func() {
 		var win *mygo.Window
 		win = mygo.NewWindow(mygo.WindowOptions{
-			Title:     "PinPix · 录制剪辑与导出",
+			Title:     "PinPix · " + a.T("record.trim_title"),
 			Width:     620,
 			Height:    480,
 			MinWidth:  540,
 			MinHeight: 420,
+			Vibrancy:  mygo.VibrancyMica,
 			Content: ui.View(func(c *ui.Context) {
 				tk := a.Tokens()
 				c.SetTheme(tk.MyGoTheme())
 
 				maxIdx := max(1, len(clip.Frames)-1)
 				ui.Column(c).Size(c.Size()).Background(tk.Bg).Padding(20).Gap(14).Children(func() {
+					trimmedCount := max(1, endIdx-startIdx+1)
+					dur := float64(trimmedCount) / float64(max(1, clip.FPS))
 					ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).WidthPercent(100).Children(func() {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Icon(c, icons.Scissors).Size(17, 17).TextColor(tk.Accent)
-							ui.Text(c, "录制剪辑").FontSize(15).FontWeight(600).TextColor(tk.Text)
+						ui.Row(c).Gap(9).AlignItems(ui.Center).Children(func() {
+							uiIconWell(c, tk, icons.Scissors, 28, 14, false)
+							ui.Text(c, a.T("record.trim_heading")).SingleLine().FontSize(15).FontWeight(600).TextColor(tk.Text)
 						})
-						trimmedCount := max(1, endIdx-startIdx+1)
-						dur := float64(trimmedCount) / float64(max(1, clip.FPS))
-						ui.Textf(c, "%d×%d · %d FPS · %.1fs (%d 帧)", clip.Width, clip.Height, clip.FPS, dur, trimmedCount).
-							FontSize(12).TextColor(tk.TextMuted)
+						uiBadgePill(c, tk.SurfaceSubtle, tk.TextSecondary,
+							a.T("record.frames_meta", clip.Width, clip.Height, clip.FPS, dur, trimmedCount), true)
 					})
 
 					// Live frame preview
-					ui.Box(c).Grow(1).WidthPercent(100).Radius(tk.RadiusLG).Background(tk.Surface).
-						Border(1, tk.Border).Clip().
+					stage := ui.Box(c).Grow(1).WidthPercent(100).Clip()
+					uiStageCard(stage, tk).
 						Draw(func(p *ui.Painter, r ui.Rect) {
 							if previewBmp != nil {
 								p.Image(previewBmp, r, ui.Contain)
@@ -256,43 +272,44 @@ func (a *App) OpenRecordTrimWindow(clip *record.Clip) {
 						})
 
 					// Start / End trim sliders
-					ui.Column(c).Gap(8).WidthPercent(100).Padding(12).Radius(tk.RadiusMD).
-						Background(tk.Surface).Border(1, tk.Border).
-						Children(func() {
-							sv := float64(startIdx)
-							ev := float64(endIdx)
-							ui.Row(c).AlignItems(ui.Center).Gap(12).WidthPercent(100).Children(func() {
-								ui.Textf(c, "起点 #%d", startIdx+1).Width(70).FontSize(12).TextColor(tk.TextSecondary)
-								if ui.Slider(c, &sv, 0, float64(maxIdx)).Grow(1).Changed() {
-									startIdx = min(endIdx, int(sv+0.5))
-									previewIdx = startIdx
-									previewBmp = ui.NewBitmap(clip.Frames[previewIdx])
-								}
-							})
-							ui.Row(c).AlignItems(ui.Center).Gap(12).WidthPercent(100).Children(func() {
-								ui.Textf(c, "终点 #%d", endIdx+1).Width(70).FontSize(12).TextColor(tk.TextSecondary)
-								if ui.Slider(c, &ev, 0, float64(maxIdx)).Grow(1).Changed() {
-									endIdx = max(startIdx, int(ev+0.5))
-									previewIdx = endIdx
-									previewBmp = ui.NewBitmap(clip.Frames[previewIdx])
-								}
-							})
+					uiCard(c, tk, func() {
+						sv := float64(startIdx)
+						ev := float64(endIdx)
+						ui.Row(c).AlignItems(ui.Center).Gap(12).WidthPercent(100).Padding(10, 14).Children(func() {
+							ui.Textf(c, "%s #%d", a.T("record.start_frame"), startIdx+1).
+								Width(76).Font(theme.FontMono).FontSize(11.5).TextColor(tk.TextSecondary)
+							if ui.Slider(c, &sv, 0, float64(maxIdx)).Grow(1).Changed() {
+								startIdx = min(endIdx, int(sv+0.5))
+								previewIdx = startIdx
+								previewBmp = ui.NewBitmap(clip.Frames[previewIdx])
+							}
 						})
+						ui.Row(c).AlignItems(ui.Center).Gap(12).WidthPercent(100).Padding(10, 14).Children(func() {
+							ui.Textf(c, "%s #%d", a.T("record.end_frame"), endIdx+1).
+								Width(76).Font(theme.FontMono).FontSize(11.5).TextColor(tk.TextSecondary)
+							if ui.Slider(c, &ev, 0, float64(maxIdx)).Grow(1).Changed() {
+								endIdx = max(startIdx, int(ev+0.5))
+								previewIdx = endIdx
+								previewBmp = ui.NewBitmap(clip.Frames[previewIdx])
+							}
+						})
+					})
 
 					// Format switcher & Export CTA
 					ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).WidthPercent(100).Children(func() {
-						appleSegmented(c, tk, &fmtIdx, 240, "GIF", "MP4", "WebP", "APNG")
+						uiSegmented(c, tk, "rec-fmt", fmtIdx, []string{"GIF", "MP4", "WebP", "APNG"}, func(idx int) {
+							fmtIdx = idx
+						})
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 							if statusMsg != "" {
 								ui.Text(c, statusMsg).FontSize(12).TextColor(tk.TextMuted)
 							}
-							saveBtn := primaryBtn(c, tk, icons.Save, ifStr(exporting, "导出中...", "导出保存"), exporting)
-							if saveBtn.Clicked() {
+							if uiPrimaryBtn(c, tk, icons.Save, ifStr(exporting, a.T("record.exporting"), a.T("record.export_save")), exporting) {
 								formats := []record.Format{record.FormatGIF, record.FormatMP4, record.FormatWebP, record.FormatAPNG}
 								chosenFmt := formats[fmtIdx]
 								trimmed := clip.Trim(startIdx, endIdx)
 								exporting = true
-								statusMsg = "正在编码..."
+								statusMsg = a.T("record.exporting")
 								go func() {
 									defName := fmt.Sprintf("PinPix_%s.%s", time.Now().Format("20060102_150405"), string(chosenFmt))
 									defPath := defName
@@ -301,7 +318,7 @@ func (a *App) OpenRecordTrimWindow(clip *record.Clip) {
 										defPath = filepath.Join(a.settings.SaveDir, defName)
 									}
 									outPath, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-										Title:       "导出录屏",
+										Title:       a.T("record.save_title"),
 										DefaultPath: defPath,
 										Filters: []mygo.FileFilter{
 											{Name: string(chosenFmt), Extensions: []string{string(chosenFmt)}},
@@ -322,9 +339,9 @@ func (a *App) OpenRecordTrimWindow(clip *record.Clip) {
 									mygo.RunOnMain(func() {
 										exporting = false
 										if encErr != nil {
-											statusMsg = "失败: " + encErr.Error()
+											statusMsg = a.T("toast.export_failed", encErr.Error())
 										} else {
-											a.ShowToast("已导出 " + filepath.Base(outPath))
+											a.ShowFileSavedToast(a.T("toast.exported_file", filepath.Base(outPath)), outPath)
 											win.Close()
 										}
 										win.Invalidate()

@@ -10,12 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"pinpix/internal/canvas"
 	"pinpix/internal/export"
+	"pinpix/internal/i18n"
 	"pinpix/internal/icons"
 	"pinpix/internal/theme"
 	"pinpix/internal/winapi"
@@ -84,6 +86,7 @@ type PinWindow struct {
 	selStartPt          canvas.Pt
 	selEndPt            canvas.Pt
 	selectedWord        map[int]bool
+	selBarWin           *mygo.Window
 	textMarks           []TextMark
 	rightPressing       bool
 	contextMenuRequests int
@@ -95,6 +98,11 @@ type PinWindow struct {
 	anns         []canvas.Annotation
 	drawing      bool
 	curAnn       canvas.Annotation
+
+	// Transient HUD readout for scroll-wheel zoom / opacity feedback
+	hudText  string
+	hudSeq   int
+	hudUntil time.Time
 }
 
 // OpenImagePin pins an image at (x, y) in desktop pixels.
@@ -191,6 +199,7 @@ func (p *PinWindow) createWindow(x, y, w, h int) {
 		})
 		p.win = win
 		win.OnClosed(func() {
+			p.closeSelectionBar()
 			p.snapshotToClosed()
 			p.app.mu.Lock()
 			var menuWin *mygo.Window
@@ -209,11 +218,15 @@ func (p *PinWindow) createWindow(x, y, w, h int) {
 			}
 			p.img = nil
 			p.bmp = nil
+			p.app.rebuildTrayMenu()
+			p.app.invalidateAllWindows()
 			p.app.scheduleMemoryTrim()
 		})
 		p.app.mu.Lock()
 		p.app.pins = append(p.app.pins, p)
 		p.app.mu.Unlock()
+		p.app.rebuildTrayMenu()
+		p.app.invalidateAllWindows()
 		if imagePin {
 			_, _ = winapi.PlaceFramelessWindowPixels(win.NativeHandle(), image.Rect(x, y, x+w, y+h))
 			win.OnMove(func() {
@@ -223,12 +236,14 @@ func (p *PinWindow) createWindow(x, y, w, h int) {
 					x, y := win.Position()
 					p.position = image.Pt(x, y)
 				}
+				p.syncSelectionBar()
 			})
 			win.OnResize(func() {
 				// Windows may suggest a new size when a drag crosses displays.
 				if bounds := winapi.WindowClientPixelBounds(win.NativeHandle()); !bounds.Empty() {
 					p.resizeImagePin(bounds)
 				}
+				p.syncSelectionBar()
 			})
 			win.Show()
 			p.ensureOCR(false)
@@ -277,6 +292,7 @@ func (p *PinWindow) applyWindowTransform() {
 	}
 	p.win.SetOpacity(p.opacity)
 	p.win.Invalidate()
+	p.syncSelectionBar()
 }
 
 func (p *PinWindow) imageDisplaySize() image.Point {
@@ -387,6 +403,7 @@ func (p *PinWindow) toggleAnnotateMode() {
 		p.selDragging = false
 		p.textHovered = false
 	}
+	p.syncSelectionBar()
 	p.invalidate()
 }
 
@@ -437,11 +454,20 @@ func (p *PinWindow) toggleThumbnail() {
 
 func (p *PinWindow) toggleClickThrough() {
 	p.clickThrough = !p.clickThrough
+	if p.clickThrough {
+		p.selectedWord = nil
+		p.selDragging = false
+		p.closeSelectionBar()
+	}
 	if p.win != nil && !p.win.IsDestroyed() {
 		p.win.SetIgnoreMouseEvents(p.clickThrough)
 	}
-	if p.clickThrough {
-		p.app.ShowToast(p.app.T("toast.pin_passthrough"))
+	if p.app != nil {
+		p.app.rebuildTrayMenu()
+		p.app.invalidateAllWindows()
+		if p.clickThrough {
+			p.app.ShowToast(p.app.T("toast.pin_passthrough"))
+		}
 	}
 }
 
@@ -468,6 +494,7 @@ func (p *PinWindow) render(c *ui.Context) {
 			p.drawing = false
 		case len(p.selectedWord) > 0:
 			p.selectedWord = nil
+			p.syncSelectionBar()
 		default:
 			if p.win != nil && !p.win.IsDestroyed() {
 				p.win.Close()
@@ -501,10 +528,15 @@ func (p *PinWindow) render(c *ui.Context) {
 	}
 
 	root := ui.Box(c).
+		Key("pin-root").
 		Size(w, h).
 		Radius(tk.RadiusMD).
 		Border(1.5, ifColor(p.hovered, tk.Accent, tk.BorderStrong)).
-		Clip()
+		Clip().
+		Transition(theme.MotionColorTransition)
+
+	// Subtle physical spring entrance when a pin first appears
+	uiEntrancePose(c, root, "pin-entered", ui.Pose{Scale: 0.96, Fade: 0.35}, theme.MotionPopover)
 
 	root.DragWindow().HandleInput(func(ev ui.InputEvent) bool {
 		return p.handleRootInput(ev, w, h)
@@ -596,22 +628,187 @@ func (p *PinWindow) renderImagePin(c *ui.Context, root ui.Element, tk theme.Toke
 			}
 		}
 
-		// Contextual selection actions appear only while OCR text is actively selected.
-		if !p.thumbnail && !p.annotateMode && len(p.selectedWord) > 0 && w >= 200 && h >= 56 {
-			p.renderSelectionBar(c, tk)
+		// When hosted in a real OS window, the selection toolbar floats cleanly
+		// outside the pin via syncSelectionBar() so it never occludes pin text.
+		// In headless test rendering (p.win == nil), only draw inline when there
+		// is clear non-overlapping room away from recognized OCR text.
+		if p.win == nil && !p.thumbnail && !p.annotateMode && len(p.selectedWord) > 0 {
+			if show, atTop := p.inlineSelectionBarPlacement(w, h); show {
+				p.renderSelectionBar(c, tk, atTop)
+			}
 		}
 
 		// Compact annotation controls appear only while annotation mode is toggled on via right-click menu.
 		if !p.thumbnail && p.annotateMode && w >= 200 && h >= 56 {
 			p.renderAnnotateBar(c, tk)
 		}
+
+		// Transient precision readout pill while zooming or adjusting opacity
+		if !p.thumbnail && p.hudText != "" && time.Now().Before(p.hudUntil) && w >= 72 && h >= 40 {
+			ui.Row(c).
+				Key("pin-hud-badge").
+				Absolute().Top(8).Right(8).
+				Height(22).PaddingX(8).
+				AlignItems(ui.Center).Justify(ui.Center).
+				Radius(tk.RadiusPill).
+				Background(tk.BadgeBg).
+				Border(1, tk.BadgeBorder).
+				InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).
+				PassThrough().
+				Transition(ui.ElementTransition{
+					Animation: &theme.MotionFade,
+					Enter:     &ui.Motion{Opacity: 0},
+					Exit:      &ui.Motion{Opacity: 0},
+				}).
+				Children(func() {
+					ui.Text(c, p.hudText).SingleLine().Font(theme.FontMono).FontSize(10.5).FontWeight(600).TextColor(tk.BadgeText)
+				})
+		}
 	})
 }
 
-func (p *PinWindow) renderSelectionBar(c *ui.Context, tk theme.Tokens) {
-	ui.Row(c).
-		Absolute().Bottom(8).Left(8).
-		Height(30).PaddingX(6).Gap(3).AlignItems(ui.Center).
+const (
+	pinSelBarH        float32 = 30
+	pinSelBarGap      float32 = 8
+	pinSelBarOuterPad float32 = 12
+)
+
+func (p *PinWindow) selectionBarWidth() float32 {
+	if p.app != nil && p.app.Locale() == i18n.LocaleEn {
+		return 372
+	}
+	return 316
+}
+
+// placePinSelectionBarRect positions the external floating selection toolbar
+// strictly outside pinBounds (below by default, flipping above near the screen
+// bottom) so OCR text on small or compact pins is never occluded.
+func placePinSelectionBarRect(pinBounds, work image.Rectangle, scale float64, barW, barH, gap, outerPad float32) image.Rectangle {
+	if scale <= 0 {
+		scale = 1
+	}
+	bw := max(1, int(math.Round(float64(barW)*scale)))
+	bh := max(1, int(math.Round(float64(barH)*scale)))
+	g := max(2, int(math.Round(float64(gap)*scale)))
+	pad := max(0, int(math.Round(float64(outerPad)*scale)))
+
+	x := pinBounds.Min.X
+	y := pinBounds.Max.Y + g
+	if !work.Empty() {
+		if y+bh > work.Max.Y {
+			above := pinBounds.Min.Y - g - bh
+			if above >= work.Min.Y {
+				y = above
+			} else {
+				y = max(work.Min.Y, work.Max.Y-bh)
+			}
+		}
+		if x+bw > work.Max.X {
+			x = work.Max.X - bw
+		}
+		if x < work.Min.X {
+			x = work.Min.X
+		}
+	}
+	return image.Rect(x-pad, y-pad, x+bw+pad, y+bh+pad)
+}
+
+func (p *PinWindow) inlineSelectionBarPlacement(w, h float32) (show bool, atTop bool) {
+	if w < 260 || h < 120 {
+		return false, false
+	}
+	overlaps := func(y0, y1 float32) bool {
+		for _, wd := range p.ocrWords {
+			r := p.imageRectToView(wd.Rect, w, h)
+			if r.Y+r.H > y0 && r.Y < y1 {
+				return true
+			}
+		}
+		return false
+	}
+	if !overlaps(h-pinSelBarH-12, h-4) {
+		return true, false
+	}
+	if !overlaps(4, pinSelBarH+12) {
+		return true, true
+	}
+	return false, false
+}
+
+func (p *PinWindow) closeSelectionBar() {
+	w := p.selBarWin
+	p.selBarWin = nil
+	if w != nil && !w.IsDestroyed() {
+		w.Close()
+	}
+}
+
+func (p *PinWindow) syncSelectionBar() {
+	need := p.win != nil && !p.win.IsDestroyed() && mygo.App.IsReady() &&
+		!p.thumbnail && !p.annotateMode && !p.clickThrough && len(p.selectedWord) > 0
+	if !need {
+		p.closeSelectionBar()
+		return
+	}
+	pinBounds := winapi.WindowClientPixelBounds(p.win.NativeHandle())
+	if pinBounds.Empty() {
+		sz := p.imageDisplaySize()
+		pinBounds = image.Rect(p.position.X, p.position.Y, p.position.X+sz.X, p.position.Y+sz.Y)
+	}
+	work, scale := monitorForPoint(pinBounds.Min)
+	barW := p.selectionBarWidth()
+	bounds := placePinSelectionBarRect(pinBounds, work, scale, barW, pinSelBarH, pinSelBarGap, pinSelBarOuterPad)
+	winW := int(math.Ceil(float64(barW + pinSelBarOuterPad*2)))
+	winH := int(math.Ceil(float64(pinSelBarH + pinSelBarOuterPad*2)))
+
+	if p.selBarWin == nil || p.selBarWin.IsDestroyed() {
+		barWin := mygo.NewWindow(mygo.WindowOptions{
+			Title:         "PinPix Selection Bar",
+			X:             bounds.Min.X,
+			Y:             bounds.Min.Y,
+			Width:         winW,
+			Height:        winH,
+			Hidden:        true,
+			Frameless:     true,
+			Transparent:   true,
+			AlwaysOnTop:   true,
+			SkipTaskbar:   true,
+			DisableResize: true,
+			DisableShadow: true,
+			Content:       ui.View(p.renderExternalSelectionBar),
+		})
+		barWin.SetContentProtection(true)
+		p.selBarWin = barWin
+		_, _ = winapi.PlaceFramelessWindowPixels(barWin.NativeHandle(), bounds)
+		barWin.ShowInactive()
+		return
+	}
+	_, _ = winapi.PlaceFramelessWindowPixels(p.selBarWin.NativeHandle(), bounds)
+	p.selBarWin.Invalidate()
+}
+
+func (p *PinWindow) renderExternalSelectionBar(c *ui.Context) {
+	tk := p.app.Tokens()
+	c.SetTheme(tk.MyGoTheme())
+	c.Root().Background(ui.Transparent)
+	w, h := c.Size()
+	ui.Box(c).Size(w, h).Background(ui.Transparent).Children(func() {
+		p.renderSelectionBarRow(c, tk).Absolute().Left(pinSelBarOuterPad).Top(pinSelBarOuterPad)
+	})
+}
+
+func (p *PinWindow) renderSelectionBar(c *ui.Context, tk theme.Tokens, atTop bool) {
+	bar := p.renderSelectionBarRow(c, tk).Absolute().Left(8)
+	if atTop {
+		bar.Top(8)
+	} else {
+		bar.Bottom(8)
+	}
+}
+
+func (p *PinWindow) renderSelectionBarRow(c *ui.Context, tk theme.Tokens) ui.Element {
+	return ui.Row(c).
+		Height(pinSelBarH).PaddingX(6).Gap(3).AlignItems(ui.Center).
 		Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).
 		InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).
 		Radius(tk.RadiusMD).Shadow(0, 6, 18, 0, tk.ToolbarShadow).
@@ -699,11 +896,11 @@ func (p *PinWindow) renderAnnotateBar(c *ui.Context, tk theme.Tokens) {
 }
 
 func (p *PinWindow) renderTextCard(c *ui.Context, root ui.Element, tk theme.Tokens, w, h float32) {
-	root.Background(tk.Surface).Children(func() {
+	root.Background(tk.ToolbarBg).InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).Children(func() {
 		ui.Column(c).Size(w, h).Padding(14).Gap(8).Children(func() {
-			ui.Text(c, p.app.T("pin.text_card")).FontSize(11).FontWeight(600).TextColor(tk.Accent)
+			ui.Text(c, p.app.T("pin.text_card")).FontSize(11).FontWeight(600).TextColor(tk.TextMuted)
 			ui.Scroll(c).Grow(1).WidthPercent(100).Children(func() {
-				ui.Text(c, p.textContent).FontSize(13).TextColor(tk.Text).Selectable()
+				ui.Text(c, p.textContent).FontSize(13).TextColor(tk.ToolbarText).Selectable()
 			})
 		})
 	})
@@ -712,23 +909,25 @@ func (p *PinWindow) renderTextCard(c *ui.Context, root ui.Element, tk theme.Toke
 func (p *PinWindow) renderColorCard(c *ui.Context, root ui.Element, tk theme.Tokens, w, h float32) {
 	swCol := ui.RGB(p.colorValue.R, p.colorValue.G, p.colorValue.B)
 	details := canvas.ColorDetails(p.colorValue)
-	root.Background(tk.Surface).Children(func() {
+	root.Background(tk.ToolbarBg).InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).Children(func() {
 		ui.Column(c).Size(w, h).Children(func() {
 			ui.Box(c).WidthPercent(100).Height(58).Background(swCol)
-			ui.Column(c).Padding(12).Gap(5).Children(func() {
+			ui.Column(c).Padding(10).Gap(4).Children(func() {
 				for _, kv := range details {
 					row := ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).WidthPercent(100).
-						Height(22).PaddingX(4).Radius(4).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("复制 " + kv[1]).
+						Height(24).PaddingX(6).Radius(6).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(kv[1]).
+						Transition(theme.MotionColorTransition).
 						Children(func() {
-							ui.Text(c, kv[0]).FontSize(11).FontWeight(600).TextColor(tk.TextMuted)
-							ui.Text(c, kv[1]).FontSize(12).TextColor(tk.Text)
+							ui.Text(c, kv[0]).Font(theme.FontMono).FontSize(10.5).FontWeight(600).TextColor(tk.TextMuted)
+							ui.Text(c, kv[1]).Font(theme.FontMono).FontSize(11.5).TextColor(tk.ToolbarText)
 						})
 					if row.Hovered() {
-						row.Background(tk.SurfaceHover)
+						row.Background(tk.ToolbarHover)
 					}
+					row.AnimatePose(theme.PressPose(row.Pressed(), false), theme.MotionTap)
 					if row.Clicked() {
 						mygo.Clipboard.WriteText(kv[1])
-						p.app.ShowToast("已复制 " + kv[1])
+						p.app.ShowToast(p.app.T("toast.copied_color", kv[1]))
 					}
 				}
 			})
@@ -742,17 +941,34 @@ func (p *PinWindow) renderFileCard(c *ui.Context, root ui.Element, tk theme.Toke
 	if ext == "" {
 		ext = "FILE"
 	}
-	root.Background(tk.Surface).Children(func() {
+	root.Background(tk.ToolbarBg).InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).Children(func() {
 		ui.Row(c).Size(w, h).Padding(14).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(44, 44).Radius(tk.RadiusMD).Background(tk.AccentSoft).
+			ui.Box(c).Size(44, 44).Radius(tk.RadiusMD).Background(tk.SurfaceSubtle).
+				Border(1, tk.ToolbarBorder).InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).
 				Justify(ui.Center).AlignItems(ui.Center).
 				Children(func() {
-					ui.Text(c, ext).FontSize(11).FontWeight(700).TextColor(tk.Accent)
+					ui.Text(c, ext).FontSize(11).FontWeight(700).TextColor(tk.ToolbarText)
 				})
 			ui.Column(c).Grow(1).Gap(3).Children(func() {
-				ui.Text(c, truncateRunes(base, 20)).FontSize(13).FontWeight(600).TextColor(tk.Text)
+				ui.Text(c, truncateRunes(base, 20)).FontSize(13).FontWeight(600).TextColor(tk.ToolbarText)
 				ui.Text(c, p.fileSize).FontSize(11.5).TextColor(tk.TextMuted)
 			})
+		})
+	})
+}
+
+func (p *PinWindow) showHUDReadout(text string) {
+	p.hudText = text
+	p.hudSeq++
+	seq := p.hudSeq
+	p.hudUntil = time.Now().Add(900 * time.Millisecond)
+	p.invalidate()
+	time.AfterFunc(920*time.Millisecond, func() {
+		mygo.RunOnMain(func() {
+			if p.hudSeq == seq {
+				p.hudText = ""
+				p.invalidate()
+			}
 		})
 	})
 }
@@ -769,6 +985,7 @@ func (p *PinWindow) handleRootInput(ev ui.InputEvent, w, h float32) bool {
 			if p.win != nil && !p.win.IsDestroyed() {
 				p.win.SetOpacity(p.opacity)
 			}
+			p.showHUDReadout(fmt.Sprintf("%d%%", int(math.Round(p.opacity*100))))
 			return true
 		}
 		if p.kind == PinKindImage && !p.thumbnail {
@@ -778,6 +995,7 @@ func (p *PinWindow) handleRootInput(ev ui.InputEvent, w, h float32) bool {
 			}
 			p.scale = math.Max(0.25, math.Min(4.0, p.scale*factor))
 			p.applyWindowTransform()
+			p.showHUDReadout(fmt.Sprintf("%d%%", int(math.Round(p.scale*100))))
 			return true
 		}
 	}
@@ -837,6 +1055,7 @@ func (p *PinWindow) handlePinInput(ev ui.InputEvent, w, h float32) bool {
 				}
 				if len(p.selectedWord) > 0 {
 					p.selectedWord = nil
+					p.syncSelectionBar()
 					p.invalidate()
 				}
 				return false
@@ -910,6 +1129,7 @@ func (p *PinWindow) selectLineOfWord(idx int) {
 			p.selectedWord[i] = true
 		}
 	}
+	p.syncSelectionBar()
 }
 
 func (p *PinWindow) updateWordSelection() {
@@ -927,6 +1147,7 @@ func (p *PinWindow) updateWordSelection() {
 			p.selectedWord[i] = true
 		}
 	}
+	p.syncSelectionBar()
 }
 
 func (p *PinWindow) copySelectedText() {
@@ -949,7 +1170,7 @@ func (p *PinWindow) copySelectedText() {
 	txt := b.String()
 	if txt != "" {
 		mygo.Clipboard.WriteText(txt)
-		p.app.ShowToast("已复制划选文字")
+		p.app.ShowToast(p.app.T("toast.copied_text"))
 	}
 }
 
@@ -960,12 +1181,14 @@ func (p *PinWindow) addMarkToSelection(st TextMarkStyle) {
 		}
 	}
 	p.selectedWord = map[int]bool{}
+	p.syncSelectionBar()
+	p.invalidate()
 }
 
 func (p *PinWindow) copyWholeImage() {
 	if p.img != nil {
 		final := canvas.RenderFinal(p.img, p.anns, canvas.ExportStyle{})
-		p.app.CopyImageToClipboard(final, "贴图")
+		p.app.CopyImageToClipboardOnly(final)
 	}
 }
 
@@ -977,10 +1200,11 @@ func (p *PinWindow) copySelectedOrWhole() {
 	switch p.kind {
 	case PinKindText:
 		mygo.Clipboard.WriteText(p.textContent)
-		p.app.ShowToast("已复制文本")
+		p.app.ShowToast(p.app.T("toast.copied_text"))
 	case PinKindColor:
-		mygo.Clipboard.WriteText(canvas.FormatColor(p.colorValue, canvas.ColorHEX))
-		p.app.ShowToast("已复制色值")
+		hex := canvas.FormatColor(p.colorValue, canvas.ColorHEX)
+		mygo.Clipboard.WriteText(hex)
+		p.app.ShowToast(p.app.T("toast.copied_color", hex))
 	case PinKindFile:
 		if p.filePath != "" {
 			mygo.Clipboard.WriteText(p.filePath)

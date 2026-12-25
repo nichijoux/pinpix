@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -166,5 +167,95 @@ func TestPinContextMenuUnifiedThemeAndActions(t *testing.T) {
 	}
 	if len(p.textMarks) != 2 || len(p.selectedWord) != 0 {
 		t.Fatalf("context menu mark_highlight failed: marks=%d words=%v", len(p.textMarks), p.selectedWord)
+	}
+}
+
+func TestClickThroughPinCanBeRecoveredAndClosed(t *testing.T) {
+	a := NewWithSettingsPath(filepath.Join(t.TempDir(), "settings.json"))
+	a.SetLanguageForTest("zh-CN")
+
+	p := &PinWindow{app: a, kind: PinKindImage}
+	a.pins = append(a.pins, p)
+	p.toggleClickThrough()
+
+	total, passthrough := a.ActivePinStats()
+	if total != 1 || passthrough != 1 {
+		t.Fatalf("ActivePinStats = (%d, %d), want (1, 1)", total, passthrough)
+	}
+
+	opts := ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
+	}
+	tt := ui.NewTesterWith(a.RenderPanelForTest, 760, 520, opts)
+	if !tt.HasText(a.T("home.disable_passthrough")) || !tt.HasText(a.T("home.close_all_pins")) {
+		t.Fatalf("main panel missing click-through recovery controls: %v", tt.Texts())
+	}
+
+	if err := tt.Click(a.T("home.disable_passthrough")); err != nil {
+		t.Fatal(err)
+	}
+	if p.clickThrough {
+		t.Fatal("DisableAllClickThrough did not turn off click-through")
+	}
+
+	// Re-enable click-through and verify Close All closes even passthrough pins cleanly.
+	p.toggleClickThrough()
+	tt.Frame()
+	if err := tt.Click(a.T("home.close_all_pins")); err != nil {
+		t.Fatal(err)
+	}
+	total, passthrough = a.ActivePinStats()
+	if total != 0 || passthrough != 0 {
+		t.Fatalf("CloseAllPins left active pins: (%d, %d)", total, passthrough)
+	}
+}
+
+func TestRecentCapturesCopyNoDuplicateAndActions(t *testing.T) {
+	a := NewWithSettingsPath(filepath.Join(t.TempDir(), "settings.json"))
+	a.SetLanguageForTest("zh-CN")
+
+	img1 := image.NewRGBA(image.Rect(0, 0, 120, 80))
+	draw.Draw(img1, img1.Bounds(), image.NewUniform(color.RGBA{R: 40, G: 120, B: 220, A: 255}), image.Point{}, draw.Src)
+	img2 := image.NewRGBA(image.Rect(0, 0, 120, 80))
+	draw.Draw(img2, img2.Bounds(), image.NewUniform(color.RGBA{R: 220, G: 80, B: 40, A: 255}), image.Point{}, draw.Src)
+
+	a.RecordHistory(img1, "截图1")
+	// Recording identical pixels again must deduplicate instead of adding a duplicate card.
+	a.RecordHistory(img1, "截图1")
+	if len(a.history) != 1 {
+		t.Fatalf("duplicate history entry created: got %d, want 1", len(a.history))
+	}
+
+	a.RecordHistory(img2, "截图2")
+	if len(a.history) != 2 {
+		t.Fatalf("expected 2 distinct history entries, got %d", len(a.history))
+	}
+
+	// Ensure native drag temp file materializes valid PNG bytes on disk.
+	tmpPath, err := a.EnsureHistoryTempFile(a.history[0].ID)
+	if err != nil {
+		t.Fatalf("EnsureHistoryTempFile failed: %v", err)
+	}
+	if st, err := os.Stat(tmpPath); err != nil || st.Size() == 0 {
+		t.Fatalf("temp drag PNG missing or empty: path=%s err=%v", tmpPath, err)
+	}
+	_ = os.Remove(tmpPath)
+
+	// Deleting a single entry removes only that item.
+	delID := a.history[0].ID
+	a.DeleteHistoryEntry(delID)
+	if len(a.history) != 1 || a.history[0].Title != "截图1" {
+		t.Fatalf("DeleteHistoryEntry did not remove expected entry: %+v", a.history)
+	}
+
+	// Render panel and verify direct-use actions (Pin / Copy / Save / OCR / Delete) are present.
+	opts := ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true},
+	}
+	tt := ui.NewTesterWith(a.RenderPanelForTest, 760, 520, opts)
+	for _, key := range []string{"home.pin", "home.copy", "home.export_preview", "home.ocr", "home.delete_item"} {
+		if _, ok := tt.Find(a.T(key)); !ok {
+			t.Fatalf("recent capture card missing action %q", key)
+		}
 	}
 }

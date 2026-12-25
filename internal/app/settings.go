@@ -69,6 +69,7 @@ func DefaultAIProfiles() []ai.Profile {
 type Settings struct {
 	Theme             ThemeMode    `json:"theme"`
 	Language          string       `json:"language"` // "auto", "zh-CN", "en"
+	LaunchAtStartup   bool         `json:"launch_at_startup"`
 	SaveDir           string       `json:"save_dir"`
 	DefaultFormat     string       `json:"default_format"` // png, jpg, webp, pdf
 	JPEGQuality       int          `json:"jpeg_quality"`

@@ -99,3 +99,17 @@ func TestOverlayMoreMenuChoosesAnnotationTool(t *testing.T) {
 		t.Fatalf("submenu did not select the magnifier: tool=%v open=%v drawing=%v", s.tool, s.moreOpen, s.drawing)
 	}
 }
+
+func TestOverlayToolbarExposesDirectQRCodeButton(t *testing.T) {
+	s := toolbarTestSession()
+	tester := ui.NewTester(func(c *ui.Context) { s.renderMonitor(c, 0) }, 960, 600)
+	if _, ok := tester.Find(s.app.T("ov.scan_qrcode")); !ok {
+		t.Fatalf("QR/barcode recognition button is not directly visible on capture toolbar")
+	}
+	if err := tester.Click(s.app.T("ov.scan_qrcode")); err != nil {
+		t.Fatal(err)
+	}
+	if !s.closed {
+		t.Fatal("clicking QR/barcode button on capture toolbar did not finish capture for scanning")
+	}
+}

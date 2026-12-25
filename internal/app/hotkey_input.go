@@ -177,37 +177,35 @@ func (a *App) handleHotkeyRecorderEvent(ev ui.InputEvent) bool {
 	return false
 }
 
-// appleHotkeyRecorder renders a macOS-style click-to-record keyboard shortcut control.
-// Users click the pill and press the actual key chord directly instead of typing text.
-func (a *App) appleHotkeyRecorder(c *ui.Context, tk theme.Tokens, id, label string, target *string) {
+// renderHotkeyRecorder renders a click-to-record keyboard shortcut field
+// with monospace keycaps and a high-contrast Cobalt recording state.
+func (a *App) renderHotkeyRecorder(c *ui.Context, tk theme.Tokens, id, label string, target *string) {
 	recording := a.recordingHotkeyID == id
-	bg := tk.SurfaceElev
-	bdr := tk.BorderStrong
+	bg := tk.SurfaceSubtle
+	bdr := tk.Border
 	bdrW := float32(1)
 	if recording {
 		bg = tk.AccentSoft
 		bdr = tk.Accent
-		bdrW = 1.75
+		bdrW = 1.5
 	}
 
 	box := ui.Row(c).
-		Width(settingControlW).
-		Height(28).
+		Width(uiControlWidth).
+		Height(30).
 		PaddingX(10).
-		Gap(6).
+		Gap(8).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Radius(6).
+		Radius(tk.RadiusMD).
 		Background(bg).
 		Border(bdrW, bdr).
-		Shadow(0, 1, 1.5, 0, ui.RGBA(0, 0, 0, ifFloat(tk.Dark, 0.24, 0.05))).
 		Focusable().
 		Cursor(ui.CursorPointer).
 		Role(ui.RoleButton).
 		Label(a.T("hk.set_label", label)).
+		Transition(theme.MotionColorTransition).
 		HandleInput(func(ev ui.InputEvent) bool {
-			// Key capture itself is handled once by the panel root's ObserveInput;
-			// swallow focused key events here so Tab/Space don't trigger widget defaults.
 			if a.recordingHotkeyID == id && (ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputKeyUp) {
 				return true
 			}
@@ -223,45 +221,38 @@ func (a *App) appleHotkeyRecorder(c *ui.Context, tk theme.Tokens, id, label stri
 				} else if a.recordingPreview != "" {
 					prompt = a.recordingPreview
 				}
-				ui.Text(c, prompt).Grow(1).SingleLine().FontSize(11.5).FontWeight(500).TextColor(col)
-				ui.Text(c, a.T("hk.esc_cancel")).SingleLine().FontSize(10.5).TextColor(tk.TextMuted)
+				t := ui.Text(c, prompt).Grow(1).Shrink(1).SingleLine().FontSize(11.5).FontWeight(500).TextColor(col)
+				if a.recordingPreview != "" {
+					t.Font(theme.FontMono)
+				}
+				ui.Row(c).
+					Height(20).
+					PaddingX(5).
+					AlignItems(ui.Center).
+					Radius(tk.RadiusXS).
+					Background(tk.SurfaceElev).
+					Border(1, tk.BorderStrong).
+					Children(func() {
+						ui.Text(c, a.T("hk.esc_cancel")).SingleLine().Font(theme.FontMono).FontSize(10).TextColor(tk.TextMuted)
+					})
 				return
 			}
 
 			val := strings.TrimSpace(*target)
 			if val == "" {
-				ui.Text(c, a.T("hk.click_to_record")).Grow(1).SingleLine().FontSize(11.5).TextColor(tk.TextMuted)
+				ui.Text(c, a.T("hk.click_to_record")).Grow(1).SingleLine().FontSize(12).TextColor(tk.TextMuted)
 			} else {
-				// Render neat Apple macOS keycap chips
-				parts := strings.Split(val, "+")
-				ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
-					for _, p := range parts {
-						k := strings.TrimSpace(p)
-						if k == "" {
-							continue
-						}
-						ui.Row(c).
-							Height(19).
-							PaddingX(6).
-							Justify(ui.Center).
-							AlignItems(ui.Center).
-							Radius(4.5).
-							Background(tk.SurfaceSubtle).
-							Border(1, tk.Border).
-							Children(func() {
-								ui.Text(c, k).SingleLine().FontSize(11).FontWeight(500).TextColor(tk.Text)
-							})
-					}
-				})
-				ui.Text(c, a.T("hk.click_to_edit")).SingleLine().FontSize(10.5).TextColor(tk.TextMuted)
+				uiKeycap(c, tk, val)
+				ui.Text(c, a.T("hk.click_to_edit")).SingleLine().FontSize(11).TextColor(tk.TextMuted)
 			}
 		})
 
 	if recording {
 		box.AutoFocus()
 	} else if box.Hovered() {
-		box.BorderColor(tk.Accent.Alpha(0.65))
+		box.Background(tk.SurfaceElev).BorderColor(tk.BorderStrong)
 	}
+	box.AnimatePose(theme.PressPose(box.Pressed(), false), theme.MotionTap)
 	if box.Clicked() {
 		if recording {
 			a.stopHotkeyRecording(true)

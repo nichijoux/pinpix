@@ -231,3 +231,60 @@ func TestPinDoesNotSelectBeforeOCRIsReady(t *testing.T) {
 		t.Fatal("pin blocked window dragging before OCR was ready")
 	}
 }
+
+func TestPinSelectionBarNeverOccludesSmallPinText(t *testing.T) {
+	// 1. External floating toolbar placement must always stay strictly outside the pin rect.
+	work := image.Rect(0, 0, 1920, 1040)
+	smallPin := image.Rect(200, 200, 560, 300)
+	below := placePinSelectionBarRect(smallPin, work, 1.0, 316, pinSelBarH, pinSelBarGap, pinSelBarOuterPad)
+	belowCard := below.Inset(int(pinSelBarOuterPad))
+	if !belowCard.Intersect(smallPin).Empty() {
+		t.Fatalf("external selection bar overlapped small pin below: bar=%v pin=%v", belowCard, smallPin)
+	}
+	if belowCard.Min.Y < smallPin.Max.Y {
+		t.Fatalf("expected external bar below pin: bar=%v pin=%v", belowCard, smallPin)
+	}
+
+	// Near bottom edge of monitor -> flips cleanly above the pin without overlapping.
+	bottomPin := image.Rect(200, 960, 560, 1030)
+	above := placePinSelectionBarRect(bottomPin, work, 1.0, 316, pinSelBarH, pinSelBarGap, pinSelBarOuterPad)
+	aboveCard := above.Inset(int(pinSelBarOuterPad))
+	if !aboveCard.Intersect(bottomPin).Empty() {
+		t.Fatalf("external selection bar overlapped bottom pin: bar=%v pin=%v", aboveCard, bottomPin)
+	}
+	if aboveCard.Max.Y > bottomPin.Min.Y {
+		t.Fatalf("expected external bar flipped above bottom pin: bar=%v pin=%v", aboveCard, bottomPin)
+	}
+
+	// 2. On a compact pin (380x104, like a 3-line text snippet), double-clicking
+	// selects the line without drawing an inline toolbar on top of the text.
+	img := image.NewRGBA(image.Rect(0, 0, 380, 104))
+	draw.Draw(img, img.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+	p := &PinWindow{
+		app:      &App{settings: DefaultSettings()},
+		kind:     PinKindImage,
+		img:      img,
+		bmp:      ui.NewBitmap(img),
+		baseW:    380,
+		baseH:    104,
+		scale:    1,
+		opacity:  1,
+		inkColor: theme.AnnotationSwatches[0],
+		ocrReady: true,
+		ocrWords: []winapi.OCRWord{
+			{Text: "Line1", Rect: image.Rect(10, 16, 360, 36), Line: 0},
+			{Text: "Line2", Rect: image.Rect(10, 48, 360, 68), Line: 1},
+			{Text: "Line3", Rect: image.Rect(10, 78, 360, 98), Line: 2},
+		},
+	}
+	if !p.handlePinInput(ui.InputEvent{Kind: ui.InputPointerDown, X: 40, Y: 24, Clicks: 2}, 380, 104) {
+		t.Fatal("double-click on small pin line failed")
+	}
+	if !p.selectedWord[0] {
+		t.Fatalf("expected line 0 selected, got %v", p.selectedWord)
+	}
+	tester := ui.NewTester(p.render, 380, 104)
+	if tester.HasText(p.app.T("pin.copy_text")) {
+		t.Fatal("inline selection toolbar should not render over text on a small pin")
+	}
+}

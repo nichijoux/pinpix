@@ -82,7 +82,7 @@ func TestCanvasAnnotationsAndColorFormats(t *testing.T) {
 	}
 
 	// Verify i18n translations & multi-AI profile persistence
-	if i18n.T(i18n.LocaleZhCN, "nav.general") != "常规与外观" || i18n.T(i18n.LocaleEn, "nav.general") != "General" {
+	if i18n.T(i18n.LocaleZhCN, "nav.general") != "常规" || i18n.T(i18n.LocaleEn, "nav.general") != "General" {
 		t.Fatal("unexpected i18n lookup results")
 	}
 	cfgPath := filepath.Join(t.TempDir(), "settings.json")
@@ -238,8 +238,8 @@ func TestPinPixHeadlessUIAndGenerateIcon(t *testing.T) {
 	tt := ui.NewTesterWith(application.RenderPanelForTest, 760, 520, opts)
 	savePNG("panel_light_home.png", tt.Image())
 
-	if err := tt.Click("常规与外观"); err != nil {
-		t.Fatalf("failed to click 常规与外观 tab: %v", err)
+	if err := tt.Click("常规"); err != nil {
+		t.Fatalf("failed to click 常规 tab: %v", err)
 	}
 	if !tt.HasText("选择…") {
 		t.Fatalf("expected folder picker button 选择… in General tab, texts=%v", tt.Texts())
@@ -280,7 +280,7 @@ func TestPinPixHeadlessUIAndGenerateIcon(t *testing.T) {
 	if err := tt.Click("设置区域截图快捷键"); err != nil {
 		t.Fatalf("failed to activate hotkey recorder: %v", err)
 	}
-	if !tt.HasText("请按下组合键…") {
+	if !tt.HasText("按下组合键…") {
 		t.Fatalf("expected active hotkey recording prompt, texts=%v", tt.Texts())
 	}
 	savePNG("panel_light_hotkeys_recording.png", tt.Image())
@@ -289,16 +289,16 @@ func TestPinPixHeadlessUIAndGenerateIcon(t *testing.T) {
 		t.Fatalf("expected recorded Ctrl+Alt+Q keycaps in UI, texts=%v", tt.Texts())
 	}
 	// Restore default hotkeys so settings remain clean
-	_ = tt.Click("恢复默认快捷键")
+	_ = tt.Click("恢复默认")
 
 	if err := tt.Click("识别与 AI"); err != nil {
 		t.Fatalf("failed to click 识别与 AI tab: %v", err)
 	}
 	// Verify adding a new AI profile works live in the UI
-	if err := tt.Click("新增配置"); err != nil {
-		t.Fatalf("failed to click 新增配置 button: %v", err)
+	if err := tt.Click("新增"); err != nil {
+		t.Fatalf("failed to click 新增 button: %v", err)
 	}
-	if !tt.HasText("已保存 3 套配置，可随时切换或在结果页即时选用") {
+	if !tt.HasText("3 套配置") {
 		t.Fatalf("expected 3 AI profiles after adding one, texts=%v", tt.Texts())
 	}
 	savePNG("panel_light_ai.png", tt.Image())
@@ -308,13 +308,13 @@ func TestPinPixHeadlessUIAndGenerateIcon(t *testing.T) {
 	}
 	savePNG("panel_light_about.png", tt.Image())
 
-	if err := tt.Click("切换深色模式"); err != nil {
+	if err := tt.Click("深色"); err != nil {
 		t.Fatalf("failed to click theme toggle: %v", err)
 	}
 	savePNG("panel_dark_about.png", tt.Image())
 
-	if err := tt.Click("快速开始"); err != nil {
-		t.Fatalf("failed to return to 快速开始 tab: %v", err)
+	if err := tt.Click("工作台"); err != nil {
+		t.Fatalf("failed to return to 工作台 tab: %v", err)
 	}
 	savePNG("panel_dark_home.png", tt.Image())
 

@@ -10,6 +10,7 @@ import (
 	"pinpix/internal/ai"
 	"pinpix/internal/canvas"
 	"pinpix/internal/icons"
+	"pinpix/internal/theme"
 	"pinpix/internal/winapi"
 )
 
@@ -85,6 +86,7 @@ func (p *PinWindow) buildContextMenuItems() []pinMenuItem {
 					Icon:     icons.Close,
 					Action: func() {
 						p.selectedWord = nil
+						p.syncSelectionBar()
 						p.invalidate()
 					},
 				},
@@ -123,6 +125,11 @@ func (p *PinWindow) buildContextMenuItems() []pinMenuItem {
 				Label:  t("pin.menu_ocr"),
 				Icon:   icons.OCR,
 				Action: func() { p.app.OpenOCRWindow(p.img) },
+			},
+			pinMenuItem{
+				Label:  t("pin.menu_scan_qrcode"),
+				Icon:   icons.QRCode,
+				Action: func() { p.app.ScanImageBarcode(p.img) },
 			},
 		)
 
@@ -502,7 +509,8 @@ func (s *pinMenuSession) render(c *ui.Context) {
 		}
 		return false
 	}).Children(func() {
-		ui.Column(c).
+		card := ui.Column(c).
+			Key("pin-menu-card").
 			Absolute().Left(pinMenuOuterPad).Top(pinMenuOuterPad).
 			Width(pinMenuCardW).
 			Padding(pinMenuCardPad).
@@ -510,99 +518,108 @@ func (s *pinMenuSession) render(c *ui.Context) {
 			Background(tk.ToolbarBg).
 			Border(1, tk.ToolbarBorder).
 			InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).
-			Shadow(0, 8, 22, 0, tk.ToolbarShadow).
-			Children(func() {
-				for i, item := range s.items {
-					idx := i
-					it := item
-					if it.Sep {
-						ui.Box(c).
-							WidthPercent(100).
-							Height(pinMenuSepH).
-							Padding(4, 8, 4, 8).
-							Children(func() {
-								ui.Box(c).WidthPercent(100).Height(1).Background(tk.ToolbarDivider)
-							})
-						continue
-					}
+			Shadow(0, 8, 22, 0, tk.ToolbarShadow)
 
-					row := ui.Row(c).
+		uiEntrancePose(c, card, "pin-menu-entered", ui.Pose{Y: -4, Scale: 0.97, Fade: 0.35}, theme.MotionPopover)
+
+		card.Children(func() {
+			for i, item := range s.items {
+				idx := i
+				it := item
+				if it.Sep {
+					ui.Box(c).
 						WidthPercent(100).
-						Height(pinMenuRowH).
-						PaddingX(8).
-						Gap(8).
-						AlignItems(ui.Center).
-						Radius(tk.RadiusSM).
-						Role(ui.RoleMenuItem).
-						Label(it.Label).
-						Disabled(it.Disabled)
+						Height(pinMenuSepH).
+						Padding(4, 8, 4, 8).
+						Children(func() {
+							ui.Box(c).WidthPercent(100).Height(1).Background(tk.ToolbarDivider)
+						})
+					continue
+				}
 
-					if !it.Disabled {
-						row.Cursor(ui.CursorPointer)
-					}
+				row := ui.Row(c).
+					WidthPercent(100).
+					Height(pinMenuRowH).
+					PaddingX(8).
+					Gap(8).
+					AlignItems(ui.Center).
+					Radius(tk.RadiusSM).
+					Role(ui.RoleMenuItem).
+					Label(it.Label).
+					Disabled(it.Disabled)
 
-					hovered := !it.Disabled && (row.Hovered() || s.highlighted == idx)
-					if !it.Disabled && row.Hovered() {
-						s.highlighted = idx
-					}
-
-					textCol := tk.ToolbarText
-					iconCol := tk.ToolbarTextMuted
-					shortcutCol := tk.TextMuted
-
-					switch {
-					case it.Disabled:
-						textCol = tk.TextMuted
-						iconCol = tk.TextMuted
-						shortcutCol = tk.TextMuted
-					case it.Danger:
-						textCol = tk.Danger
-						iconCol = tk.Danger
-						shortcutCol = tk.Danger.Alpha(0.75)
-						if hovered {
-							row.Background(tk.DangerSoft)
+				if !it.Disabled {
+					row.Cursor(ui.CursorPointer).HandleInput(func(ev ui.InputEvent) bool {
+						if ev.Kind == ui.InputPointerMove && s.highlighted != idx {
+							s.highlighted = idx
+							return true
 						}
-					default:
-						if it.Checked {
-							iconCol = tk.Accent
-						}
-						if hovered {
-							row.Background(tk.ToolbarHover)
-							if !it.Checked {
-								iconCol = tk.ToolbarText
-							}
-						}
-					}
-
-					row.Children(func() {
-						if it.Icon != nil {
-							ui.Icon(c, it.Icon).Size(13.5, 13.5).TextColor(iconCol)
-						} else {
-							ui.Box(c).Size(13.5, 13.5)
-						}
-						ui.Text(c, it.Label).
-							Grow(1).
-							SingleLine().
-							FontSize(12).
-							FontWeight(ifInt(it.Checked, 500, 400)).
-							TextColor(textCol)
-						if it.Checked {
-							ui.Icon(c, icons.Check).Size(12, 12).TextColor(tk.Accent)
-						}
-						if it.Shortcut != "" {
-							ui.Text(c, it.Shortcut).
-								SingleLine().
-								FontSize(10.5).
-								TextColor(shortcutCol)
-						}
+						return false
 					})
+				}
 
-					if !it.Disabled && row.Clicked() {
-						s.trigger(it)
-						return
+				// Resolve pointer input before building the frame so every row
+				// uses the same active index, including during keyboard navigation.
+				hovered := !it.Disabled && s.highlighted == idx
+
+				textCol := tk.ToolbarText
+				iconCol := tk.ToolbarTextMuted
+				shortcutCol := tk.TextMuted
+
+				switch {
+				case it.Disabled:
+					textCol = tk.TextMuted
+					iconCol = tk.TextMuted
+					shortcutCol = tk.TextMuted
+				case it.Danger:
+					textCol = tk.Danger
+					iconCol = tk.Danger
+					shortcutCol = tk.Danger.Alpha(0.75)
+					if hovered {
+						row.Background(tk.DangerSoft)
+					}
+				default:
+					if it.Checked {
+						iconCol = tk.Accent
+					}
+					if hovered {
+						row.Background(tk.ToolbarHover)
+						if !it.Checked {
+							iconCol = tk.ToolbarText
+						}
 					}
 				}
-			})
+
+				row.Children(func() {
+					if it.Icon != nil {
+						ui.Icon(c, it.Icon).Size(13.5, 13.5).TextColor(iconCol)
+					} else {
+						ui.Box(c).Size(13.5, 13.5)
+					}
+					ui.Text(c, it.Label).
+						Grow(1).
+						SingleLine().
+						FontSize(12).
+						FontWeight(ifInt(it.Checked, 500, 400)).
+						TextColor(textCol)
+					if it.Checked {
+						ui.Icon(c, icons.Check).Size(12, 12).TextColor(tk.Accent)
+					}
+					if it.Shortcut != "" {
+						ui.Text(c, it.Shortcut).
+							SingleLine().
+							Font(theme.FontMono).
+							FontSize(10.5).
+							TextColor(shortcutCol)
+					}
+				})
+
+				if !it.Disabled && row.Clicked() {
+					s.trigger(it)
+					return
+				}
+			}
+		})
 	})
 }
 

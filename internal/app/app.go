@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"image"
 	"image/color"
@@ -24,7 +25,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"pinpix/internal/ai"
-	"pinpix/internal/barcode"
 	"pinpix/internal/canvas"
 	"pinpix/internal/export"
 	"pinpix/internal/i18n"
@@ -46,6 +46,8 @@ type HistoryEntry struct {
 	Title      string
 	CapturedAt time.Time
 	PNG        []byte
+	Hash       [32]byte
+	TempPath   string
 	Thumb      *ui.Bitmap
 	Width      int
 	Height     int
@@ -80,10 +82,12 @@ type ClosedPinSnapshot struct {
 type App struct {
 	mu sync.Mutex
 
-	tray     *mygo.Tray
-	panelWin *mygo.Window
-	panelTab int // 0=快速开始, 1=常规与外观, 2=快捷键, 3=识别与AI
-	quitting bool
+	tray        *mygo.Tray
+	trayMenuWin *mygo.Window
+	panelWin    *mygo.Window
+	panelTab    int // 0=工作台, 1=常规, 2=快捷键, 3=识别与AI, 4=关于
+	panelTabDir int // +1 down, -1 up for directional page transitions
+	quitting    bool
 
 	activeOverlay *overlaySession
 	activeScroll  *scrollSession
@@ -93,9 +97,11 @@ type App struct {
 	pinMenuWin    *mygo.Window
 	pinMenuOwner  *PinWindow
 
-	toastWin *mygo.Window
-	toastMsg string
-	toastSeq int
+	toastWin         *mygo.Window
+	toastMsg         string
+	toastActionLabel string
+	toastActionFn    func()
+	toastSeq         int
 
 	delayWin      *mygo.Window
 	delayRemain   int
@@ -189,7 +195,7 @@ func (a *App) StartPPOCRDownload() {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.ocrDownloading = true
 	a.ocrDownloadPct = 0
-	a.ocrDownloadMsg = "正在连接 ModelScope 下载 PP-OCRv6 模型..."
+	a.ocrDownloadMsg = a.T("ai.ppocr_connecting")
 	a.ocrDownloadErr = ""
 	a.ocrDownloadStop = cancel
 	dir := a.ocrDataDir
@@ -215,13 +221,13 @@ func (a *App) StartPPOCRDownload() {
 		a.ocrDownloadStop = nil
 		if err != nil {
 			if ctx.Err() != nil {
-				a.ocrDownloadErr = "已取消下载"
+				a.ocrDownloadErr = a.T("ai.ppocr_canceled")
 			} else {
 				a.ocrDownloadErr = err.Error()
 			}
 		} else {
 			a.ocrDownloadPct = 100
-			a.ocrDownloadMsg = "PP-OCRv6 离线引擎已就绪"
+			a.ocrDownloadMsg = a.T("toast.ppocr_ready")
 			a.settings.OCREngine = string(ocr.EnginePPOCRv6)
 			a.saveSettings()
 		}
@@ -229,7 +235,7 @@ func (a *App) StartPPOCRDownload() {
 		mygo.RunOnMain(func() {
 			a.invalidateAllWindows()
 			if err == nil {
-				a.ShowToast("PP-OCRv6 中文离线引擎已安装并启用")
+				a.ShowToast(a.T("toast.ppocr_ready"))
 			}
 		})
 	}()
@@ -256,7 +262,7 @@ func (a *App) UninstallPPOCR() {
 	}
 	if err := ocr.Uninstall(dir); err != nil {
 		slog.Error("OCR uninstall failed", "directory", dir, "error", err)
-		a.ShowToast("卸载 OCR 模型失败: " + err.Error())
+		a.ShowToast(a.T("toast.ppocr_remove_failed", err.Error()))
 		return
 	}
 	slog.Info("OCR models uninstalled", "directory", dir)
@@ -267,7 +273,7 @@ func (a *App) UninstallPPOCR() {
 	a.saveSettings()
 	a.mu.Unlock()
 	a.invalidateAllWindows()
-	a.ShowToast("已卸载 PP-OCRv6 模型并切回系统原生 OCR")
+	a.ShowToast(a.T("toast.ppocr_removed"))
 }
 
 // Tokens returns the active Apple macOS HIG color & spacing tokens.
@@ -315,6 +321,7 @@ func (a *App) Run() error {
 	})
 
 	mygo.App.WhenReady(func() {
+		a.refreshLaunchAtStartup()
 		a.systemDark = mygo.Theme.IsDark()
 		a.recomputeTheme()
 
@@ -370,14 +377,21 @@ func (a *App) invalidateAllWindows() {
 	a.mu.Lock()
 	pins := append([]*PinWindow(nil), a.pins...)
 	menuWin := a.pinMenuWin
+	trayMenu := a.trayMenuWin
 	a.mu.Unlock()
 	for _, p := range pins {
 		if p != nil && p.win != nil && !p.win.IsDestroyed() {
 			p.win.Invalidate()
 		}
+		if p != nil && p.selBarWin != nil && !p.selBarWin.IsDestroyed() {
+			p.selBarWin.Invalidate()
+		}
 	}
 	if menuWin != nil && !menuWin.IsDestroyed() {
 		menuWin.Invalidate()
+	}
+	if trayMenu != nil && !trayMenu.IsDestroyed() {
+		trayMenu.Invalidate()
 	}
 }
 
@@ -393,80 +407,98 @@ func (a *App) setupTray() {
 	}
 	a.tray = t
 	t.OnClick(func() {
-		a.ShowPanel(0)
+		a.closeTrayContextMenu(nil)
+		a.ShowPanel(tabQuickStart)
 	})
-	a.rebuildTrayMenu()
+	t.OnRightClick(func() {
+		a.openTrayContextMenu()
+	})
 }
 
 func (a *App) rebuildTrayMenu() {
-	if a.tray == nil {
-		return
+	a.mu.Lock()
+	w := a.trayMenuWin
+	a.mu.Unlock()
+	if w != nil && !w.IsDestroyed() {
+		w.Invalidate()
 	}
-	hk := a.settings.Hotkeys
-	m := mygo.NewMenu([]*mygo.MenuItem{
-		{
-			Label:       a.T("tray.capture"),
-			Accelerator: hk.Capture,
-			Click:       func(*mygo.MenuItem, *mygo.Window) { a.StartCapture(canvas.ShapeRect) },
-		},
-		{
-			Label:       a.T("tray.scroll"),
-			Accelerator: hk.Scroll,
-			Click:       func(*mygo.MenuItem, *mygo.Window) { a.StartScrollCaptureFromOverlay() },
-		},
-		{
-			Label:       a.T("tray.record"),
-			Accelerator: hk.Record,
-			Click:       func(*mygo.MenuItem, *mygo.Window) { a.StartRecordFromOverlay() },
-		},
-		{
-			Label:       a.T("tray.fullscreen"),
-			Accelerator: hk.Fullscreen,
-			Click:       func(*mygo.MenuItem, *mygo.Window) { a.CaptureFullscreenNow() },
-		},
-		{
-			Label:       a.T("tray.delay", a.settings.DelaySeconds),
-			Accelerator: hk.DelayCapture,
-			Click:       func(*mygo.MenuItem, *mygo.Window) { a.StartDelayCapture() },
-		},
-		mygo.Separator(),
-		{
-			Label:       a.T("tray.pin_clipboard"),
-			Accelerator: hk.PinClipboard,
-			Click:       func(*mygo.MenuItem, *mygo.Window) { a.PinFromClipboard() },
-		},
-		{
-			Label:       a.T("tray.restore_pin"),
-			Accelerator: hk.RestorePin,
-			Click:       func(*mygo.MenuItem, *mygo.Window) { a.RestoreLastClosedPin() },
-		},
-		{
-			Label: a.T("tray.qrcode"),
-			Click: func(*mygo.MenuItem, *mygo.Window) { a.ShowBarcodeWindow(barcode.Result{}, true) },
-		},
-		mygo.Separator(),
-		{
-			Label: a.T("tray.open_panel"),
-			Click: func(*mygo.MenuItem, *mygo.Window) { a.ShowPanel(0) },
-		},
-		{
-			Label: a.T("tray.preferences"),
-			Click: func(*mygo.MenuItem, *mygo.Window) { a.ShowPanel(1) },
-		},
-		{
-			Label: ifStr(a.GetUpdateState().HasUpdate, a.T("tray.update_found", a.GetUpdateState().LatestVer), a.T("tray.check_updates")),
-			Click: func(*mygo.MenuItem, *mygo.Window) {
-				a.ShowPanel(tabAbout)
-				a.CheckForUpdates(false)
-			},
-		},
-		mygo.Separator(),
-		{
-			Label: a.T("tray.quit"),
-			Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() },
-		},
-	})
-	a.tray.SetMenu(m)
+}
+
+// ActivePinStats returns the number of currently open pins and how many have click-through enabled.
+func (a *App) ActivePinStats() (total int, passthrough int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, p := range a.pins {
+		if p == nil || (p.win != nil && p.win.IsDestroyed()) {
+			continue
+		}
+		total++
+		if p.clickThrough {
+			passthrough++
+		}
+	}
+	return total, passthrough
+}
+
+// DisableAllClickThrough restores normal mouse interaction on every click-through pin.
+func (a *App) DisableAllClickThrough() {
+	a.mu.Lock()
+	pins := append([]*PinWindow(nil), a.pins...)
+	a.mu.Unlock()
+
+	changed := 0
+	for _, p := range pins {
+		if p == nil || !p.clickThrough {
+			continue
+		}
+		p.clickThrough = false
+		if p.win != nil && !p.win.IsDestroyed() {
+			p.win.SetIgnoreMouseEvents(false)
+			p.win.Invalidate()
+		}
+		changed++
+	}
+	a.rebuildTrayMenu()
+	a.invalidateAllWindows()
+	if changed > 0 {
+		a.ShowToast(a.T("toast.passthrough_disabled", changed))
+	}
+}
+
+// CloseAllPins disables click-through and closes every open pin window cleanly.
+func (a *App) CloseAllPins() {
+	a.mu.Lock()
+	pins := append([]*PinWindow(nil), a.pins...)
+	a.mu.Unlock()
+
+	closed := 0
+	for _, p := range pins {
+		if p == nil {
+			continue
+		}
+		p.clickThrough = false
+		p.closeSelectionBar()
+		if p.win != nil && !p.win.IsDestroyed() {
+			p.win.SetIgnoreMouseEvents(false)
+			p.win.Close()
+			closed++
+		} else {
+			a.mu.Lock()
+			for i, cur := range a.pins {
+				if cur == p {
+					a.pins = append(a.pins[:i], a.pins[i+1:]...)
+					closed++
+					break
+				}
+			}
+			a.mu.Unlock()
+		}
+	}
+	a.rebuildTrayMenu()
+	a.invalidateAllWindows()
+	if closed > 0 {
+		a.ShowToast(a.T("toast.all_pins_closed"))
+	}
 }
 
 func (a *App) registerHotkeys() {
@@ -499,21 +531,48 @@ func (a *App) saveSettings() {
 	}
 }
 
-// ShowToast displays a minimal, non-intrusive floating Swiss toast confirmation.
+// ShowToast displays a compact, non-intrusive floating toast confirmation.
 func (a *App) ShowToast(msg string) {
+	a.ShowToastWithAction(msg, "", nil)
+}
+
+// ShowFileSavedToast shows a compact confirmation toast with a one-click button
+// that opens Windows Explorer and selects the saved file or directory.
+func (a *App) ShowFileSavedToast(msg, targetPath string) {
+	if strings.TrimSpace(targetPath) == "" {
+		a.ShowToast(msg)
+		return
+	}
+	a.ShowToastWithAction(msg, a.T("toast.open_folder"), func() {
+		openPathInExplorer(targetPath)
+	})
+}
+
+// ShowToastWithAction displays a compact floating toast with an optional clickable action pill.
+func (a *App) ShowToastWithAction(msg, actionLabel string, onAction func()) {
 	if strings.TrimSpace(msg) == "" || !mygo.App.IsReady() {
 		return
 	}
+	hasAction := strings.TrimSpace(actionLabel) != "" && onAction != nil
 	mygo.RunOnMain(func() {
 		a.mu.Lock()
 		a.toastMsg = msg
+		if hasAction {
+			a.toastActionLabel = actionLabel
+			a.toastActionFn = onAction
+		} else {
+			a.toastActionLabel = ""
+			a.toastActionFn = nil
+		}
 		a.toastSeq++
 		seq := a.toastSeq
 		w := a.toastWin
 		a.mu.Unlock()
 
-		tw := max(180, min(420, len([]rune(msg))*14+44))
-		th := 40
+		tw := toastPillWidth(msg, ifStr(hasAction, actionLabel, ""))
+		th := toastHeight
+		windowWidth := tw + 2*toastShadowPadding
+		windowHeight := th + 2*toastShadowPadding
 		mons := winapi.ListMonitors()
 		px, py := 800, 960
 		if len(mons) > 0 {
@@ -532,11 +591,14 @@ func (a *App) ShowToast(msg string) {
 			py = int(float64(m.Work.Max.Y)/sc) - th - 36
 		}
 
+		// Keep the pill's position stable while giving its shadow transparent room.
+		px -= toastShadowPadding
+		py -= toastShadowPadding
 		if w == nil || w.IsDestroyed() {
 			w = mygo.NewWindow(mygo.WindowOptions{
 				Title:         "PinPix Toast",
-				Width:         tw,
-				Height:        th,
+				Width:         windowWidth,
+				Height:        windowHeight,
 				X:             px,
 				Y:             py,
 				Frameless:     true,
@@ -546,43 +608,32 @@ func (a *App) ShowToast(msg string) {
 				DisableResize: true,
 				DisableShadow: true,
 				Hidden:        true,
-				Content: ui.View(func(c *ui.Context) {
-					tk := a.Tokens()
-					c.SetTheme(tk.MyGoTheme())
-					c.Root().Background(ui.Transparent)
-					a.mu.Lock()
-					txt := a.toastMsg
-					a.mu.Unlock()
-					ui.Row(c).
-						Size(float32(tw), float32(th)).
-						Justify(ui.Center).
-						AlignItems(ui.Center).
-						Background(tk.BadgeBg).
-						Border(1, tk.BadgeBorder).
-						Shadow(0, 6, 18, 0, tk.ToolbarShadow).
-						Radius(20).
-						PaddingX(16).
-						Children(func() {
-							ui.Text(c, txt).FontSize(12.5).FontWeight(500).TextColor(tk.BadgeText)
-						})
-				}),
+				Content:       ui.View(a.renderToast),
 			})
-			w.SetIgnoreMouseEvents(true)
 			w.SetContentProtection(true)
 			a.mu.Lock()
 			a.toastWin = w
 			a.mu.Unlock()
 		} else {
-			w.SetBounds(mygo.Rectangle{X: px, Y: py, Width: tw, Height: th})
+			w.SetBounds(mygo.Rectangle{X: px, Y: py, Width: windowWidth, Height: windowHeight})
 			w.Invalidate()
 		}
+		w.SetIgnoreMouseEvents(!hasAction)
 		w.ShowInactive()
 
-		time.AfterFunc(2200*time.Millisecond, func() {
+		dismissAfter := 2200 * time.Millisecond
+		if hasAction {
+			dismissAfter = 4500 * time.Millisecond
+		}
+		time.AfterFunc(dismissAfter, func() {
 			mygo.RunOnMain(func() {
 				a.mu.Lock()
 				still := a.toastSeq == seq
 				win := a.toastWin
+				if still {
+					a.toastActionLabel = ""
+					a.toastActionFn = nil
+				}
 				a.mu.Unlock()
 				if still && win != nil && !win.IsDestroyed() {
 					win.Hide()
@@ -592,7 +643,8 @@ func (a *App) ShowToast(msg string) {
 	})
 }
 
-// RecordHistory compresses and stores a capture in session history.
+// RecordHistory compresses and stores a capture in session history, deduplicating
+// identical images so repeated copies never clutter recent captures.
 func (a *App) RecordHistory(img *image.RGBA, title string) {
 	if img == nil || img.Bounds().Empty() {
 		return
@@ -603,6 +655,27 @@ func (a *App) RecordHistory(img *image.RGBA, title string) {
 		return
 	}
 	raw := buf.Bytes()
+	sum := sha256.Sum256(raw)
+
+	a.mu.Lock()
+	for i := range a.history {
+		if a.history[i].Hash == sum {
+			existing := a.history[i]
+			existing.CapturedAt = time.Now()
+			if title != "" && existing.Title == "" {
+				existing.Title = title
+			}
+			a.history = append(a.history[:i], a.history[i+1:]...)
+			a.history = append([]HistoryEntry{existing}, a.history...)
+			a.mu.Unlock()
+			if a.panelWin != nil && !a.panelWin.IsDestroyed() {
+				a.panelWin.Invalidate()
+			}
+			return
+		}
+	}
+	a.mu.Unlock()
+
 	thumbImg := makeThumbnail(img, 240, 140)
 	thumbBmp := ui.NewBitmap(thumbImg)
 
@@ -613,6 +686,7 @@ func (a *App) RecordHistory(img *image.RGBA, title string) {
 		Title:      title,
 		CapturedAt: time.Now(),
 		PNG:        raw,
+		Hash:       sum,
 		Thumb:      thumbBmp,
 		Width:      img.Bounds().Dx(),
 		Height:     img.Bounds().Dy(),
@@ -636,6 +710,93 @@ func (a *App) RecordHistory(img *image.RGBA, title string) {
 	}
 }
 
+// DeleteHistoryEntry removes a single capture from session history by ID.
+func (a *App) DeleteHistoryEntry(id int) {
+	a.mu.Lock()
+	for i := range a.history {
+		if a.history[i].ID == id {
+			a.history = append(a.history[:i], a.history[i+1:]...)
+			break
+		}
+	}
+	a.mu.Unlock()
+	if a.panelWin != nil && !a.panelWin.IsDestroyed() {
+		a.panelWin.Invalidate()
+	}
+}
+
+// EnsureHistoryTempFile materializes a history entry's PNG on disk for native
+// drag-and-drop into external apps (Explorer, browsers, chat apps, editors).
+func (a *App) EnsureHistoryTempFile(id int) (string, error) {
+	a.mu.Lock()
+	idx := -1
+	for i := range a.history {
+		if a.history[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		a.mu.Unlock()
+		return "", os.ErrNotExist
+	}
+	existing := a.history[idx].TempPath
+	raw := a.history[idx].PNG
+	ts := a.history[idx].CapturedAt.Format("20060102_150405")
+	a.mu.Unlock()
+
+	if existing != "" {
+		if _, err := os.Stat(existing); err == nil {
+			return existing, nil
+		}
+	}
+	dir := filepath.Join(os.TempDir(), "PinPix-Drag")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, fmt.Sprintf("PinPix_%s_%d.png", ts, id))
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	for i := range a.history {
+		if a.history[i].ID == id {
+			a.history[i].TempPath = path
+			break
+		}
+	}
+	a.mu.Unlock()
+	return path, nil
+}
+
+// CopyPNGToClipboard writes an existing PNG byte slice to the clipboard without
+// creating a new Recent Captures history entry.
+func (a *App) CopyPNGToClipboard(raw []byte) {
+	if len(raw) == 0 {
+		return
+	}
+	if err := mygo.Clipboard.WriteImage(raw); err != nil {
+		slog.Error("cannot write PNG to clipboard", "error", err)
+		a.ShowToast(a.T("toast.copy_failed", err.Error()))
+		return
+	}
+	a.ShowToast(a.T("toast.copied"))
+}
+
+// CopyImageToClipboardOnly writes img as PNG to the Windows clipboard without
+// inserting a duplicate entry into session history.
+func (a *App) CopyImageToClipboardOnly(img *image.RGBA) {
+	if img == nil {
+		return
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		slog.Error("cannot encode clipboard image", "error", err)
+		return
+	}
+	a.CopyPNGToClipboard(buf.Bytes())
+}
+
 // CopyImageToClipboard writes img as PNG to the Windows clipboard and records history.
 func (a *App) CopyImageToClipboard(img *image.RGBA, title string) {
 	if img == nil {
@@ -648,7 +809,7 @@ func (a *App) CopyImageToClipboard(img *image.RGBA, title string) {
 	}
 	if err := mygo.Clipboard.WriteImage(buf.Bytes()); err != nil {
 		slog.Error("cannot write image to clipboard", "error", err)
-		a.ShowToast("复制失败: " + err.Error())
+		a.ShowToast(a.T("toast.copy_failed", err.Error()))
 		return
 	}
 	a.RecordHistory(img, title)
@@ -669,7 +830,7 @@ func (a *App) SaveImageQuick(img *image.RGBA, anns []canvas.Annotation) {
 	res, err := export.EncodeImage(img, anns, style, fmtName, a.settings.JPEGQuality)
 	if err != nil {
 		slog.Error("cannot encode exported image", "format", fmtName, "error", err)
-		a.ShowToast("导出失败: " + err.Error())
+		a.ShowToast(a.T("toast.export_failed", err.Error()))
 		return
 	}
 	ext := string(fmtName)
@@ -684,13 +845,13 @@ func (a *App) SaveImageQuick(img *image.RGBA, anns []canvas.Annotation) {
 	}
 	go func() {
 		chosen, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-			Title:       "保存截图",
+			Title:       a.T("export.save_title"),
 			DefaultPath: defPath,
 			Filters: []mygo.FileFilter{
-				{Name: "PNG 图片", Extensions: []string{"png"}},
-				{Name: "JPEG 图片", Extensions: []string{"jpg", "jpeg"}},
-				{Name: "WebP 图片", Extensions: []string{"webp"}},
-				{Name: "PDF 文档", Extensions: []string{"pdf"}},
+				{Name: "PNG", Extensions: []string{"png"}},
+				{Name: "JPEG", Extensions: []string{"jpg", "jpeg"}},
+				{Name: "WebP", Extensions: []string{"webp"}},
+				{Name: "PDF", Extensions: []string{"pdf"}},
 			},
 		})
 		if err != nil || chosen == "" {
@@ -707,11 +868,11 @@ func (a *App) SaveImageQuick(img *image.RGBA, anns []canvas.Annotation) {
 		}
 		if err := os.WriteFile(chosen, res.Data, 0o644); err != nil {
 			slog.Error("cannot save exported image", "path", chosen, "error", err)
-			a.ShowToast("保存失败: " + err.Error())
+			a.ShowToast(a.T("toast.save_failed", err.Error()))
 			return
 		}
 		a.RecordHistory(canvas.RenderFinal(img, anns, style), filepath.Base(chosen))
-		a.ShowToast("已保存 " + filepath.Base(chosen) + " (" + res.SizeStr + ")")
+		a.ShowFileSavedToast(a.T("toast.saved_file", filepath.Base(chosen), res.SizeStr), chosen)
 	}()
 }
 
@@ -722,10 +883,10 @@ func (a *App) CaptureFullscreenNow() {
 		img, _, err := winapi.CapturePrimaryMonitor()
 		if err != nil || img == nil {
 			slog.Error("fullscreen capture failed", "error", err)
-			a.ShowToast("全屏截图失败")
+			a.ShowToast(a.T("toast.fullscreen_failed"))
 			return
 		}
-		a.CopyImageToClipboard(img, "全屏截图")
+		a.CopyImageToClipboard(img, a.T("home.fullscreen"))
 	}()
 }
 
@@ -749,9 +910,9 @@ func (a *App) StartDelayCapture() {
 			a.delayWin.Close()
 		}
 		a.delayWin = mygo.NewWindow(mygo.WindowOptions{
-			Title:         "延时截图",
-			Width:         160,
-			Height:        52,
+			Title:         "PinPix",
+			Width:         136,
+			Height:        48,
 			Frameless:     true,
 			Transparent:   true,
 			AlwaysOnTop:   true,
@@ -766,16 +927,17 @@ func (a *App) StartDelayCapture() {
 				rem := a.delayRemain
 				a.mu.Unlock()
 				ui.Row(c).
-					Size(160, 52).
+					Size(136, 48).
 					Justify(ui.Center).
 					AlignItems(ui.Center).
-					Gap(10).
-					Background(tk.BadgeBg).
-					Border(1.5, tk.Accent).
-					Radius(26).
+					Gap(8).
+					Background(tk.ToolbarBg).
+					Border(1, tk.ToolbarBorder).
+					InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).
+					Radius(24).
 					Children(func() {
-						ui.Icon(c, icons.CaptureDelay).Size(18, 18).TextColor(tk.Accent)
-						ui.Textf(c, "%d 秒后截图", rem).FontSize(13.5).FontWeight(600).TextColor(tk.BadgeText)
+						ui.Icon(c, icons.CaptureDelay).Size(16, 16).TextColor(tk.Accent)
+						ui.Text(c, a.T("delay.countdown", rem)).SingleLine().Font(theme.FontMono).FontSize(14).FontWeight(600).TextColor(tk.ToolbarText)
 					})
 			}),
 		})
@@ -845,7 +1007,7 @@ func (a *App) PinFromClipboard() {
 		a.OpenTextPin(txt)
 		return
 	}
-	a.ShowToast("剪贴板为空，可先复制图片、文字、色值或文件")
+	a.ShowToast(a.T("toast.clipboard_empty"))
 }
 
 // RestoreLastClosedPin re-opens the most recently closed pin (Ctrl+3).
@@ -853,7 +1015,7 @@ func (a *App) RestoreLastClosedPin() {
 	a.mu.Lock()
 	if len(a.closedPins) == 0 {
 		a.mu.Unlock()
-		a.ShowToast("暂无可恢复的历史贴图")
+		a.ShowToast(a.T("toast.no_closed_pin"))
 		return
 	}
 	snap := a.closedPins[len(a.closedPins)-1]

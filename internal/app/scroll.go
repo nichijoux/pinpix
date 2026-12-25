@@ -13,6 +13,7 @@ import (
 
 	"pinpix/internal/icons"
 	"pinpix/internal/stitch"
+	"pinpix/internal/theme"
 	"pinpix/internal/winapi"
 )
 
@@ -56,7 +57,7 @@ func (a *App) StartScrollSession(physRect image.Rectangle, scale float64) {
 	grab, err := winapi.NewScreenGrabber(physRect)
 	if err != nil {
 		slog.Error("cannot start scrolling capture", "error", err)
-		a.ShowToast("无法启动长截图: " + err.Error())
+		a.ShowToast(a.T("scroll.failed", err.Error()))
 		return
 	}
 
@@ -182,13 +183,15 @@ func (s *scrollSession) renderPreview(c *ui.Context) {
 	s.mu.Unlock()
 
 	ui.Column(c).Size(w, h).Padding(10).Gap(8).
-		Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).Radius(tk.RadiusLG).
+		Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).
+		InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).
+		Radius(tk.RadiusXL).
 		Children(func() {
 			ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).WidthPercent(100).Children(func() {
 				ui.Text(c, s.app.T("scroll.live_preview")).FontSize(12).FontWeight(600).TextColor(tk.ToolbarText)
-				ui.Textf(c, "%d × %d", tw, th).FontSize(11).TextColor(tk.Accent)
+				ui.Textf(c, "%d × %d", tw, th).Font(theme.FontMono).FontSize(11).TextColor(tk.Accent)
 			})
-			ui.Box(c).Grow(1).WidthPercent(100).Radius(6).Background(tk.SurfaceSubtle).Clip().
+			ui.Box(c).Grow(1).WidthPercent(100).Radius(7).Background(tk.SurfaceSubtle).Clip().
 				Draw(func(p *ui.Painter, r ui.Rect) {
 					if bmp != nil {
 						p.Image(bmp, r, ui.Contain)
@@ -213,20 +216,24 @@ func (s *scrollSession) renderBar(c *ui.Context) {
 		b := ui.Row(c).Height(28).PaddingX(9).AlignItems(ui.Center).Radius(tk.RadiusSM).
 			Background(ifColor(active, tk.ToolbarActiveBg, ui.Transparent)).
 			Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(lbl).
+			Transition(theme.MotionColorTransition).
 			Children(func() {
-				ui.Text(c, lbl).FontSize(12).FontWeight(ifInt(active, 600, 400)).
+				ui.Text(c, lbl).SingleLine().FontSize(12).FontWeight(ifInt(active, 600, 400)).
 					TextColor(ifColor(active, tk.ToolbarActiveText, tk.ToolbarTextMuted))
 			})
 		if !active && b.Hovered() {
 			b.Background(tk.ToolbarHover)
 		}
+		b.AnimatePose(theme.PressPose(b.Pressed(), false), theme.MotionTap)
 		if b.Clicked() {
 			fn()
 		}
 	}
 
 	ui.Row(c).Size(w, h).PaddingX(8).Gap(4).AlignItems(ui.Center).Justify(ui.Center).
-		Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).Radius(tk.RadiusLG).
+		Background(tk.ToolbarBg).Border(1, tk.ToolbarBorder).
+		InsetShadow(0, 1, 0, 0, tk.ToolbarInnerRim).
+		Radius(tk.RadiusXL).
 		Children(func() {
 			pill(ifStr(auto, s.app.T("scroll.stop_auto"), s.app.T("scroll.start_auto")), auto, func() {
 				s.mu.Lock()
@@ -264,31 +271,46 @@ func (s *scrollSession) renderBar(c *ui.Context) {
 				s.mu.Unlock()
 			})
 
-			ui.Box(c).Size(1, 18).Background(tk.Divider)
+			ui.Box(c).Size(1, 18).Background(tk.ToolbarDivider)
 
-			pinB := ui.Box(c).Size(28, 28).Radius(6).Justify(ui.Center).AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("贴图").Tooltip("贴图").
-				Children(func() { ui.Icon(c, icons.Pin).Size(15, 15).TextColor(tk.TextSecondary) })
+			pinB := ui.Box(c).Size(28, 28).Radius(7).Justify(ui.Center).AlignItems(ui.Center).
+				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.app.T("ov.pin")).Tooltip(s.app.T("ov.pin")).
+				Transition(theme.MotionColorTransition).
+				Children(func() { ui.Icon(c, icons.Pin).Size(15, 15).TextColor(tk.ToolbarText) })
 			if pinB.Hovered() {
-				pinB.Background(tk.SurfaceHover)
+				pinB.Background(tk.ToolbarHover)
 			}
+			pinB.AnimatePose(theme.PressPose(pinB.Pressed(), false), theme.MotionTap)
 			if pinB.Clicked() {
 				s.finish(true)
 			}
 
-			done := ui.Row(c).Height(28).PaddingX(10).Gap(4).AlignItems(ui.Center).Radius(tk.RadiusSM).
-				Background(tk.Accent).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("完成长截图").
+			done := ui.Row(c).Height(28).PaddingX(10).Gap(4).AlignItems(ui.Center).Radius(7).
+				Background(tk.Accent).InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.22)).
+				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.app.T("ov.done")).
+				Transition(theme.MotionColorTransition).
 				Children(func() {
 					ui.Icon(c, icons.Check).Size(13, 13).TextColor(tk.AccentText)
-					ui.Text(c, "完成").FontSize(12).FontWeight(600).TextColor(tk.AccentText)
+					ui.Text(c, s.app.T("ov.done")).SingleLine().FontSize(12).FontWeight(500).TextColor(tk.AccentText)
 				})
+			if done.Pressed() {
+				done.Background(tk.AccentPressed)
+			} else if done.Hovered() {
+				done.Background(tk.AccentHover)
+			}
+			done.AnimatePose(theme.PressPose(done.Pressed(), false), theme.MotionTap)
 			if done.Clicked() {
 				s.finish(false)
 			}
 
-			cls := ui.Box(c).Size(28, 28).Radius(6).Justify(ui.Center).AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("取消").
-				Children(func() { ui.Icon(c, icons.Close).Size(15, 15).TextColor(tk.TextMuted) })
+			cls := ui.Box(c).Size(28, 28).Radius(7).Justify(ui.Center).AlignItems(ui.Center).
+				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.app.T("ov.cancel")).
+				Transition(theme.MotionColorTransition).
+				Children(func() { ui.Icon(c, icons.Close).Size(15, 15).TextColor(tk.ToolbarTextMuted) })
+			if cls.Hovered() {
+				cls.Background(tk.ToolbarHover)
+			}
+			cls.AnimatePose(theme.PressPose(cls.Pressed(), false), theme.MotionTap)
 			if cls.Clicked() {
 				s.close()
 			}
