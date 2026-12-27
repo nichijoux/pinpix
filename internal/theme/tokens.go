@@ -12,8 +12,8 @@ const (
 )
 
 // Tokens defines PinPix's warm ceramic design language fusing Apple DESIGN.md
-// (tonal surface hierarchy, zero chrome shadows, generous 18px squircles, pill CTAs)
-// with Mi Home's calm matte porcelain feel and signature jade-teal accent.
+// (tonal surface hierarchy, zero chrome shadows, generous 18px squircles, pill CTAs,
+// signature Apple Blue accent) with Mi Home's calm matte porcelain feel.
 type Tokens struct {
 	Dark bool
 
@@ -37,7 +37,7 @@ type Tokens struct {
 	TextSecondary ui.Color // Secondary label
 	TextMuted     ui.Color // Tertiary / metadata ink
 
-	// Single Restrained Accent (Mi Home Matte Jade-Teal)
+	// Single Restrained Accent (Apple Ceramic Blue)
 	Accent        ui.Color
 	AccentHover   ui.Color
 	AccentPressed ui.Color
@@ -107,14 +107,14 @@ func Light() Tokens {
 		TextSecondary: ui.Hex("#58585E"),
 		TextMuted:     ui.Hex("#8E8E96"),
 
-		Accent:        ui.Hex("#24AD8B"),
-		AccentHover:   ui.Hex("#1E9B7C"),
-		AccentPressed: ui.Hex("#18876B"),
-		AccentSoft:    ui.RGBA(36, 173, 139, 0.11),
+		Accent:        ui.Hex("#0071E3"),
+		AccentHover:   ui.Hex("#0064C9"),
+		AccentPressed: ui.Hex("#0056AE"),
+		AccentSoft:    ui.RGBA(0, 113, 227, 0.11),
 		AccentText:    ui.Hex("#FFFFFF"),
 
-		Success:      ui.Hex("#24AD8B"),
-		SuccessSoft:  ui.RGBA(36, 173, 139, 0.12),
+		Success:      ui.Hex("#249E6B"),
+		SuccessSoft:  ui.RGBA(36, 158, 107, 0.12),
 		Warning:      ui.Hex("#D9820B"),
 		WarningSoft:  ui.RGBA(217, 130, 11, 0.11),
 		Danger:       ui.Hex("#E0484D"),
@@ -128,8 +128,8 @@ func Light() Tokens {
 		ToolbarText:       ui.Hex("#1D1D1F"),
 		ToolbarTextMuted:  ui.Hex("#58585E"),
 		ToolbarHover:      ui.RGBA(0, 0, 0, 0.055),
-		ToolbarActiveBg:   ui.RGBA(36, 173, 139, 0.13),
-		ToolbarActiveText: ui.Hex("#1E9B7C"),
+		ToolbarActiveBg:   ui.RGBA(0, 113, 227, 0.13),
+		ToolbarActiveText: ui.Hex("#0066CC"),
 		ToolbarDivider:    ui.RGBA(0, 0, 0, 0.075),
 		ToolbarShadow:     ui.RGBA(0, 0, 0, 0.14),
 		BadgeBg:           ui.RGBA(253, 253, 254, 0.96),
@@ -174,14 +174,14 @@ func Dark() Tokens {
 		TextSecondary: ui.Hex("#A8A8B2"),
 		TextMuted:     ui.Hex("#73737C"),
 
-		Accent:        ui.Hex("#32C49E"),
-		AccentHover:   ui.Hex("#42D1AC"),
-		AccentPressed: ui.Hex("#27AE8B"),
-		AccentSoft:    ui.RGBA(50, 196, 158, 0.16),
-		AccentText:    ui.Hex("#0F1715"),
+		Accent:        ui.Hex("#2997FF"),
+		AccentHover:   ui.Hex("#47A7FF"),
+		AccentPressed: ui.Hex("#1684EE"),
+		AccentSoft:    ui.RGBA(41, 151, 255, 0.16),
+		AccentText:    ui.Hex("#FFFFFF"),
 
-		Success:      ui.Hex("#32C49E"),
-		SuccessSoft:  ui.RGBA(50, 196, 158, 0.16),
+		Success:      ui.Hex("#30C48D"),
+		SuccessSoft:  ui.RGBA(48, 196, 141, 0.16),
 		Warning:      ui.Hex("#F5A524"),
 		WarningSoft:  ui.RGBA(245, 165, 36, 0.15),
 		Danger:       ui.Hex("#F26368"),
@@ -195,8 +195,8 @@ func Dark() Tokens {
 		ToolbarText:       ui.Hex("#F5F5F7"),
 		ToolbarTextMuted:  ui.Hex("#A8A8B2"),
 		ToolbarHover:      ui.RGBA(255, 255, 255, 0.085),
-		ToolbarActiveBg:   ui.RGBA(50, 196, 158, 0.20),
-		ToolbarActiveText: ui.Hex("#4CD8B4"),
+		ToolbarActiveBg:   ui.RGBA(41, 151, 255, 0.20),
+		ToolbarActiveText: ui.Hex("#5EB2FF"),
 		ToolbarDivider:    ui.RGBA(255, 255, 255, 0.085),
 		ToolbarShadow:     ui.RGBA(0, 0, 0, 0.42),
 		BadgeBg:           ui.RGBA(26, 26, 30, 0.96),
@@ -265,8 +265,8 @@ func (t Tokens) MyGoTheme() *ui.Theme {
 // AnnotationSwatches are crisp high-contrast markup colors for screenshots.
 var AnnotationSwatches = []ui.Color{
 	ui.Hex("#EF4444"), // Crimson
-	ui.Hex("#24AD8B"), // Mi Jade
-	ui.Hex("#0A7AFF"), // Cobalt
+	ui.Hex("#0071E3"), // Apple Blue
+	ui.Hex("#10B981"), // Emerald
 	ui.Hex("#F59E0B"), // Amber
 	ui.Hex("#6366F1"), // Indigo
 	ui.Hex("#A855F7"), // Violet

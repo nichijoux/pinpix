@@ -75,11 +75,13 @@ func (a *App) hideToastNow() {
 	a.mu.Lock()
 	a.toastSeq++
 	w := a.toastWin
+	a.toastWin = nil
 	a.toastActionLabel = ""
 	a.toastActionFn = nil
 	a.mu.Unlock()
 	if w != nil && !w.IsDestroyed() {
-		w.Hide()
+		w.Close()
+		a.scheduleMemoryTrim()
 	}
 }
 

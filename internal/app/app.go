@@ -306,7 +306,7 @@ func (a *App) SetLanguageForTest(lang string) {
 // opening the control panel, and registers global hotkeys.
 func (a *App) Run() error {
 	mygo.App.SetName("PinPix")
-	mygo.App.SetVersion("1.0.0")
+	mygo.App.SetVersion("1.1.0")
 
 	// Let the running instance handle repeated launches before creating any
 	// windows, tray icons, or global shortcuts in this process.
@@ -371,14 +371,15 @@ func (a *App) recomputeTheme() {
 }
 
 func (a *App) invalidateAllWindows() {
-	if a.panelWin != nil && !a.panelWin.IsDestroyed() {
-		a.panelWin.Invalidate()
-	}
 	a.mu.Lock()
+	panelWin := a.panelWin
 	pins := append([]*PinWindow(nil), a.pins...)
 	menuWin := a.pinMenuWin
 	trayMenu := a.trayMenuWin
 	a.mu.Unlock()
+	if panelWin != nil && !panelWin.IsDestroyed() {
+		panelWin.Invalidate()
+	}
 	for _, p := range pins {
 		if p != nil && p.win != nil && !p.win.IsDestroyed() {
 			p.win.Invalidate()
@@ -611,6 +612,15 @@ func (a *App) ShowToastWithAction(msg, actionLabel string, onAction func()) {
 				Content:       ui.View(a.renderToast),
 			})
 			w.SetContentProtection(true)
+			toastWin := w
+			w.OnClose(func(_ *mygo.CloseEvent) {
+				a.mu.Lock()
+				if a.toastWin == toastWin {
+					a.toastWin = nil
+				}
+				a.mu.Unlock()
+				a.scheduleMemoryTrim()
+			})
 			a.mu.Lock()
 			a.toastWin = w
 			a.mu.Unlock()
@@ -633,10 +643,12 @@ func (a *App) ShowToastWithAction(msg, actionLabel string, onAction func()) {
 				if still {
 					a.toastActionLabel = ""
 					a.toastActionFn = nil
+					a.toastWin = nil
 				}
 				a.mu.Unlock()
 				if still && win != nil && !win.IsDestroyed() {
-					win.Hide()
+					win.Close()
+					a.scheduleMemoryTrim()
 				}
 			})
 		})
@@ -667,9 +679,10 @@ func (a *App) RecordHistory(img *image.RGBA, title string) {
 			}
 			a.history = append(a.history[:i], a.history[i+1:]...)
 			a.history = append([]HistoryEntry{existing}, a.history...)
+			panelWin := a.panelWin
 			a.mu.Unlock()
-			if a.panelWin != nil && !a.panelWin.IsDestroyed() {
-				a.panelWin.Invalidate()
+			if panelWin != nil && !panelWin.IsDestroyed() {
+				panelWin.Invalidate()
 			}
 			return
 		}
@@ -703,10 +716,11 @@ func (a *App) RecordHistory(img *image.RGBA, title string) {
 			break
 		}
 	}
+	panelWin := a.panelWin
 	a.mu.Unlock()
 
-	if a.panelWin != nil && !a.panelWin.IsDestroyed() {
-		a.panelWin.Invalidate()
+	if panelWin != nil && !panelWin.IsDestroyed() {
+		panelWin.Invalidate()
 	}
 }
 
@@ -719,9 +733,10 @@ func (a *App) DeleteHistoryEntry(id int) {
 			break
 		}
 	}
+	panelWin := a.panelWin
 	a.mu.Unlock()
-	if a.panelWin != nil && !a.panelWin.IsDestroyed() {
-		a.panelWin.Invalidate()
+	if panelWin != nil && !panelWin.IsDestroyed() {
+		panelWin.Invalidate()
 	}
 }
 
@@ -1065,7 +1080,9 @@ func (a *App) scheduleMemoryTrim() {
 	}
 	a.trayTrimTimer = time.AfterFunc(4*time.Second, func() {
 		a.mu.Lock()
-		idle := a.activeOverlay == nil && a.activeScroll == nil && a.activeRecord == nil && len(a.pins) == 0 && (a.panelWin == nil || a.panelWin.IsDestroyed() || !a.panelWin.IsVisible())
+		idle := a.activeOverlay == nil && a.activeScroll == nil && a.activeRecord == nil && len(a.pins) == 0 &&
+			(a.panelWin == nil || a.panelWin.IsDestroyed() || !a.panelWin.IsVisible()) &&
+			(a.toastWin == nil || a.toastWin.IsDestroyed() || !a.toastWin.IsVisible())
 		a.mu.Unlock()
 		if idle {
 			runtime.GC()

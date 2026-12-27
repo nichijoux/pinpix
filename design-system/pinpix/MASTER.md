@@ -3,7 +3,7 @@
 > **Single Source of Truth**: `internal/theme/tokens.go`, `internal/theme/motion.go`, `internal/app/ui_kit.go`.
 
 ## 1. Philosophy
-- **Reference Baseline**: `awesome-design-md/apple` (`DESIGN.md` — tonal surface separation, zero chrome shadows/bevels, 18px squircles, full-pill CTAs, `scale(0.96)` tactile press) fused with **Mi Home (米家)** warm matte porcelain cards, circular soft-tinted icon medallions, generous breathing room, and jade-teal accent.
+- **Reference Baseline**: `awesome-design-md/apple` (`DESIGN.md` — tonal surface separation, zero chrome shadows/bevels, 18px squircles, full-pill CTAs, `#0071E3`/`#2997FF` blue accent, `scale(0.96)` tactile press) fused with **Mi Home (米家)** warm matte porcelain cards, circular soft-tinted icon medallions, and generous breathing room.
 - **Anti-Plastic Rule**: Main window cards, buttons, icon wells, keycaps, switches, and segmented controls use **0 drop shadows, 0 glossy inner bevels, and 0 hard borders at rest**. Hierarchy comes from calm tonal surface contrast alone.
 
 ## 2. Surfaces & Color Tokens
@@ -19,7 +19,7 @@
 | `Text` | `#1D1D1F` | `#F5F5F7` | Primary ink |
 | `TextSecondary` | `#58585E` | `#A8A8B2` | Secondary label |
 | `TextMuted` | `#8E8E96` | `#73737C` | Metadata & tertiary ink |
-| `Accent` | `#24AD8B` | `#32C49E` | Single Mi Home matte jade-teal accent |
+| `Accent` | `#0071E3` | `#2997FF` | Single Apple ceramic blue accent |
 | `Warning` | `#D9820B` | `#F5A524` | Pass-through / pause states |
 | `Danger` | `#E0484D` | `#F26368` | Destructive actions & recording state |
 

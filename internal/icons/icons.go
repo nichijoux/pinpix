@@ -120,7 +120,7 @@ var (
 	Globe       = mustSVG(`<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14.5 14.5 0 0 1 0 18M12 3a14.5 14.5 0 0 0 0 18"/>`)
 )
 
-// AppIconPNG procedurally generates PinPix's crisp Swiss Cobalt-Indigo brand icon
+// AppIconPNG procedurally generates PinPix's ceramic Apple-Blue brand icon
 // (rounded squircle + 4-corner viewfinder aperture + central pin dot) using straight-alpha NRGBA.
 func AppIconPNG(size int) []byte {
 	if size < 16 {
@@ -133,7 +133,7 @@ func AppIconPNG(size int) []byte {
 	pad := fs * 0.06
 	inner := fs/2 - pad
 
-	// Matte Mi Home Jade-Teal ceramic squircle (#32C49E -> #1E9B7C)
+	// Matte Apple Ceramic Blue squircle (#2997FF -> #0066CC)
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
 			px := float64(x) + 0.5
@@ -144,9 +144,9 @@ func AppIconPNG(size int) []byte {
 			}
 			alpha := clamp01(0.5 - d)
 			t := clamp01(py / fs)
-			r := lerp(50, 28, t)
-			g := lerp(196, 152, t)
-			b := lerp(158, 122, t)
+			r := lerp(41, 0, t)
+			g := lerp(151, 102, t)
+			b := lerp(255, 204, t)
 
 			// Draw clean white 4-corner viewfinder aperture + central precision pin dot
 			nx := (px - cx) / (fs * 0.32)

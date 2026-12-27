@@ -67,13 +67,11 @@ func (a *App) ShowPanel(tab int) {
 		win.OnClose(func(e *mygo.CloseEvent) {
 			a.stopHotkeyRecording(true)
 			a.mu.Lock()
-			quitting := a.quitting
-			a.mu.Unlock()
-			if !quitting {
-				e.PreventDefault()
-				win.Hide()
-				a.scheduleMemoryTrim()
+			if a.panelWin == win {
+				a.panelWin = nil
 			}
+			a.mu.Unlock()
+			a.scheduleMemoryTrim()
 		})
 
 		a.mu.Lock()
@@ -325,14 +323,22 @@ func (a *App) renderSidebarNav(c *ui.Context, tk theme.Tokens, activeTab int) {
 		})
 }
 
-// hidePanelAnd hides the control panel cleanly before starting an on-screen capture
-// so the panel itself never obstructs the desktop snapshot.
-func (a *App) hidePanelAnd(fn func()) {
+func (a *App) panelWindow() *mygo.Window {
 	a.mu.Lock()
 	w := a.panelWin
 	a.mu.Unlock()
-	if w != nil && !w.IsDestroyed() && w.IsVisible() {
-		w.Hide()
+	if w != nil && w.IsDestroyed() {
+		return nil
+	}
+	return w
+}
+
+// hidePanelAnd closes the control panel cleanly before starting an on-screen capture
+// so the panel itself never obstructs the desktop snapshot or stays resident hidden.
+func (a *App) hidePanelAnd(fn func()) {
+	w := a.panelWindow()
+	if w != nil && w.IsVisible() {
+		w.Close()
 		time.AfterFunc(120*time.Millisecond, func() {
 			mygo.RunOnMain(fn)
 		})

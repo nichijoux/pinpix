@@ -12,7 +12,7 @@ import (
 	"pinpix/internal/updater"
 )
 
-const appVersionFallback = "1.0.0"
+const appVersionFallback = "1.1.0"
 
 // UpdateState tracks live update checking and downloading state for the UI & tray.
 type UpdateState struct {

@@ -102,7 +102,7 @@ func uiSettingRow(c *ui.Context, tk theme.Tokens, title, meta string, monoMeta b
 		})
 }
 
-// uiPrimaryBtn renders an Apple-grammar full-pill CTA in matte Mi Home Jade (zero border, zero bevel).
+// uiPrimaryBtn renders an Apple-grammar full-pill CTA in ceramic blue (zero border, zero bevel).
 func uiPrimaryBtn(c *ui.Context, tk theme.Tokens, ic *ui.SVG, label string, disabled bool) bool {
 	bg := tk.Accent
 	fg := tk.AccentText
@@ -254,7 +254,7 @@ func uiIconWell(c *ui.Context, tk theme.Tokens, ic *ui.SVG, boxSize, iconSize fl
 		})
 }
 
-// uiBrandMark renders the PinPix aperture emblem on a calm matte jade squircle.
+// uiBrandMark renders the PinPix aperture emblem on a calm ceramic blue squircle.
 func uiBrandMark(c *ui.Context, tk theme.Tokens, boxSize, iconSize float32) {
 	ui.Box(c).
 		Size(boxSize, boxSize).

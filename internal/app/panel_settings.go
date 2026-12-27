@@ -176,9 +176,10 @@ func (a *App) renderGeneralView(c *ui.Context, tk theme.Tokens) {
 }
 
 func (a *App) pickSaveDirectory() {
+	parent := a.panelWindow()
 	go func() {
 		dirs, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent:            a.panelWin,
+			Parent:            parent,
 			Title:             a.T("gen.choose_save_dir"),
 			DefaultPath:       a.settings.SaveDir,
 			Directory:         true,
@@ -198,9 +199,10 @@ func (a *App) pickSaveDirectory() {
 }
 
 func (a *App) pickSyncDirectory() {
+	parent := a.panelWindow()
 	go func() {
 		dirs, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent:            a.panelWin,
+			Parent:            parent,
 			Title:             a.T("gen.choose_sync_dir"),
 			DefaultPath:       a.settings.SyncPath,
 			Directory:         true,
@@ -220,9 +222,10 @@ func (a *App) pickSyncDirectory() {
 }
 
 func (a *App) exportConfigFile() {
+	parent := a.panelWindow()
 	go func() {
 		dst, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-			Parent:      a.panelWin,
+			Parent:      parent,
 			Title:       a.T("gen.export_cfg_title"),
 			DefaultPath: "pinpix-settings.json",
 			Filters:     []mygo.FileFilter{{Name: "JSON", Extensions: []string{"json"}}},
@@ -239,9 +242,10 @@ func (a *App) exportConfigFile() {
 }
 
 func (a *App) importConfigFile() {
+	parent := a.panelWindow()
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent:  a.panelWin,
+			Parent:  parent,
 			Title:   a.T("gen.import_cfg_title"),
 			Filters: []mygo.FileFilter{{Name: "JSON", Extensions: []string{"json"}}},
 		})

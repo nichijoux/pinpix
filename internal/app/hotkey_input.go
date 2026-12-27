@@ -117,11 +117,12 @@ func (a *App) startHotkeyRecording(id string, target *string) {
 }
 
 func (a *App) stopHotkeyRecording(restoreHotkeys bool) {
+	wasRecording := a.recordingHotkeyID != "" || a.recordingTarget != nil
 	a.recordingHotkeyID = ""
 	a.recordingTarget = nil
 	a.recordingPreview = ""
 	a.recordingHint = ""
-	if restoreHotkeys {
+	if restoreHotkeys && wasRecording {
 		a.registerHotkeys()
 	}
 }
