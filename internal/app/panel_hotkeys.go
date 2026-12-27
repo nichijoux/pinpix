@@ -40,14 +40,14 @@ func (a *App) renderHotkeysView(c *ui.Context, tk theme.Tokens) {
 			item := r
 			ui.Row(c).
 				WidthPercent(100).
-				Padding(10, 14).
+				Padding(12, 18).
 				Gap(12).
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween).
 				Children(func() {
-					ui.Row(c).Gap(10).AlignItems(ui.Center).Grow(1).Shrink(1).Children(func() {
-						uiIconWell(c, tk, item.icon, 26, 13.5, false)
-						ui.Text(c, item.label).SingleLine().FontSize(13).FontWeight(500).TextColor(tk.Text)
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Grow(1).Shrink(1).Children(func() {
+						uiIconWell(c, tk, item.icon, 32, 14.5, false)
+						ui.Text(c, item.label).SingleLine().FontSize(13.5).FontWeight(500).TextColor(tk.Text)
 					})
 					a.renderHotkeyRecorder(c, tk, item.id, item.label, item.target)
 				})

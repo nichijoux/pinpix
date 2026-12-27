@@ -133,7 +133,7 @@ func AppIconPNG(size int) []byte {
 	pad := fs * 0.06
 	inner := fs/2 - pad
 
-	// Apple macOS System Blue gradient (#3395FF -> #0066E6)
+	// Matte Mi Home Jade-Teal ceramic squircle (#32C49E -> #1E9B7C)
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
 			px := float64(x) + 0.5
@@ -144,9 +144,9 @@ func AppIconPNG(size int) []byte {
 			}
 			alpha := clamp01(0.5 - d)
 			t := clamp01(py / fs)
-			r := lerp(45, 0, t)
-			g := lerp(150, 102, t)
-			b := lerp(255, 232, t)
+			r := lerp(50, 28, t)
+			g := lerp(196, 152, t)
+			b := lerp(158, 122, t)
 
 			// Draw clean white 4-corner viewfinder aperture + central precision pin dot
 			nx := (px - cx) / (fs * 0.32)

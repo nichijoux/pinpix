@@ -17,12 +17,12 @@ func (a *App) renderQuickStartView(c *ui.Context, tk theme.Tokens) {
 
 	uiViewHeader(c, tk, a.T("home.section_capture"), nil)
 
-	// 1. Compact 2×2 primary command grid (clean keycap spacing at any window width)
-	ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
+	// 1. Mi Home ceramic 2×2 command cards (borderless matte porcelain, circular icon wells)
+	ui.Column(c).WidthPercent(100).Gap(12).Children(func() {
 		ui.Grid(c).
 			WidthPercent(100).
 			ColumnTracks(ui.Fr(1), ui.Fr(1)).
-			Gap(8).
+			Gap(12).
 			Children(func() {
 				a.renderPrimaryCommandTile(c, tk, icons.CaptureRect, a.T("home.capture_rect"), hk.Capture, true, func() {
 					a.hidePanelAnd(func() { a.StartCapture(canvas.ShapeRect) })
@@ -38,12 +38,10 @@ func (a *App) renderQuickStartView(c *ui.Context, tk theme.Tokens) {
 				})
 			})
 
-		// Compact secondary utilities strip
+		// Borderless secondary utilities strip
 		ui.Row(c).
 			WidthPercent(100).
 			Background(tk.Surface).
-			Border(1, tk.Border).
-			InsetShadow(0, 1, 0, 0, tk.InnerRim).
 			Radius(tk.RadiusLG).
 			Clip().
 			Dividers(1, tk.Divider).
@@ -63,34 +61,35 @@ func (a *App) renderQuickStartView(c *ui.Context, tk theme.Tokens) {
 			})
 	})
 
-	// 2. Active screen pins strip (always exposes click-through recovery & bulk close)
+	// 2. Active screen pins strip (tonal wash for pass-through warning, zero harsh borders)
 	if totalPins, passthroughPins := a.ActivePinStats(); totalPins > 0 {
+		barBg := tk.Surface
+		if passthroughPins > 0 {
+			barBg = tk.WarningSoft
+		}
 		ui.Row(c).
 			Key("active-pins-bar").
 			WidthPercent(100).
-			Padding(9, 12).
-			Gap(10).
+			Padding(12, 16).
+			Gap(12).
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
 			Radius(tk.RadiusLG).
-			Background(tk.Surface).
-			Border(1, ifColor(passthroughPins > 0, tk.Warning.Alpha(0.55), tk.Border)).
-			InsetShadow(0, 1, 0, 0, tk.InnerRim).
-			Shadow(0, 1, 3, 0, tk.CardShadow).
+			Background(barBg).
 			Transition(theme.MotionCollapseTransition).
 			Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Shrink(1).Children(func() {
-					ui.Icon(c, icons.Pin).Size(14, 14).TextColor(ifColor(passthroughPins > 0, tk.Warning, tk.Accent))
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Grow(1).Shrink(1).Children(func() {
+					uiIconWell(c, tk, icons.Pin, 30, 14, passthroughPins == 0)
 					ui.Text(c, a.T("home.active_pins", totalPins)).
 						SingleLine().
-						FontSize(12.5).
+						FontSize(13).
 						FontWeight(500).
 						TextColor(tk.Text)
 					if passthroughPins > 0 {
-						uiBadgePill(c, tk.WarningSoft, tk.Warning, a.T("home.passthrough_badge", passthroughPins), false)
+						uiBadgePill(c, tk.Surface, tk.Warning, a.T("home.passthrough_badge", passthroughPins), false)
 					}
 				})
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					if passthroughPins > 0 {
 						if uiPrimaryBtn(c, tk, icons.Ghost, a.T("home.disable_passthrough"), false) {
 							a.DisableAllClickThrough()
@@ -103,12 +102,12 @@ func (a *App) renderQuickStartView(c *ui.Context, tk theme.Tokens) {
 			})
 	}
 
-	// 3. Recent captures gallery (front-and-center)
+	// 3. Recent captures gallery
 	a.mu.Lock()
 	hist := append([]HistoryEntry(nil), a.history...)
 	a.mu.Unlock()
 
-	ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
+	ui.Column(c).WidthPercent(100).Gap(12).Children(func() {
 		uiSectionHeader(c, tk, a.T("home.recent_captures", len(hist)), func() {
 			if len(hist) > 0 && uiGhostBtn(c, tk, icons.Trash, a.T("home.clear")) {
 				a.mu.Lock()
@@ -120,15 +119,14 @@ func (a *App) renderQuickStartView(c *ui.Context, tk theme.Tokens) {
 		if len(hist) == 0 {
 			ui.Column(c).
 				WidthPercent(100).
-				Padding(32, 20).
+				Padding(36, 20).
 				Gap(10).
 				AlignItems(ui.Center).
 				Justify(ui.Center).
-				Radius(tk.RadiusLG).
+				Radius(tk.RadiusXL).
 				Background(tk.Surface).
-				Border(1, tk.Border).
 				Children(func() {
-					ui.Icon(c, icons.EmptyHistoryIllust).Size(72, 48).TextColor(tk.TextMuted.Alpha(0.65))
+					ui.Icon(c, icons.EmptyHistoryIllust).Size(72, 48).TextColor(tk.TextMuted.Alpha(0.55))
 					ui.Text(c, a.T("home.empty_hint", hk.Capture)).
 						FontSize(12.5).
 						TextColor(tk.TextMuted)
@@ -139,7 +137,7 @@ func (a *App) renderQuickStartView(c *ui.Context, tk theme.Tokens) {
 		ui.Grid(c).
 			WidthPercent(100).
 			ColumnTracks(ui.Fr(1), ui.Fr(1)).
-			Gap(12).
+			Gap(14).
 			Children(func() {
 				for _, entry := range hist {
 					item := entry
@@ -150,35 +148,25 @@ func (a *App) renderQuickStartView(c *ui.Context, tk theme.Tokens) {
 }
 
 func (a *App) renderPrimaryCommandTile(c *ui.Context, tk theme.Tokens, ic *ui.SVG, title, shortcut string, accent bool, onClick func()) {
-	bg := tk.Surface
-	bdr := tk.Border
-	if accent {
-		bdr = tk.Accent.Alpha(ifFloat(tk.Dark, 0.36, 0.28))
-	}
-
 	tile := ui.ButtonBase(c).
 		WidthPercent(100).
-		Height(48).
-		PaddingX(12).
-		Gap(10).
+		Height(62).
+		PaddingX(16).
 		Justify(ui.SpaceBetween).
 		AlignItems(ui.Center).
-		Radius(tk.RadiusLG).
-		Background(bg).
-		Border(1, bdr).
-		InsetShadow(0, 1, 0, 0, tk.InnerRim).
-		Shadow(0, 1, 3, 0, tk.CardShadow).
+		Radius(tk.RadiusXL).
+		Background(tk.Surface).
 		Cursor(ui.CursorPointer).
 		Label(title).
 		Transition(theme.MotionColorTransition).
 		Children(func() {
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-				ui.Row(c).Gap(10).AlignItems(ui.Center).Grow(1).Shrink(1).Children(func() {
-					uiIconWell(c, tk, ic, 28, 14, accent)
+			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Children(func() {
+				ui.Row(c).Gap(12).AlignItems(ui.Center).Grow(1).Shrink(1).Children(func() {
+					uiIconWell(c, tk, ic, 36, 16, accent)
 					ui.Text(c, title).
 						SingleLine().
 						Ellipsis("…").
-						FontSize(13).
+						FontSize(13.5).
 						FontWeight(600).
 						TextColor(tk.Text)
 				})
@@ -189,7 +177,7 @@ func (a *App) renderPrimaryCommandTile(c *ui.Context, tk theme.Tokens, ic *ui.SV
 	if tile.Pressed() {
 		tile.Background(tk.SurfacePressed)
 	} else if tile.Hovered() {
-		tile.Background(tk.SurfaceHover).BorderColor(ifColor(accent, tk.Accent.Alpha(0.6), tk.BorderStrong))
+		tile.Background(ifColor(tk.Dark, tk.SurfaceElev, ui.Hex("#FAFAFC")))
 	}
 	tile.AnimatePose(theme.LiftPose(tile.Hovered(), tile.Pressed()), theme.MotionTap)
 	if tile.Clicked() && onClick != nil {
@@ -200,9 +188,9 @@ func (a *App) renderPrimaryCommandTile(c *ui.Context, tk theme.Tokens, ic *ui.SV
 func (a *App) renderUtilityTile(c *ui.Context, tk theme.Tokens, ic *ui.SVG, label, shortcut string, onClick func()) {
 	tile := ui.ButtonBase(c).
 		Grow(1).
-		Height(34).
+		Height(40).
 		PaddingX(10).
-		Gap(6).
+		Gap(7).
 		Justify(ui.Center).
 		AlignItems(ui.Center).
 		Cursor(ui.CursorPointer).
@@ -210,8 +198,8 @@ func (a *App) renderUtilityTile(c *ui.Context, tk theme.Tokens, ic *ui.SVG, labe
 		Tooltip(shortcut).
 		Transition(theme.MotionColorTransition).
 		Children(func() {
-			ui.Icon(c, ic).Size(13.5, 13.5).TextColor(tk.TextSecondary)
-			ui.Text(c, label).SingleLine().FontSize(12).FontWeight(500).TextColor(tk.Text)
+			ui.Icon(c, ic).Size(14, 14).TextColor(tk.TextSecondary)
+			ui.Text(c, label).SingleLine().FontSize(12.5).FontWeight(500).TextColor(tk.Text)
 		})
 	if tile.Pressed() {
 		tile.Background(tk.SurfacePressed)
@@ -242,24 +230,22 @@ func (a *App) renderHistoryCard(c *ui.Context, tk theme.Tokens, item HistoryEntr
 	ui.Column(c).
 		Key(item.ID).
 		Background(tk.Surface).
-		Border(1, tk.Border).
-		InsetShadow(0, 1, 0, 0, tk.InnerRim).
-		Shadow(0, 1, 3, 0, tk.CardShadow).
-		Radius(tk.RadiusLG).
+		Radius(tk.RadiusXL).
+		Padding(10).
+		Gap(10).
 		Clip().
 		Transition(ui.ElementTransition{
 			Animation: &theme.MotionSurface,
 			Position:  true,
 		}).
 		Children(func() {
-			// Preview stage: click pins immediately, drag drops PNG file into other apps
+			// Framed matte inner preview stage (Mi Home card-inside-card breathing margin)
 			stage := ui.ButtonBase(c).
 				WidthPercent(100).
-				Height(104).
+				Height(106).
 				Padding(8).
+				Radius(tk.RadiusMD).
 				Background(tk.SurfaceSubtle).
-				BorderWidth(0, 0, 1, 0).
-				BorderColor(tk.Divider).
 				Cursor(ui.CursorPointer).
 				Label(a.T("home.pin_item_label", item.Title)).
 				Tooltip(a.T("home.click_to_pin")).
@@ -279,22 +265,22 @@ func (a *App) renderHistoryCard(c *ui.Context, tk theme.Tokens, item HistoryEntr
 				}
 			}
 
-			// Compact card footer
-			ui.Column(c).Padding(9, 10).Gap(7).Children(func() {
+			// Clean metadata & borderless pill actions
+			ui.Column(c).PaddingX(4).Gap(8).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 					ui.Text(c, item.Title).
 						Grow(1).
 						Shrink(1).
 						SingleLine().
 						Ellipsis("…").
-						FontSize(12).
+						FontSize(12.5).
 						FontWeight(500).
 						TextColor(tk.Text)
 					meta := fmt.Sprintf("%d×%d · %s", item.Width, item.Height, item.CapturedAt.Format("15:04"))
 					ui.Text(c, meta).
 						SingleLine().
 						Font(theme.FontMono).
-						FontSize(10).
+						FontSize(10.5).
 						TextColor(tk.TextMuted)
 				})
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
@@ -334,11 +320,10 @@ func (a *App) renderHistoryCard(c *ui.Context, tk theme.Tokens, item HistoryEntr
 func uiHistoryActionPill(c *ui.Context, tk theme.Tokens, ic *ui.SVG, label string) bool {
 	btn := ui.ButtonBase(c).
 		Height(24).
-		PaddingX(7).
+		PaddingX(8).
 		Gap(4).
-		Radius(tk.RadiusSM).
+		Radius(tk.RadiusPill).
 		Background(tk.SurfaceSubtle).
-		Border(1, tk.Border).
 		Cursor(ui.CursorPointer).
 		Label(label).
 		Transition(theme.MotionColorTransition).
@@ -347,7 +332,7 @@ func uiHistoryActionPill(c *ui.Context, tk theme.Tokens, ic *ui.SVG, label strin
 			ui.Text(c, label).SingleLine().FontSize(11).FontWeight(500).TextColor(tk.Text)
 		})
 	if btn.Hovered() {
-		btn.Background(tk.SurfaceHover).BorderColor(tk.BorderStrong)
+		btn.Background(tk.SurfaceHover)
 	}
 	btn.AnimatePose(theme.PressPose(btn.Pressed(), false), theme.MotionTap)
 	return btn.Clicked()
@@ -357,9 +342,8 @@ func uiHistoryIconBtn(c *ui.Context, tk theme.Tokens, ic *ui.SVG, label string, 
 	iconCol := tk.TextSecondary
 	btn := ui.ButtonBase(c).
 		Size(24, 24).
-		Radius(tk.RadiusSM).
+		Radius(tk.RadiusPill).
 		Background(tk.SurfaceSubtle).
-		Border(1, tk.Border).
 		Cursor(ui.CursorPointer).
 		Label(label).
 		Tooltip(label).
@@ -369,9 +353,9 @@ func uiHistoryIconBtn(c *ui.Context, tk theme.Tokens, ic *ui.SVG, label string, 
 		})
 	if btn.Hovered() {
 		if danger {
-			btn.Background(tk.DangerSoft).BorderColor(tk.Danger.Alpha(0.4))
+			btn.Background(tk.DangerSoft)
 		} else {
-			btn.Background(tk.SurfaceHover).BorderColor(tk.BorderStrong)
+			btn.Background(tk.SurfaceHover)
 		}
 	}
 	btn.AnimatePose(theme.PressPose(btn.Pressed(), false), theme.MotionTap)

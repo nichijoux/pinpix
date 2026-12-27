@@ -177,29 +177,27 @@ func (a *App) handleHotkeyRecorderEvent(ev ui.InputEvent) bool {
 	return false
 }
 
-// renderHotkeyRecorder renders a click-to-record keyboard shortcut field
-// with monospace keycaps and a high-contrast Cobalt recording state.
+// renderHotkeyRecorder renders a borderless matte click-to-record shortcut pill
+// that reveals an Accent ring only while actively recording.
 func (a *App) renderHotkeyRecorder(c *ui.Context, tk theme.Tokens, id, label string, target *string) {
 	recording := a.recordingHotkeyID == id
 	bg := tk.SurfaceSubtle
-	bdr := tk.Border
-	bdrW := float32(1)
+	bdr := ui.Transparent
 	if recording {
 		bg = tk.AccentSoft
 		bdr = tk.Accent
-		bdrW = 1.5
 	}
 
 	box := ui.Row(c).
 		Width(uiControlWidth).
-		Height(30).
-		PaddingX(10).
+		Height(34).
+		PaddingX(12).
 		Gap(8).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Radius(tk.RadiusMD).
 		Background(bg).
-		Border(bdrW, bdr).
+		Border(1.5, bdr).
 		Focusable().
 		Cursor(ui.CursorPointer).
 		Role(ui.RoleButton).
@@ -227,11 +225,10 @@ func (a *App) renderHotkeyRecorder(c *ui.Context, tk theme.Tokens, id, label str
 				}
 				ui.Row(c).
 					Height(20).
-					PaddingX(5).
+					PaddingX(6).
 					AlignItems(ui.Center).
-					Radius(tk.RadiusXS).
+					Radius(tk.RadiusPill).
 					Background(tk.SurfaceElev).
-					Border(1, tk.BorderStrong).
 					Children(func() {
 						ui.Text(c, a.T("hk.esc_cancel")).SingleLine().Font(theme.FontMono).FontSize(10).TextColor(tk.TextMuted)
 					})
@@ -242,15 +239,15 @@ func (a *App) renderHotkeyRecorder(c *ui.Context, tk theme.Tokens, id, label str
 			if val == "" {
 				ui.Text(c, a.T("hk.click_to_record")).Grow(1).SingleLine().FontSize(12).TextColor(tk.TextMuted)
 			} else {
-				uiKeycap(c, tk, val)
-				ui.Text(c, a.T("hk.click_to_edit")).SingleLine().FontSize(11).TextColor(tk.TextMuted)
+				uiKeycapBg(c, tk, val, tk.SurfaceElev)
+				ui.Text(c, a.T("hk.click_to_edit")).SingleLine().FontSize(11.5).TextColor(tk.TextMuted)
 			}
 		})
 
 	if recording {
 		box.AutoFocus()
 	} else if box.Hovered() {
-		box.Background(tk.SurfaceElev).BorderColor(tk.BorderStrong)
+		box.Background(tk.SurfaceHover)
 	}
 	box.AnimatePose(theme.PressPose(box.Pressed(), false), theme.MotionTap)
 	if box.Clicked() {

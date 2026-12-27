@@ -68,7 +68,7 @@ func (a *App) renderAIView(c *ui.Context, tk theme.Tokens) {
 			})
 
 			// PP-OCRv6 model row
-			ui.Column(c).WidthPercent(100).Padding(11, 14).Gap(8).Children(func() {
+			ui.Column(c).WidthPercent(100).Padding(14, 18).Gap(8).Children(func() {
 				statusSub := a.T("ai.ppocr_not_ready")
 				statusCol := tk.TextMuted
 				if downloading {
@@ -84,7 +84,7 @@ func (a *App) renderAIView(c *ui.Context, tk theme.Tokens) {
 
 				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
 					ui.Column(c).Grow(1).Shrink(1).Gap(2).Children(func() {
-						ui.Text(c, a.T("ai.ppocr_title")).SingleLine().FontSize(13).FontWeight(500).TextColor(tk.Text)
+						ui.Text(c, a.T("ai.ppocr_title")).SingleLine().FontSize(13.5).FontWeight(500).TextColor(tk.Text)
 						ui.Text(c, statusSub).SingleLine().Ellipsis("…").FontSize(11.5).TextColor(statusCol)
 					})
 					if downloading {
@@ -200,13 +200,13 @@ func (a *App) renderAIView(c *ui.Context, tk theme.Tokens) {
 
 			ui.Row(c).
 				WidthPercent(100).
-				Padding(11, 14).
-				Gap(14).
+				Padding(14, 18).
+				Gap(16).
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween).
 				Children(func() {
 					ui.Column(c).Grow(1).Shrink(1).Gap(2).Children(func() {
-						ui.Text(c, a.T("ai.remote_models")).SingleLine().FontSize(13).FontWeight(500).TextColor(tk.Text)
+						ui.Text(c, a.T("ai.remote_models")).SingleLine().FontSize(13.5).FontWeight(500).TextColor(tk.Text)
 						if remoteMeta != "" {
 							ui.Text(c, remoteMeta).FontSize(11.5).TextColor(remoteCol)
 						}

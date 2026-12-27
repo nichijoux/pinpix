@@ -47,16 +47,16 @@ func (a *App) ShowPanel(tab int) {
 			return
 		}
 
-		bgHex := "#F4F4F6"
+		bgHex := "#F5F5F7"
 		if a.darkMode {
-			bgHex = "#111214"
+			bgHex = "#121214"
 		}
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "PinPix",
-			Width:           880,
-			Height:          580,
-			MinWidth:        740,
-			MinHeight:       480,
+			Width:           900,
+			Height:          600,
+			MinWidth:        760,
+			MinHeight:       500,
 			TitleBarStyle:   mygo.TitleBarHidden,
 			TitleBarHeight:  38,
 			BackgroundColor: bgHex,
@@ -139,8 +139,8 @@ func (a *App) renderPanel(c *ui.Context) {
 				scroller.Children(func() {
 					ui.Column(c).
 						WidthPercent(100).
-						Padding(topPad, 22, 24, 22).
-						Gap(16).
+						Padding(topPad, 26, 28, 26).
+						Gap(18).
 						Children(func() {
 							switch activeTab {
 							case tabGeneral:
@@ -181,26 +181,24 @@ func (a *App) renderSidebarNav(c *ui.Context, tk theme.Tokens, activeTab int) {
 	}
 
 	ui.Column(c).
-		Width(176).
+		Width(184).
 		HeightPercent(100).
 		Background(tk.SidebarBg).
-		BorderWidth(0, 1, 0, 0).
-		BorderColor(tk.Border).
 		Children(func() {
 			// Brand lockup in window-drag title region
 			ui.Row(c).
-				Padding(topInset, 14, 16, 14).
+				Padding(topInset, 16, 18, 16).
 				Gap(10).
 				AlignItems(ui.Center).
 				DragWindow().
 				Children(func() {
-					uiBrandMark(c, tk, 26, 15)
+					uiBrandMark(c, tk, 28, 16)
 					ui.Column(c).Gap(1).Children(func() {
 						ui.Text(c, "PinPix").
 							SingleLine().
-							FontSize(14).
+							FontSize(14.5).
 							FontWeight(600).
-							LetterSpacing(-0.2).
+							LetterSpacing(-0.25).
 							TextColor(tk.Text)
 						ui.Text(c, a.T("app.version_prefix", a.AppVersion())).
 							SingleLine().
@@ -210,16 +208,16 @@ func (a *App) renderSidebarNav(c *ui.Context, tk theme.Tokens, activeTab int) {
 					})
 				})
 
-			// Navigation stack with Match sliding active pill
-			ui.Column(c).PaddingX(10).Gap(3).Children(func() {
+			// Navigation stack with borderless full-pill Match sliding indicator
+			ui.Column(c).PaddingX(12).Gap(4).Children(func() {
 				for _, it := range items {
 					tab := it.tab
 					active := tab == activeTab
 					btn := ui.ButtonBase(c).
 						Key(tab).
 						WidthPercent(100).
-						Height(32).
-						Radius(tk.RadiusMD).
+						Height(36).
+						Radius(tk.RadiusPill).
 						Cursor(ui.CursorPointer).
 						Label(it.label).
 						Children(func() {
@@ -228,11 +226,8 @@ func (a *App) renderSidebarNav(c *ui.Context, tk theme.Tokens, activeTab int) {
 									Absolute().
 									Fill().
 									ZIndex(-1).
-									Radius(tk.RadiusMD).
+									Radius(tk.RadiusPill).
 									Background(tk.SurfaceElev).
-									Border(1, tk.Border).
-									InsetShadow(0, 1, 0, 0, tk.InnerRim).
-									Shadow(0, 1, 2, 0, tk.CardShadow).
 									Transition(ui.ElementTransition{
 										Animation: &theme.MotionNav,
 										Match:     navMatchKey{},
@@ -240,19 +235,19 @@ func (a *App) renderSidebarNav(c *ui.Context, tk theme.Tokens, activeTab int) {
 							}
 							ui.Row(c).
 								Fill().
-								PaddingX(10).
-								Gap(9).
+								PaddingX(12).
+								Gap(10).
 								Justify(ui.Start).
 								AlignItems(ui.Center).
 								ZIndex(1).
 								Children(func() {
 									ui.Icon(c, it.icon).
-										Size(14.5, 14.5).
+										Size(15, 15).
 										TextColor(ifColor(active, tk.Accent, tk.TextMuted))
 									ui.Text(c, it.label).
 										Grow(1).
 										SingleLine().
-										FontSize(12.5).
+										FontSize(13).
 										FontWeight(ifInt(active, 600, 400)).
 										TextColor(ifColor(active, tk.Text, tk.TextSecondary))
 								})
@@ -282,7 +277,7 @@ func (a *App) renderSidebarNav(c *ui.Context, tk theme.Tokens, activeTab int) {
 			// Draggable whitespace spacer
 			ui.Box(c).Grow(1).WidthPercent(100).DragWindow()
 
-			// Compact theme toggle footer
+			// Calm borderless pill theme toggle
 			themeIcon := icons.Moon
 			themeLabel := a.T("theme.switch_dark")
 			if a.darkMode {
@@ -290,34 +285,30 @@ func (a *App) renderSidebarNav(c *ui.Context, tk theme.Tokens, activeTab int) {
 				themeLabel = a.T("theme.switch_light")
 			}
 			ui.Column(c).
-				Padding(10, 10, 12, 10).
-				BorderWidth(1, 0, 0, 0).
-				BorderColor(tk.Divider).
+				Padding(12, 12, 14, 12).
 				Children(func() {
 					tbtn := ui.ButtonBase(c).
 						WidthPercent(100).
-						Height(30).
-						PaddingX(10).
-						Gap(8).
+						Height(34).
+						PaddingX(12).
+						Gap(9).
 						Justify(ui.Start).
 						AlignItems(ui.Center).
-						Radius(tk.RadiusMD).
+						Radius(tk.RadiusPill).
 						Background(tk.Surface).
-						Border(1, tk.Border).
-						InsetShadow(0, 1, 0, 0, tk.InnerRim).
 						Cursor(ui.CursorPointer).
 						Label(themeLabel).
 						Transition(theme.MotionColorTransition).
 						Children(func() {
-							ui.Icon(c, themeIcon).Size(13.5, 13.5).TextColor(tk.TextSecondary)
+							ui.Icon(c, themeIcon).Size(14, 14).TextColor(tk.TextSecondary)
 							ui.Text(c, themeLabel).
 								SingleLine().
-								FontSize(12).
+								FontSize(12.5).
 								FontWeight(500).
 								TextColor(tk.Text)
 						})
 					if tbtn.Hovered() {
-						tbtn.Background(tk.SurfaceHover).BorderColor(tk.BorderStrong)
+						tbtn.Background(tk.SurfaceHover)
 					}
 					tbtn.AnimatePose(theme.PressPose(tbtn.Pressed(), false), theme.MotionTap)
 					if tbtn.Clicked() {

@@ -15,27 +15,24 @@ func (a *App) renderAboutView(c *ui.Context, tk theme.Tokens) {
 
 	uiViewHeader(c, tk, a.T("nav.about_title"), nil)
 
-	// Minimal brand identity card (no marketing filler)
+	// Minimal borderless ceramic brand card
 	ui.Row(c).
 		WidthPercent(100).
-		Padding(16, 18).
+		Padding(18, 20).
 		Gap(14).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Background(tk.Surface).
-		Border(1, tk.Border).
-		InsetShadow(0, 1, 0, 0, tk.InnerRim).
-		Shadow(0, 1, 3, 0, tk.CardShadow).
-		Radius(tk.RadiusLG).
+		Radius(tk.RadiusXL).
 		Children(func() {
-			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-				uiBrandMark(c, tk, 40, 22)
+			ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
+				uiBrandMark(c, tk, 42, 23)
 				ui.Column(c).Gap(2).Children(func() {
 					ui.Text(c, "PinPix").
 						SingleLine().
-						FontSize(17).
+						FontSize(18).
 						FontWeight(600).
-						LetterSpacing(-0.25).
+						LetterSpacing(-0.3).
 						TextColor(tk.Text)
 					ui.Text(c, a.T("app.version_prefix", ver)).
 						SingleLine().
@@ -63,7 +60,7 @@ func (a *App) renderAboutView(c *ui.Context, tk theme.Tokens) {
 				}
 			})
 
-			ui.Column(c).WidthPercent(100).Padding(11, 14).Gap(8).Children(func() {
+			ui.Column(c).WidthPercent(100).Padding(14, 18).Gap(8).Children(func() {
 				statusText := a.T("about.up_to_date")
 				statusCol := tk.TextMuted
 				if upd.ErrorMsg != "" {

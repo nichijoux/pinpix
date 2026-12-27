@@ -101,21 +101,18 @@ var (
 	}
 )
 
-// PressPose returns a restrained tactile press scale for buttons and cards.
+// PressPose returns Apple DESIGN.md's restrained tactile press compression.
 func PressPose(pressed bool, disabled bool) ui.Pose {
 	if pressed && !disabled {
-		return ui.Pose{Scale: 0.975}
+		return ui.Pose{Scale: 0.96}
 	}
 	return ui.Pose{Scale: 1}
 }
 
-// LiftPose returns a subtle micro-lift on hover and compression on press for cards.
+// LiftPose returns a calm ceramic press compression without bouncy plastic hops.
 func LiftPose(hovered, pressed bool) ui.Pose {
 	if pressed {
-		return ui.Pose{Scale: 0.985}
-	}
-	if hovered {
-		return ui.Pose{Y: -1.5, Scale: 1}
+		return ui.Pose{Scale: 0.98}
 	}
 	return ui.Pose{Scale: 1}
 }
