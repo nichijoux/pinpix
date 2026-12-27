@@ -7,7 +7,21 @@ import (
 
 	"pinpix/internal/ocr"
 	"pinpix/internal/storage"
+	"pinpix/internal/updater"
 )
+
+func TestDefaultUpdateRepo(t *testing.T) {
+	if got := updater.DefaultRepo; got != "nichijoux/pinpix" {
+		t.Fatalf("updater.DefaultRepo = %q, want %q", got, "nichijoux/pinpix")
+	}
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"language":"zh-CN","update_repo":"custom/fork"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadSettings(path).Language; got != "zh-CN" {
+		t.Fatalf("legacy update_repo field broke settings load: language=%q", got)
+	}
+}
 
 func TestDefaultDataLocations(t *testing.T) {
 	paths := storage.Default()

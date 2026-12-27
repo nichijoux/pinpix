@@ -12,7 +12,7 @@ import (
 	"pinpix/internal/updater"
 )
 
-const appVersionFallback = "1.1.0"
+const appVersionFallback = "1.1.1"
 
 // UpdateState tracks live update checking and downloading state for the UI & tray.
 type UpdateState struct {
@@ -51,11 +51,8 @@ func (a *App) startAutoUpdateCheckLoop() {
 		time.Sleep(5 * time.Second)
 		a.mu.Lock()
 		auto := a.settings.AutoCheckUpdates
-		repo := strings.TrimSpace(a.settings.UpdateRepo)
-		if repo == "" {
-			repo = strings.TrimSpace(updater.DefaultRepo)
-		}
 		a.mu.Unlock()
+		repo := strings.TrimSpace(updater.DefaultRepo)
 		if auto && (mygo.Updater.Enabled() || repo != "") {
 			a.CheckForUpdates(true)
 		}
@@ -66,15 +63,11 @@ func (a *App) startAutoUpdateCheckLoop() {
 			a.mu.Lock()
 			q := a.quitting
 			on := a.settings.AutoCheckUpdates
-			r := strings.TrimSpace(a.settings.UpdateRepo)
-			if r == "" {
-				r = strings.TrimSpace(updater.DefaultRepo)
-			}
 			a.mu.Unlock()
 			if q {
 				return
 			}
-			if on && (mygo.Updater.Enabled() || r != "") {
+			if on && (mygo.Updater.Enabled() || repo != "") {
 				a.CheckForUpdates(true)
 			}
 		}
@@ -92,8 +85,8 @@ func (a *App) CheckForUpdates(silent bool) {
 	a.updateState.Checking = true
 	a.updateState.ErrorMsg = ""
 	a.updateState.StatusMsg = "正在检查最新版本..."
-	repo := a.settings.UpdateRepo
 	a.mu.Unlock()
+	repo := strings.TrimSpace(updater.DefaultRepo)
 	a.invalidateAllWindows()
 
 	slog.Info("update check started", "silent", silent, "native", mygo.Updater.Enabled())

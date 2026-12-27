@@ -189,7 +189,6 @@ var catalogZhCN = map[string]string{
 	// About Tab
 	"about.section_update": "更新",
 	"about.auto_check":     "自动检查更新",
-	"about.update_repo":    "发行仓库",
 	"about.version_status": "版本状态",
 	"about.up_to_date":     "已是最新",
 	"about.update_found":   "发现 v%s",
@@ -532,7 +531,6 @@ var catalogEn = map[string]string{
 	// About Tab
 	"about.section_update": "Updates",
 	"about.auto_check":     "Check Automatically",
-	"about.update_repo":    "Release Repo",
 	"about.version_status": "Status",
 	"about.up_to_date":     "Up to date",
 	"about.update_found":   "v%s available",

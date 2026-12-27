@@ -18,9 +18,10 @@ import (
 	"pinpix/internal/storage"
 )
 
-// DefaultRepo can be overridden at build time via:
+// DefaultRepo is the official GitHub repository checked for PinPix releases.
+// It can still be overridden at build time via:
 // -ldflags "-X pinpix/internal/updater.DefaultRepo=owner/repo"
-var DefaultRepo = ""
+var DefaultRepo = "nichijoux/pinpix"
 
 // ReleaseInfo describes a newer GitHub Release discovered by the auto-updater.
 type ReleaseInfo struct {
@@ -52,7 +53,7 @@ func CheckGitHub(ctx context.Context, repo, currentVersion string) (CheckResult,
 	}
 	if repo == "" || !strings.Contains(repo, "/") {
 		return CheckResult{CurrentVersion: currentVersion, CheckedAt: time.Now()},
-			errors.New("尚未配置更新仓库（请在「关于」或设置中填写 owner/repo，例如 yourname/pinpix）")
+			errors.New("更新仓库配置无效")
 	}
 
 	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)

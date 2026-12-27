@@ -54,12 +54,6 @@ func (a *App) renderAboutView(c *ui.Context, tk theme.Tokens) {
 				}
 			})
 
-			uiSettingRow(c, tk, a.T("about.update_repo"), "", false, func() {
-				if uiTextInput(c, tk, &a.settings.UpdateRepo, uiControlWidth, "owner/pinpix", true, false) {
-					a.saveSettings()
-				}
-			})
-
 			ui.Column(c).WidthPercent(100).Padding(14, 18).Gap(8).Children(func() {
 				statusText := a.T("about.up_to_date")
 				statusCol := tk.TextMuted

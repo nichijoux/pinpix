@@ -81,8 +81,7 @@ type Settings struct {
 	RecordInputs      bool         `json:"record_inputs"`
 	AutoCropScroll    bool         `json:"auto_crop_scroll"`
 	AutoCheckUpdates  bool         `json:"auto_check_updates"`
-	UpdateRepo        string       `json:"update_repo"` // GitHub owner/repo for release update checks
-	OCREngine         string       `json:"ocr_engine"`  // "system" or "ppocrv6"
+	OCREngine         string       `json:"ocr_engine"` // "system" or "ppocrv6"
 	RedactKeywords    string       `json:"redact_keywords"`
 	SyncPath          string       `json:"sync_path"`
 	TargetLang        string       `json:"target_lang"`

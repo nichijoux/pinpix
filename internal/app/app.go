@@ -306,7 +306,7 @@ func (a *App) SetLanguageForTest(lang string) {
 // opening the control panel, and registers global hotkeys.
 func (a *App) Run() error {
 	mygo.App.SetName("PinPix")
-	mygo.App.SetVersion("1.1.0")
+	mygo.App.SetVersion("1.1.1")
 
 	// Let the running instance handle repeated launches before creating any
 	// windows, tray icons, or global shortcuts in this process.
