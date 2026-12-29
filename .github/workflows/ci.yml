@@ -11,26 +11,51 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 jobs:
-  test:
-    name: Test & Vet (Windows)
+  windows:
+    name: Rust and GPUI (Windows)
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: '4'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
+      - name: Set up pinned Rust and Windows targets
+        shell: pwsh
+        run: |
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel = "([^"]+)"').Matches[0].Groups[1].Value
+          rustup toolchain install $channel --profile minimal --component rustfmt,clippy --target aarch64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc -vV
 
-      - name: Run go vet
-        run: go vet ./...
+      - name: Check Rust and run the Windows suite
+        shell: pwsh
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --workspace --all-targets --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked --lib --bin PinPix -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --workspace --locked
 
-      - name: Run unit & headless UI regression tests
-        run: go test -v -count=1 ./...
-
-      - name: Verify standalone build
+      - name: Build Windows apps and NSIS installers
         if: ${{ !inputs.skip-build-check }}
-        run: go tool mygo build -platform windows/amd64
+        shell: pwsh
+        run: |
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (!(Test-Path -LiteralPath $nsis)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ./installer/package.ps1 -MakeNsis $nsis
+          cargo test --locked --workspace --release --target aarch64-pc-windows-msvc --no-run
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./verification/package-check.ps1
+          ./verification/host-check.ps1 -MakeNsis $nsis
+          ./verification/payload-entry.ps1

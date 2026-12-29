@@ -36,6 +36,11 @@ jobs:
             exit 1
           fi
           ver="${tag#v}"
+          cargo_ver="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
+          if [[ "$ver" != "$cargo_ver" ]]; then
+            echo "Tag $tag must match Cargo.toml version $cargo_ver" >&2
+            exit 1
+          fi
           echo "version=${ver}" >> "$GITHUB_OUTPUT"
           if [[ "$tag" == *-* ]]; then
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
@@ -56,76 +61,71 @@ jobs:
             gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" "${args[@]}"
           fi
 
-  verify:
-    needs: validate-and-draft
-    uses: ./.github/workflows/ci.yml
-    with:
-      skip-build-check: true
-
   build-and-upload:
-    name: Build & Upload Windows Release
-    needs: [validate-and-draft, verify]
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    name: Verify, build and upload Windows packages
+    needs: validate-and-draft
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: '4'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - name: Install NSIS & jq
+      - name: Set up pinned Rust and Windows targets
+        shell: pwsh
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nsis jq
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel = "([^"]+)"').Matches[0].Groups[1].Value
+          rustup toolchain install $channel --profile minimal --component rustfmt,clippy --target aarch64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc -vV
 
-      - name: Sync version & repository into mygo.json
+      - name: Check Rust and run the Windows suite
+        shell: pwsh
         run: |
-          set -euo pipefail
-          ver="${{ needs.validate-and-draft.outputs.version }}"
-          tmp="$(mktemp)"
-          jq --arg v "$ver" --arg repo "${GITHUB_REPOSITORY}" '
-            .version = $v |
-            if .updates then .updates.github = $repo else . end
-          ' mygo.json > "$tmp"
-          mv "$tmp" mygo.json
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --workspace --all-targets --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked --lib --bin PinPix -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --workspace --locked
 
-      - name: Build Windows amd64 & arm64 binaries
+      - name: Build Windows apps and NSIS installers
+        shell: pwsh
+        run: |
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (!(Test-Path -LiteralPath $nsis)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ./installer/package.ps1 -MakeNsis $nsis
+          cargo test --locked --workspace --release --target aarch64-pc-windows-msvc --no-run
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./verification/package-check.ps1
+          ./verification/host-check.ps1 -MakeNsis $nsis
+          ./verification/payload-entry.ps1
+
+      - name: Upload only verified release assets
         env:
           GH_TOKEN: ${{ github.token }}
-          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          VERSION: ${{ needs.validate-and-draft.outputs.version }}
+        shell: pwsh
         run: |
-          set -euo pipefail
-          if [ -n "${MYGO_UPDATER_PRIVATE_KEY:-}" ] && jq -e '.updates.publicKey // empty | length > 0' mygo.json >/dev/null; then
-            go tool mygo build -platform "windows/amd64,windows/arm64" -upload
-          else
-            go tool mygo build -platform "windows/amd64,windows/arm64"
-          fi
-
-      - name: Prepare checksums & upload release assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          ver="${{ needs.validate-and-draft.outputs.version }}"
-          out_dir="$(mktemp -d)"
-
-          cp build/windows-amd64/PinPix.exe "${out_dir}/PinPix-${ver}-windows-amd64-portable.exe"
-          cp build/windows-amd64/PinPix.exe "${out_dir}/PinPix.exe"
-
-          for setup in build/windows-amd64/pinpix-setup-*.exe build/windows-arm64/pinpix-setup-*.exe; do
-            if [ -f "$setup" ]; then
-              cp "$setup" "${out_dir}/"
-            fi
-          done
-          if [ -f build/windows-arm64/PinPix.exe ]; then
-            cp build/windows-arm64/PinPix.exe "${out_dir}/PinPix-${ver}-windows-arm64-portable.exe"
-          fi
-
-          (cd "${out_dir}" && sha256sum * > SHA256SUMS.txt)
-          gh release upload "${GITHUB_REF_NAME}" "${out_dir}"/* --repo "${GITHUB_REPOSITORY}" --clobber
+          $names = @('PinPix.exe')
+          foreach ($arch in 'amd64','arm64') {
+            $names += "PinPix-$env:VERSION-windows-$arch-portable.exe"
+            $names += "pinpix-setup-$env:VERSION-$arch.exe"
+          }
+          $manifest = Get-Content -LiteralPath dist/SHA256SUMS.txt
+          if ($manifest.Count -ne $names.Count) { throw 'Unexpected package count' }
+          $files = foreach ($name in $names) {
+            $file = Join-Path 'dist' $name
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ("$hash  $name" -cnotin $manifest) { throw "Missing or mismatched $file" }
+            $file
+          }
+          gh release upload $env:GITHUB_REF_NAME @files dist/SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --clobber
 
   publish:
     name: Publish GitHub Release
