@@ -1,5 +1,7 @@
 //! GPUI owns every view and this state. Worker threads only return owned
 //! results. Native broadcasts and subsequent launches enter via queues.
+#[cfg(test)]
+mod exit_check;
 mod hud;
 mod kit;
 mod menu;
