@@ -225,7 +225,7 @@ pub fn polygon(src: &RgbaImage, points: &[Pos]) -> RgbaImage {
             prev = cur;
         }
         intersections.sort_unstable();
-        for span in intersections.chunks_exact(2) {
+        for span in intersections.as_chunks::<2>().0 {
             let from = 4 * (y as usize * src.width() as usize + span[0] as usize);
             let to = 4 * ((y - r.t) as usize * r.w() as usize + (span[0] - r.l) as usize);
             let n = 4 * (span[1] - span[0]) as usize;

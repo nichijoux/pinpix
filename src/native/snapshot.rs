@@ -94,7 +94,9 @@ fn region(h: HWND, outer: Rect, bounds: Rect, rtl: bool) -> Option<Vec<Rect>> {
         }
         Some(
             raw[8..]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .take(count)
                 .map(|v| {
                     let part = rect(v[0], v[1], v[2], v[3]);

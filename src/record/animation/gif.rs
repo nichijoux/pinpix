@@ -122,7 +122,7 @@ impl Dither {
         self.here.fill([0; 3]);
         for (line, pixels) in frame.chunks_exact(4 * w).zip(out.chunks_exact_mut(w)) {
             self.next.fill([0; 3]);
-            for (x, (p, idx)) in line.chunks_exact(4).zip(pixels).enumerate() {
+            for (x, (p, idx)) in line.as_chunks::<4>().0.iter().zip(pixels).enumerate() {
                 let color = premul(p);
                 let rgb = std::array::from_fn(|c| {
                     (color[c] as i32 * 257 + self.here[x + 1][c] / 16).clamp(0, 65535)

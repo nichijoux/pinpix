@@ -78,7 +78,7 @@ pub(super) fn apply_theme(cx: &mut App) {
     cx.refresh_windows();
 }
 pub(super) fn render_image(mut pixels: RgbaImage) -> Arc<RenderImage> {
-    for c in pixels.chunks_exact_mut(4) {
+    for c in pixels.as_chunks_mut::<4>().0 {
         c.swap(0, 2);
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))

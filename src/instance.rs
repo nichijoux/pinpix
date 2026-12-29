@@ -152,10 +152,9 @@ impl Instance {
                     if let Some(Ok(msg)) = serde_json::Deserializer::from_reader(reader)
                         .into_iter::<Launch>()
                         .next()
+                        && !quit.load(Ordering::Acquire)
                     {
-                        if !quit.load(Ordering::Acquire) {
-                            let _ = tx.try_send(msg);
-                        }
+                        let _ = tx.try_send(msg);
                     }
                     let _ = stream.shutdown(Shutdown::Both);
                     if quit.load(Ordering::Acquire) {

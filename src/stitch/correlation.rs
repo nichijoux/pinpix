@@ -67,7 +67,7 @@ fn signatures(buf: &mut Vec<Signature>, frame: View<'_>, xs: Span, ys: Span) {
             let start = xs.start + band * quarter;
             let end = if band == 3 { xs.end } else { start + quarter };
             let (mut r, mut g, mut b) = (0, 0, 0);
-            for pixel in row[start * 4..end * 4].chunks_exact(4).step_by(2) {
+            for pixel in row[start * 4..end * 4].as_chunks::<4>().0.iter().step_by(2) {
                 r += pixel[0] as u32;
                 g += pixel[1] as u32;
                 b += pixel[2] as u32;

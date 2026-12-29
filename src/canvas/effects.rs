@@ -109,7 +109,7 @@ pub fn blur(img: &mut RgbaImage, region: Rect, radius: i32) {
     for y in 0..height {
         let from = base + stride * y;
         let dst = &mut img.as_mut()[from..from + 4 * width];
-        for (pixel, sum) in dst.chunks_exact_mut(4).zip(&sums) {
+        for (pixel, sum) in dst.as_chunks_mut::<4>().0.iter_mut().zip(&sums) {
             for i in 0..3 {
                 pixel[i] = (sum[i] / span as u16) as u8
             }
@@ -194,7 +194,12 @@ pub fn erase(img: &mut RgbaImage, a: &Annotation) {
     let base = b.t as usize * stride + b.l as usize * 4;
     for (y, span) in spans.iter_mut().enumerate() {
         let from = base + y * stride;
-        for (x, c) in img.as_raw()[from..from + w * 4].chunks_exact(4).enumerate() {
+        for (x, c) in img.as_raw()[from..from + w * 4]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+        {
             if mask[y * w + x] {
                 span.left = span.left.min(x);
                 span.right = x + 1;
@@ -259,9 +264,8 @@ pub fn erase(img: &mut RgbaImage, a: &Annotation) {
                 continue;
             }
             let p = base + y * stride + x * 4;
-            for k in 0..3 {
-                img.as_mut()[p + k] = (grid[row.index(x)][k] + 0.5) as u8
-            }
+            let rgb = grid[row.index(x)].map(|channel| (channel + 0.5) as u8);
+            img.as_mut()[p..p + 3].copy_from_slice(&rgb);
         }
     }
 }

@@ -154,7 +154,12 @@ impl Platform {
                 .take(h as usize)
                 .rev();
             for (src, line) in rows.zip(dst.chunks_exact_mut(w as usize * 4)) {
-                for (p, q) in src.chunks_exact(4).zip(line.chunks_exact_mut(4)) {
+                for (p, q) in src
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(line.as_chunks_mut::<4>().0)
+                {
                     q.copy_from_slice(&[p[2], p[1], p[0], 255]);
                 }
             }

@@ -30,10 +30,9 @@ impl Language {
         if let Ok(lang) = CURRENT_USER
             .open(r"Software\PinPix")
             .and_then(|k| k.get_string("InstallerLocale"))
+            && normalize(&lang) != "auto"
         {
-            if normalize(&lang) != "auto" {
-                return Self::from_code(&lang);
-            }
+            return Self::from_code(&lang);
         }
         let id = unsafe { GetUserDefaultUILanguage() };
         if id != 0 {

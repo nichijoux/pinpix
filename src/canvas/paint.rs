@@ -232,7 +232,7 @@ pub fn render(base: &RgbaImage, annotations: &[Annotation], style: &Style) -> Rg
         return base.clone();
     }
     let mut img = base.clone();
-    let alpha = base.chunks_exact(4).any(|p| p[3] != 255);
+    let alpha = base.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
     if alpha {
         for p in img.pixels_mut() {
             for i in 0..3 {

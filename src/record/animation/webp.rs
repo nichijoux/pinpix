@@ -49,15 +49,19 @@ fn changes(last: &RgbaImage, now: &RgbaImage) -> Crop {
         top = top.min(y);
         bottom = y + 1;
         if let Some(x) = a[..4 * left]
-            .chunks_exact(4)
-            .zip(b.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0)
             .position(|(p, q)| p != q)
         {
             left = x;
         }
         if let Some(x) = a[4 * right..]
-            .chunks_exact(4)
-            .zip(b[4 * right..].chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b[4 * right..].as_chunks::<4>().0)
             .rposition(|(p, q)| p != q)
         {
             right += x + 1;
@@ -113,7 +117,7 @@ impl Bits<'_> {
 fn lossless(buf: &mut Vec<u8>, img: &RgbaImage, r: Crop) {
     let alpha = r
         .lines(img)
-        .any(|row| row.chunks_exact(4).any(|p| p[3] != 255));
+        .any(|row| row.as_chunks::<4>().0.iter().any(|p| p[3] != 255));
     let channels = if alpha { 4 } else { 3 };
     buf.reserve(r.w as usize * r.h as usize * channels + 128);
     let mut bits = Bits {
@@ -135,7 +139,7 @@ fn lossless(buf: &mut Vec<u8>, img: &RgbaImage, r: Crop) {
     }
     bits.put(1, 4);
     for line in r.lines(img) {
-        for p in line.chunks_exact(4) {
+        for p in line.as_chunks::<4>().0 {
             // Source images use straight RGBA, VP8L uses G,R,B,A.
             let pixel = u32::from_le_bytes([
                 p[1].reverse_bits(),

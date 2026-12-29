@@ -420,10 +420,7 @@ impl Editor {
             None if self
                 .current
                 .as_ref()
-                .is_some_and(|a| a.kind == Tool::Polyline) =>
-            {
-                ()
-            }
+                .is_some_and(|a| a.kind == Tool::Polyline) => {}
             None => return,
         }
         self.revision += 1;

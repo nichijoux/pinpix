@@ -538,10 +538,11 @@ impl Overlay {
             let image = task.await;
             let _ = this.update(cx, |view, cx| {
                 view.rendering = false;
-                if area == view.editor.region && view.editor.selected {
-                    if let Some((_, old)) = view.preview.replace((area, image)) {
-                        cx.drop_image(old, None);
-                    }
+                if area == view.editor.region
+                    && view.editor.selected
+                    && let Some((_, old)) = view.preview.replace((area, image))
+                {
+                    cx.drop_image(old, None);
                 }
                 view.rendered = rev;
                 cx.notify()

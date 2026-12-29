@@ -182,7 +182,12 @@ impl Grabber {
             )?;
             let _ = GdiFlush();
             let bytes = std::slice::from_raw_parts(self.bits, out.len());
-            for (pixel, bgra) in out.chunks_exact_mut(4).zip(bytes.chunks_exact(4)) {
+            for (pixel, bgra) in out
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(bytes.as_chunks::<4>().0)
+            {
                 pixel.copy_from_slice(&[bgra[2], bgra[1], bgra[0], 255]);
             }
         }

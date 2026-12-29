@@ -123,7 +123,7 @@ fn tone_rows<'a>(
             .next()
             .and_then(|s| s.get(..width as usize * 4))
             .ok_or_else(|| anyhow!("short HDR frame"))?;
-        for (pixel, p) in row.zip(words.chunks_exact(4)) {
+        for (pixel, p) in row.zip(words.as_chunks::<4>().0) {
             *pixel = Rgba(tone_pixel([p[0], p[1], p[2]], white));
         }
     }

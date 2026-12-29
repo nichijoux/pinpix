@@ -124,7 +124,7 @@ impl Host {
             uID: 1,
             uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE,
             uCallbackMessage: TRAY,
-            hIcon: unsafe { LoadIconW(Some(self.instance), PCWSTR(1 as *const u16))? },
+            hIcon: tray_icon(self.instance)?,
             ..Default::default()
         };
         let title = super::wide("PinPix");
@@ -150,6 +150,13 @@ impl Host {
         failures
     }
 }
+// MAKEINTRESOURCEW(1) names the icon group emitted by winresource. The
+// value is a resource ordinal, never a dereferenced or aligned string.
+fn tray_icon(instance: HINSTANCE) -> Result<HICON> {
+    let ordinal = PCWSTR(std::ptr::without_provenance(1));
+    Ok(unsafe { LoadIconW(Some(instance), ordinal)? })
+}
+
 fn register(
     shortcuts: &Hotkeys,
     indices: &[usize],
@@ -296,4 +303,29 @@ fn conflict_and_invalid_accelerator_keep_other_slots_live() {
     let (bound, failed) = register(&Hotkeys::default(), &[0, 1, 2, 3, 4, 5, 6], |_, _, _| true);
     assert_eq!(bound, (0x1800..0x1807).collect::<Vec<_>>());
     assert!(failed.is_empty());
+}
+
+#[test]
+fn icon_ordinal_loads_the_embedded_group_without_starting_the_shell() {
+    use windows::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetObjectW};
+    // LoadIcon returns a shared icon. GetIconInfo creates two independent
+    // bitmaps that this test must release.
+    unsafe {
+        let icon = tray_icon(GetModuleHandleW(None).unwrap().into()).unwrap();
+        let mut info = ICONINFO::default();
+        GetIconInfo(icon, &mut info).unwrap();
+        assert!(info.fIcon.as_bool());
+        let mut bitmap = BITMAP::default();
+        assert_eq!(
+            GetObjectW(
+                info.hbmColor.into(),
+                size_of::<BITMAP>() as i32,
+                Some(std::ptr::from_mut(&mut bitmap).cast())
+            ),
+            size_of::<BITMAP>() as i32
+        );
+        assert!(DeleteObject(info.hbmColor.into()).as_bool());
+        assert!(DeleteObject(info.hbmMask.into()).as_bool());
+        assert!(bitmap.bmWidth >= 16 && bitmap.bmWidth == bitmap.bmHeight);
+    }
 }

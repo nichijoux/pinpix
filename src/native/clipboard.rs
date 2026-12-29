@@ -43,7 +43,12 @@ pub fn dib(img: &RgbaImage) -> Vec<u8> {
     out[8..12].copy_from_slice(&(-(img.height() as i32)).to_le_bytes());
     out[12..16].copy_from_slice(&[1, 0, 32, 0]);
     out[20..24].copy_from_slice(&(img.len() as u32).to_le_bytes());
-    for (p, c) in out[40..].chunks_exact_mut(4).zip(img.pixels()) {
+    for (p, c) in out[40..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(img.pixels())
+    {
         p.copy_from_slice(&[c[2], c[1], c[0], c[3]]);
     }
     out
@@ -209,7 +214,9 @@ fn decode(get: impl Fn(u32) -> Option<HGLOBAL>) -> Option<Content> {
         .and_then(bytes)
         .and_then(|bytes| {
             let u: Vec<_> = bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| u16::from_le_bytes([b[0], b[1]]))
                 .collect();
             Content::text(&super::from_wide(&u))

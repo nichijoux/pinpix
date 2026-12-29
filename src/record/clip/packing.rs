@@ -94,9 +94,9 @@ fn rows(img: &RgbaImage, stride: usize, pitch: usize, work: &mut Vec<u8>) -> boo
             row
         };
         let cols = (tile.len() / 4) as u16;
-        if tile.len() < stride && tile.chunks_exact(4).all(|p| p[3] == 255) {
+        if tile.len() < stride && tile.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
             work.extend_from_slice(&(cols | RGB).to_le_bytes());
-            for p in tile.chunks_exact(4) {
+            for p in tile.as_chunks::<4>().0 {
                 work.extend_from_slice(&p[..3]);
             }
         } else {
@@ -147,7 +147,12 @@ pub(super) fn unpack(data: &[u8], dest: &mut RgbaImage) -> Result<()> {
         let row = &mut dest.as_mut()[offset..offset + stride];
         let mut filled = width * 4;
         if rgb {
-            for (src, dst) in rest[..n].chunks_exact(3).zip(row.chunks_exact_mut(4)) {
+            for (src, dst) in rest[..n]
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(row.as_chunks_mut::<4>().0)
+            {
                 dst.copy_from_slice(&[src[0], src[1], src[2], 255]);
             }
         } else {
