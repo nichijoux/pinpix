@@ -502,13 +502,25 @@ fn heading(tab: usize, cx: &App) -> Div {
         ))
 }
 
-fn launch(i: usize, w: &mut Window, cx: &mut App) {
+fn hide_then(cx: &mut App, action: impl FnOnce(&mut App) + 'static) {
+    if let Some(panel) = edit(cx).panel.take() {
+        // A home button runs inside the window's own update. Close it after
+        // dispatch unwinds, then leave time for DWM to present the desktop.
+        cx.defer(move |cx| {
+            close(Some(panel), cx);
+            after(cx, 120, action);
+        });
+    } else {
+        action(cx);
+    }
+}
+
+pub(super) fn launch(i: usize, cx: &mut App) {
     match i {
         1 => pins::clipboard_pin(cx),
         2 => pins::restore(cx),
         _ => {
-            w.remove_window();
-            after(cx, 120, move |cx| match i {
+            hide_then(cx, move |cx| match i {
                 0 => overlay::start(cx),
                 3 => scroll::select(cx),
                 4 => recording::select(cx),

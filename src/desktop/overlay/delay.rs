@@ -3,6 +3,8 @@ struct Countdown {
     focus: FocusHandle,
     left: i32,
 }
+#[cfg(test)]
+mod contract;
 pub(in crate::desktop) fn start(cx: &mut App) {
     let Some(m) = capture::at(capture::cursor()) else {
         return;

@@ -90,7 +90,7 @@ impl Panel {
                                     div().text_color(p.muted).text_size(px(12.)).child(shortcut),
                                 ),
                         )
-                        .on_click(move |_, w, cx| launch(i, w, cx)),
+                        .on_click(move |_, _, cx| launch(i, cx)),
                 );
             }
             capture = capture.child(cards);
@@ -125,7 +125,7 @@ impl Panel {
                     .tooltip(move |w, cx| {
                         gpui_component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
                     })
-                    .on_click(move |_, w, cx| launch(i, w, cx)),
+                    .on_click(move |_, _, cx| launch(i, cx)),
             );
         }
         capture = capture.child(
