@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use image::{
     ExtendedColorType, ImageEncoder, RgbaImage,
-    codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder},
+    codecs::{jpeg::JpegEncoder, png::PngEncoder},
 };
 use std::{io::Write, sync::Arc};
 
@@ -79,15 +79,7 @@ pub fn encode(img: &RgbaImage, format: Format, quality: i32) -> Result<Vec<u8>> 
             PngEncoder::new(&mut bytes).write_image(img, w, h, ExtendedColorType::Rgba8)?
         }
         Format::Jpeg => return jpeg(img, quality),
-        Format::WebP => {
-            ensure!(w <= 16384 && h <= 16384, "WebP dimensions exceed 16384 px");
-            WebPEncoder::new_lossless(&mut bytes).write_image(
-                img,
-                w,
-                h,
-                ExtendedColorType::Rgba8,
-            )?
-        }
+        Format::WebP => return crate::record::still(img),
         Format::Pdf => return pdf(&jpeg(img, quality)?, w, h),
     }
     Ok(bytes)

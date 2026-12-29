@@ -19,6 +19,7 @@ winrt-test = []
 ppocr-test = []
 
 [dependencies]
+weezl = "0.1"
 lz4_flex = {version="1.0.1",default-features=false,features=["std"]}
 base64 = "0.22"
 rxing = {version = "0.9.4", default-features = false, features = ["encoding_rs","qrcode","oned","encoders","decoders"]}
@@ -62,6 +63,8 @@ windows = { version = "0.62", features = [
 ] }
 
 [dev-dependencies]
+gif = "0.14"
+png = "0.18"
 roxmltree = "0.21"
 
 [build-dependencies]

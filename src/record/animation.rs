@@ -1,0 +1,99 @@
+//! Streaming animated exports. Reset sampling and compression at the first
+//! visible frame even when a trim starts in the middle of a duplicate run.
+use super::{Clip, Reader};
+use anyhow::{Result, ensure};
+use image::RgbaImage;
+use std::{
+    io::{self, BufWriter, Seek, SeekFrom, Write},
+    path::Path,
+};
+
+mod apng;
+mod gif;
+pub(super) mod webp;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Format {
+    #[default]
+    Gif,
+    WebP,
+    Apng,
+}
+impl Format {
+    pub fn ext(self) -> &'static str {
+        match self {
+            Self::Gif => "gif",
+            Self::WebP => "webp",
+            Self::Apng => "apng",
+        }
+    }
+}
+struct Stream<'a> {
+    out: &'a mut dyn Write,
+    written: u64,
+}
+impl Stream<'_> {
+    fn put(&mut self, data: &[u8]) -> io::Result<()> {
+        if !data.is_empty() {
+            if self.out.write(data)? != data.len() {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            self.written += data.len() as u64;
+        }
+        Ok(())
+    }
+}
+
+impl Clip {
+    fn write(&self, out: &mut impl Write, format: Format) -> Result<Option<u32>> {
+        let mut s = Stream { out, written: 0 };
+        ensure!(!self.is_empty(), "record: empty clip");
+        match format {
+            Format::Gif => gif::write(self, &mut s)?,
+            Format::Apng => apng::write(self, &mut s)?,
+            Format::WebP => {
+                webp::write(self, &mut s)?;
+                return Ok(Some(u32::try_from(s.written - 8)?));
+            }
+        };
+        Ok(None)
+    }
+
+    pub fn encode(&self, format: Format) -> Result<Vec<u8>> {
+        if self.is_empty() && matches!(format, Format::Apng | Format::WebP) {
+            return Ok(Vec::new());
+        }
+        let mut bytes = Vec::new();
+        if let Some(n) = self.write(&mut bytes, format)? {
+            bytes[4..8].copy_from_slice(&n.to_le_bytes());
+        }
+        Ok(bytes)
+    }
+
+    pub fn export(&self, target: &Path, format: Format) -> Result<()> {
+        ensure!(!self.is_empty(), "record: empty clip");
+        let parent = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut f = tempfile::Builder::new()
+            .prefix(".pinpix-")
+            .suffix(".tmp")
+            .tempfile_in(parent)?;
+        let mut buf = BufWriter::with_capacity(64 << 10, f.as_file_mut());
+        let riff = self.write(&mut buf, format)?;
+        buf.flush()?;
+        if let Some(n) = riff {
+            buf.seek(SeekFrom::Start(4))?;
+            buf.write_all(&n.to_le_bytes())?;
+            buf.flush()?;
+        }
+        drop(buf);
+        f.as_file_mut().sync_all()?;
+        f.into_temp_path().persist(target).map_err(|e| e.error)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod failures;

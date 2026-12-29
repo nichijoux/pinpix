@@ -321,3 +321,6 @@ impl Cache {
 
 #[cfg(test)]
 mod checks;
+
+#[cfg(test)]
+mod animation_checks;

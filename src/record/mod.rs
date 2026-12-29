@@ -6,3 +6,7 @@ mod inputs;
 mod recorder;
 pub use inputs::Input;
 pub use recorder::{Options, Outcome, Recorder, Source, Status};
+
+mod animation;
+pub use animation::Format;
+pub(crate) use animation::webp::still;
