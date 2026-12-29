@@ -231,10 +231,10 @@ struct Panel {
     thumbs: HashMap<u64, Arc<RenderImage>>,
 }
 const PAGES: [(&str, &str); 5] = [
-    ("nav.quick_start", "layout-grid"),
+    ("nav.quick_start", "zap"),
     ("nav.general", "settings"),
     ("nav.hotkeys", "keyboard"),
-    ("nav.ai", "scan-text"),
+    ("nav.ai", "sparkles"),
     ("nav.about", "info"),
 ];
 impl Render for Panel {
@@ -247,7 +247,7 @@ impl Render for Panel {
         }
         let l = lang(cx);
         let mut sidebar = col()
-            .w(px(183.))
+            .w(px(184.))
             .flex_shrink_0()
             .h_full()
             .bg(p.sidebar)
@@ -259,12 +259,31 @@ impl Render for Panel {
                     .px(px(8.))
                     .mt(px(10.))
                     .mb(px(25.))
-                    .child(img(state(cx).logo.clone()).size(px(36.)))
+                    .h(px(36.))
+                    .on_mouse_down(MouseButton::Left, |e, w, _| {
+                        if e.click_count == 2 {
+                            w.titlebar_double_click()
+                        } else {
+                            win::drag(win::hwnd(w))
+                        }
+                    })
+                    .child(img(state(cx).logo.clone()).size(px(31.)))
                     .child(
-                        div()
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(21.))
-                            .child("PinPix"),
+                        col()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(15.))
+                                    .line_height(px(20.))
+                                    .child("PinPix"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .line_height(px(14.))
+                                    .text_color(p.muted)
+                                    .child(l.format("app.version_prefix", &[&pinpix::VERSION])),
+                            ),
                     ),
             );
         for (i, (key, symbol)) in PAGES.into_iter().enumerate() {
@@ -299,36 +318,33 @@ impl Render for Panel {
                     })),
             );
         }
+        let theme_label = t(
+            cx,
+            if p.dark {
+                "theme.switch_light"
+            } else {
+                "theme.switch_dark"
+            },
+        );
         let sidebar = sidebar.child(div().flex_1()).child(
             row()
-                .justify_between()
-                .px(px(7.))
-                .child(
-                    div()
-                        .text_color(p.muted)
-                        .text_size(px(12.))
-                        .child(format!("v{}", pinpix::VERSION)),
-                )
-                .child(
-                    icon_button(
-                        "theme",
-                        if p.dark { "sun" } else { "moon" },
-                        t(
-                            cx,
-                            if p.dark {
-                                "theme.switch_light"
-                            } else {
-                                "theme.switch_dark"
-                            },
-                        ),
-                        p,
-                        false,
-                    )
-                    .on_click(move |_, _, cx| {
-                        edit(cx).settings.theme = if p.dark { "light" } else { "dark" }.into();
-                        apply_settings(cx);
-                    }),
-                ),
+                .id("theme")
+                .role(Role::Button)
+                .aria_label(theme_label.clone())
+                .tab_stop(true)
+                .cursor_pointer()
+                .rounded(px(12.))
+                .gap(px(10.))
+                .px(px(13.))
+                .h(px(36.))
+                .text_color(p.sub)
+                .hover(move |el| el.bg(p.hover))
+                .child(icon(if p.dark { "sun" } else { "moon" }, p.sub, 15.))
+                .child(theme_label)
+                .on_click(move |_, _, cx| {
+                    edit(cx).settings.theme = if p.dark { "light" } else { "dark" }.into();
+                    apply_settings(cx)
+                }),
         );
         let title = row()
             .h(px(38.))
@@ -403,7 +419,14 @@ fn heading(tab: usize, cx: &App) -> Div {
     div()
         .text_size(px(25.))
         .font_weight(FontWeight::BOLD)
-        .child(t(cx, PAGES[tab].0))
+        .child(t(
+            cx,
+            match tab {
+                0 => "home.section_capture",
+                4 => "nav.about_title",
+                _ => PAGES[tab].0,
+            },
+        ))
 }
 
 fn launch(i: usize, w: &mut Window, cx: &mut App) {

@@ -168,20 +168,42 @@ impl Panel {
                     ),
             );
         }
-        col().gap(px(12.)).child(capture).child(
-            row()
-                .justify_between()
-                .mt(px(12.))
-                .child(lang(cx).format("home.recent_captures", &[&history.len()]))
-                .when(!history.is_empty(), |d| {
-                    d.child(
-                        button("clear", t(cx, "home.clear"), p, false).on_click(|_, _, cx| {
-                            edit(cx).history.clear();
-                            cx.refresh_windows()
-                        }),
-                    )
-                }),
-        )
+        col()
+            .gap(px(12.))
+            .child(capture)
+            .child(
+                row()
+                    .justify_between()
+                    .mt(px(12.))
+                    .child(lang(cx).format("home.recent_captures", &[&history.len()]))
+                    .when(!history.is_empty(), |d| {
+                        d.child(button("clear", t(cx, "home.clear"), p, false).on_click(
+                            |_, _, cx| {
+                                edit(cx).history.clear();
+                                cx.refresh_windows()
+                            },
+                        ))
+                    }),
+            )
+            .when(history.is_empty(), |page| {
+                page.child(
+                    col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(10.))
+                        .py(px(30.))
+                        .w_full()
+                        .bg(p.surface)
+                        .rounded(px(16.))
+                        .child(icon("images", p.muted, 40.).opacity(0.55))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(p.muted)
+                                .child(l.format("home.empty_hint", &[&s.settings.hotkeys.capture])),
+                        ),
+                )
+            })
     }
     fn history_row(
         &mut self,
@@ -198,6 +220,7 @@ impl Panel {
         let id = e.id;
         let export = e.clone();
         let pin = e.clone();
+        let pin_action = e.clone();
         let drag = e.clone();
         let ocr = e.clone();
         let scan = e.clone();
@@ -252,14 +275,29 @@ impl Panel {
                         }
                     })),
             )
-            .child(col().flex_1().gap(px(4.)).child(e.title.clone()).child(
-                div().text_color(p.muted).text_size(px(12.)).child(format!(
-                    "{} × {}     {}",
-                    e.size.0,
-                    e.size.1,
-                    e.time.format("%H:%M:%S")
-                )),
-            ))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .child(div().truncate().child(e.title.clone()))
+                    .child(
+                        div()
+                            .text_color(p.muted)
+                            .text_size(px(11.))
+                            .truncate()
+                            .child(format!(
+                                "{}×{} · {}",
+                                e.size.0,
+                                e.size.1,
+                                e.time.format("%H:%M")
+                            )),
+                    ),
+            )
+            .child(
+                button(("pin", id), l.t("home.pin"), p, false)
+                    .on_click(move |_, _, cx| pins::from_history(cx, &pin_action)),
+            )
             .child(
                 icon_button(("ocr", id), "scan-text", t(cx, "home.ocr"), p, false).on_click(
                     move |_, _, cx| {
@@ -293,11 +331,8 @@ impl Panel {
                 ),
             )
             .child(
-                button(("copy", id), t(cx, "home.copy"), p, false).on_click(move |_, _, cx| {
-                    if let Ok(image) = e.decode() {
-                        copy_image(cx, Arc::new(image), None)
-                    }
-                }),
+                button(("copy", id), t(cx, "home.copy"), p, false)
+                    .on_click(move |_, _, cx| copy_entry(cx, &e)),
             )
             .child(
                 icon_button(("delete", id), "trash", t(cx, "home.delete_item"), p, false).on_click(
@@ -310,5 +345,22 @@ impl Panel {
     }
 }
 
+fn copy_entry(cx: &mut App, entry: &history::Entry) {
+    let s = state(cx);
+    let result = entry
+        .decode()
+        .map_err(anyhow::Error::from)
+        .and_then(|image| {
+            if s.system_integration {
+                clipboard::write_image(s.host.hwnd, &image, &entry.png)?;
+            }
+            Ok(())
+        });
+    let message = match result {
+        Ok(()) => t(cx, "toast.copied"),
+        Err(e) => lang(cx).format("toast.copy_failed", &[&e]),
+    };
+    toast::show(cx, message)
+}
 #[cfg(test)]
 mod interaction;

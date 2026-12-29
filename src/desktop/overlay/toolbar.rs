@@ -193,9 +193,17 @@ impl Overlay {
                 _ => false,
             };
             let label = t(cx, key);
-            let item = icon_button(key, name, label.clone(), p, active)
+            let item = icon_button(key, name, label, p, active)
                 .tooltip(move |w, cx| {
-                    gpui_component::tooltip::Tooltip::new(label.clone()).build(w, cx)
+                    gpui_component::tooltip::Tooltip::new(t(
+                        cx,
+                        if a == Action::Copy {
+                            "ov.copy_tip"
+                        } else {
+                            key
+                        },
+                    ))
+                    .build(w, cx)
                 })
                 .on_click(cx.listener(move |this, _, w, cx| this.action(a, w, cx)));
             line = line.child(item.when(a == Action::Copy, |el| el.bg(p.soft)));
@@ -258,6 +266,7 @@ impl Overlay {
                     false,
                 )
                 .h(px(24.))
+                .aria_label(t(cx, "ov.fill_toggle"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.editor.filled = !this.editor.filled;
                     cx.notify()

@@ -276,6 +276,8 @@ pub(super) fn status(cx: &App, p: Palette) -> Div {
         (s.error.clone(), p.danger)
     } else if !s.status.is_empty() {
         (s.status.clone(), if s.newer { p.accent } else { p.sub })
+    } else if s.newer {
+        (l.format("about.update_found", &[&s.latest]), p.accent)
     } else {
         (l.t("about.up_to_date"), p.muted)
     };

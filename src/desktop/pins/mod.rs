@@ -38,8 +38,12 @@ pub(super) fn recover(cx: &mut App) {
         .filter(|e| e.through)
         .map(|e| e.window)
         .collect::<Vec<_>>();
+    let count = windows.len();
     for window in windows {
         dispatch(cx, window, Action::Pass)
+    }
+    if count > 0 {
+        toast::show(cx, lang(cx).format("toast.passthrough_disabled", &[&count]))
     }
 }
 pub(super) fn close_all(cx: &mut App) {
@@ -49,6 +53,9 @@ pub(super) fn close_all(cx: &mut App) {
         .iter()
         .map(|e| e.window)
         .collect::<Vec<_>>();
+    if !windows.is_empty() {
+        toast::show(cx, t(cx, "toast.all_pins_closed"))
+    }
     for w in windows {
         close(Some(w), cx)
     }
@@ -83,11 +90,15 @@ pub(super) fn open_card(cx: &mut App, item: Payload) {
 }
 pub(super) fn from_history(cx: &mut App, entry: &Entry) {
     match entry.decode() {
-        Ok(image) => open_card(
+        Ok(image) => show(
             cx,
             Payload::Image {
                 base: Arc::new(image),
                 original: Some(entry.png.clone()),
+            },
+            Transform {
+                position: pinpix::geometry::pt(180, 140),
+                ..Default::default()
             },
         ),
         Err(e) => toast::show(cx, e.to_string()),

@@ -153,9 +153,19 @@ impl Panel {
     }
     fn input(&mut self, key: &'static str, initial: &str, w: &mut Window, cx: &mut Context<Self>) {
         self.inputs.entry(key).or_insert_with(|| {
+            let hint = match key {
+                "ai.redact_keywords" => t(cx, "ai.redact_ph"),
+                "ai.model_name" => t(cx, "ai.model_input"),
+                "gen.watermark" => "PinPix".to_owned(),
+                "ai.profile_name" => "OpenAI GPT-4o".to_owned(),
+                "ai.base_url" => "https://api.openai.com/v1".to_owned(),
+                "ai.api_key" => "sk-…".to_owned(),
+                _ => String::new(),
+            };
             let input = cx.new(|cx| {
                 InputState::new(w, cx)
                     .default_value(initial.to_string())
+                    .placeholder(hint)
                     .masked(key == "ai.api_key")
             });
             let owner = state(cx).settings.active_ai_profile_id.clone();
@@ -207,7 +217,8 @@ impl Panel {
                 if state(cx).system_integration
                     && let Err(e) = autorun::update(on)
                 {
-                    toast::show(cx, e.to_string());
+                    log::error!("cannot change startup registration");
+                    toast::show(cx, lang(cx).format("toast.startup_failed", &[&e]));
                     return;
                 }
                 change(cx, |s| s.launch_at_startup = on);
@@ -437,29 +448,49 @@ impl Panel {
         let s = state(cx);
         let cfg = s.paths.root.display().to_string();
         let l = s.lang;
-        let copy = button("copy-path", l.t("about.copy_path"), p, false)
-            .on_click(|_, _, cx| copy_text(cx, &state(cx).paths.root.display().to_string()));
+        let copy = button("copy-path", l.t("about.copy_path"), p, false).on_click(|_, _, cx| {
+            copy_with_message(
+                cx,
+                &state(cx).paths.root.display().to_string(),
+                t(cx, "toast.path_copied"),
+            )
+        });
         col()
             .gap(px(10.))
             .child(
                 row()
+                    .bg(p.surface)
+                    .rounded(px(16.))
                     .gap(px(15.))
-                    .my(px(14.))
-                    .child(img(s.logo.clone()).size(px(66.)))
+                    .p(px(18.))
+                    .mb(px(7.))
+                    .child(img(s.logo.clone()).size(px(42.)))
                     .child(
                         col()
+                            .flex_1()
                             .gap(px(5.))
                             .child(
                                 div()
-                                    .text_size(px(24.))
+                                    .text_size(px(18.))
                                     .font_weight(FontWeight::BOLD)
                                     .child("PinPix"),
                             )
-                            .child(div().text_size(px(13.)).text_color(p.sub).child(format!(
-                                "v{}  ·  Windows {}",
-                                pinpix::VERSION,
-                                std::env::consts::ARCH
-                            ))),
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(p.sub)
+                                    .child(l.format("app.version_prefix", &[&pinpix::VERSION])),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .bg(p.sidebar)
+                            .rounded_full()
+                            .px(px(10.))
+                            .py(px(4.))
+                            .text_size(px(12.))
+                            .text_color(p.sub)
+                            .child("Windows · D3D11"),
                     ),
             )
             .child(section(l.t("about.section_update"), p))
