@@ -1,0 +1,8 @@
+[
+  {"fps":0,  "gif_cs":8, "webp_ms":83, "apng_denominator":15},
+  {"fps":5,  "gif_cs":20,"webp_ms":200,"apng_denominator":5},
+  {"fps":15, "gif_cs":6, "webp_ms":66, "apng_denominator":15},
+  {"fps":24, "gif_cs":4, "webp_ms":41, "apng_denominator":24},
+  {"fps":30, "gif_cs":3, "webp_ms":33, "apng_denominator":30},
+  {"fps":120,"gif_cs":2, "webp_ms":20, "apng_denominator":120}
+]

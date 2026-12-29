@@ -1,0 +1,9 @@
+[
+  {"y":0,  "expected":{"appended":true, "totalW":200, "totalH":160}},
+  {"y":0,  "expected":{"totalW":200, "totalH":160}},
+  {"y":0,  "narrow":true, "expected":{"totalW":200, "totalH":160}},
+  {"y":0,  "blank":true, "expected":{"totalW":200, "totalH":160}},
+  {"y":61, "expected":{"appended":true, "deltaPx":61, "totalW":200, "totalH":221}},
+  {"y":31, "expected":{"totalW":200, "totalH":221}},
+  {"y":0,  "autoCrop":true, "expected":{"autoCropped":true, "deltaPx":-31, "totalW":200, "totalH":190}}
+]

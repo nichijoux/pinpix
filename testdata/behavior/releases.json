@@ -1,0 +1,10 @@
+[
+  {"name":"host setup wins","assets":["readme.txt","setup-$OTHER.exe","PinPix.exe","PinPix-windows-$ARCH-portable.exe","PinPix-Setup-$ARCH.EXE"],"pick":4},
+  {"name":"host portable beats foreign setup","assets":["setup-$OTHER.exe","PinPix.exe","PinPix-$ARCH-portable.exe"],"pick":2},
+  {"name":"setup before unknown","assets":["nightly.exe","setup.exe"],"pick":1},
+  {"name":"first equal match wins","assets":["first-setup-$ARCH.exe","second-setup-$ARCH.exe"],"pick":0},
+  {"name":"foreign only legacy fallback","assets":["pinpix-setup-$OTHER.exe"],"pick":0},
+  {"name":"unclassified exe","assets":["notes.zip","manual.exe"],"pick":1},
+  {"name":"no Windows package","assets":["notes.txt","PinPix.zip"],"pick":-1},
+  {"name":"no assets","assets":[],"pick":-1}
+]

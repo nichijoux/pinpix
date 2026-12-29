@@ -1,0 +1,51 @@
+{
+  "theme": "system",
+  "language": "auto",
+  "launch_at_startup": false,
+  "save_dir": "$CAPTURES",
+  "default_format": "png",
+  "jpeg_quality": 92,
+  "corner_radius": 0,
+  "shadow_size": 0,
+  "watermark_text": "",
+  "delay_seconds": 3,
+  "record_fps": 15,
+  "record_inputs": true,
+  "auto_crop_scroll": true,
+  "auto_check_updates": true,
+  "ocr_engine": "system",
+  "redact_keywords": "",
+  "sync_path": "",
+  "target_lang": "简体中文",
+  "hotkeys": {
+    "capture": "Ctrl+1",
+    "pin_clipboard": "Ctrl+2",
+    "restore_pin": "Ctrl+3",
+    "scroll": "Ctrl+Shift+L",
+    "record": "Ctrl+Shift+G",
+    "fullscreen": "Ctrl+Shift+S",
+    "delay_capture": "Ctrl+Shift+D"
+  },
+  "ai": {
+    "base_url": "https://api.openai.com/v1",
+    "api_key": "",
+    "model": "gpt-4o-mini"
+  },
+  "ai_profiles": [
+    {
+      "id": "openai-default",
+      "name": "OpenAI GPT-4o",
+      "base_url": "https://api.openai.com/v1",
+      "api_key": "",
+      "model": "gpt-4o-mini"
+    },
+    {
+      "id": "ollama-local",
+      "name": "Ollama Local",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "api_key": "",
+      "model": "qwen2.5vl:7b"
+    }
+  ],
+  "active_ai_profile_id": "openai-default"
+}

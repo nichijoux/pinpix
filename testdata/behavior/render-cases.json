@@ -1,0 +1,45 @@
+[
+  {"name":"rectangle", "annotations":[
+    {"kind":"rect", "start":{"x":74,"y":51}, "end":{"x":12,"y":9}}]},
+  {"name":"filled rectangle", "annotations":[
+    {"kind":"rect", "start":{"x":-5,"y":8}, "end":{"x":48,"y":59}, "filled":true}]},
+  {"name":"ellipse", "annotations":[
+    {"kind":"ellipse", "start":{"x":7,"y":9}, "end":{"x":87,"y":53}}]},
+  {"name":"filled ellipse", "annotations":[
+    {"kind":"ellipse", "start":{"x":18,"y":3}, "end":{"x":95,"y":58}, "filled":true}]},
+  {"name":"arrow", "annotations":[
+    {"kind":"arrow", "start":{"x":9,"y":52}, "end":{"x":79,"y":11}}]},
+  {"name":"polyline", "annotations":[
+    {"kind":"polyline", "points":[{"x":3,"y":3},{"x":89,"y":8},{"x":15,"y":46}]}]},
+  {"name":"brush", "annotations":[
+    {"kind":"brush", "strokeWidth":7, "points":[{"x":-10,"y":35},{"x":40,"y":10},{"x":100,"y":55}]}]},
+  {"name":"highlight", "annotations":[
+    {"kind":"highlight", "points":[{"x":10,"y":38},{"x":65,"y":38},{"x":45,"y":15}]}]},
+  {"name":"text", "annotations":[
+    {"kind":"text", "start":{"x":5,"y":24}, "text":"Aa 12 截图"}]},
+  {"name":"step", "annotations":[
+    {"kind":"step", "start":{"x":48,"y":32}, "stepNumber":12, "fontSize":18}]},
+  {"name":"mosaic", "annotations":[
+    {"kind":"mosaic", "start":{"x":14,"y":15}, "end":{"x":91,"y":60}, "blockSize":9}]},
+  {"name":"blur", "annotations":[
+    {"kind":"blur", "start":{"x":20,"y":-8}, "end":{"x":100,"y":44}, "blockSize":5}]},
+  {"name":"erase", "annotations":[
+    {"kind":"erase", "points":[{"x":20,"y":36},{"x":72,"y":28}]}]},
+  {"name":"magnifier", "annotations":[
+    {"kind":"magnifier", "start":{"x":50,"y":30}, "end":{"x":76,"y":30}, "zoomFactor":2}]},
+  {"name":"two spotlights", "annotations":[
+    {"kind":"spotlight", "start":{"x":7,"y":10}, "end":{"x":42,"y":36}},
+    {"kind":"spotlight", "start":{"x":31,"y":25}, "end":{"x":80,"y":57}}]},
+  {"name":"watermark", "annotations":[
+    {"kind":"watermark", "text":"Proof", "opacity":0.5}]},
+  {"name":"preset watermark", "style":{"watermark":"Preset"}},
+  {"name":"explicit watermark suppresses preset", "style":{"watermark":"Preset"}, "annotations":[
+    {"kind":"watermark", "text":"Proof", "opacity":0.5}]},
+  {"name":"ruler leaves image intact", "annotations":[
+    {"kind":"ruler", "start":{"x":4,"y":5}, "end":{"x":60,"y":32}}]},
+  {"name":"overlapping layers", "style":{"cornerRadius":12,"shadowSize":6,"watermark":"Test"}, "annotations":[
+    {"kind":"arrow", "start":{"x":0,"y":5}, "end":{"x":80,"y":48}},
+    {"kind":"spotlight", "start":{"x":25,"y":14}, "end":{"x":65,"y":42}},
+    {"kind":"mosaic", "start":{"x":-2,"y":3}, "end":{"x":79,"y":55}, "blockSize":4},
+    {"kind":"magnifier", "start":{"x":40,"y":26}, "end":{"x":65,"y":26}, "zoomFactor":2.2}]}
+]

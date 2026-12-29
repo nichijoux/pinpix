@@ -1,0 +1,13 @@
+[
+  {"text":"13800001234", "category":"手机号"},
+  {"text":"person+note@example.invalid", "category":"邮箱"},
+  {"text":"99000020000101001X", "category":"身份证"},
+  {"text":"192.0.2.255", "category":"IP地址"},
+  {"text":"sk-synthetic-00000000", "category":"密钥/Token"},
+  {"text":"0000-0000-0000-0000", "category":"银行卡"},
+  {"text":"A ProjectX note", "category":"自定义关键词"},
+  {"text":"仅限内部", "category":"自定义关键词"},
+  {"text":"192.0.2.256", "category":""},
+  {"text":"sk-short", "category":""},
+  {"text":"plain text", "category":""}
+]

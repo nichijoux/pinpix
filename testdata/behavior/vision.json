@@ -1,0 +1,12 @@
+{
+  "languages": ["简体中文", "繁体中文", "English", "日本語", "한국어", "Français", "Deutsch", "Español", "Русский", "Português", "Italiano", "Nederlands", "Polski", "Türkçe", "العربية", "ไทย", "Tiếng Việt"],
+  "tasks": [
+    {"task":"translate","target":"","prompt":"请准确识别图片中的全部文字，并翻译为地道自然的简体中文。保持原有的段落换行与条目结构，仅输出译文内容，不要添加多余解释。"},
+    {"task":"translate","target":"日本語","prompt":"请准确识别图片中的全部文字，并翻译为地道自然的日本語。保持原有的段落换行与条目结构，仅输出译文内容，不要添加多余解释。"},
+    {"task":"document","prompt":"请完整识别图片中的文档内容，精准还原标题层级（使用 Markdown #/##/###）、段落、列表与表格结构。仅输出整理后的 Markdown 文档内容，不要包裹在多余说明中。"},
+    {"task":"table","prompt":"请精准识别图片中的表格数据，完整还原所有行与列。严格输出标准 Markdown 表格（使用 | 列1 | 列2 | 格式），不要添加任何前后解释文字。"},
+    {"task":"formula","prompt":"请精准识别图片中的数学/物理公式，并直接输出标准 LaTeX 公式代码（如 \\int_{0}^{\\tau} v_x(t)\\,dt）。仅输出纯净 LaTeX 代码，不要包含 $$ 定界符或多余解释。"}
+  ],
+  "response": {"choices":[{"message":{"content":"  识别结果\nline 2 \t"}},{"message":{"content":"ignored"}}]},
+  "result":"识别结果\nline 2"
+}

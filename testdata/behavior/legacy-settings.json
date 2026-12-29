@@ -1,0 +1,31 @@
+{
+  "theme": "dark",
+  "language": " ZH-hant ",
+  "launch_at_startup": true,
+  "save_dir": "$EXPORTS",
+  "default_format": "webp",
+  "jpeg_quality": 20,
+  "corner_radius": 12,
+  "shadow_size": 8,
+  "watermark_text": "草稿 © PinPix",
+  "delay_seconds": 15,
+  "record_fps": 30,
+  "record_inputs": false,
+  "auto_crop_scroll": false,
+  "auto_check_updates": false,
+  "ocr_engine": "ppocrv6",
+  "redact_keywords": "内部, Private",
+  "sync_path": "$SYNC",
+  "target_lang": "日本語",
+  "hotkeys": {
+    "capture": "Alt+F1",
+    "restore_pin": "",
+    "fullscreen": "Ctrl+Alt+S"
+  },
+  "ai": {
+    "base_url": "http://127.0.0.1:1/v1",
+    "api_key": "synthetic-only",
+    "model": "fixture-vision"
+  },
+  "update_repo": "ignored/fork"
+}

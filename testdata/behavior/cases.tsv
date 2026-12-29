@@ -1,0 +1,192 @@
+go_source	go_case	origin	section	evidence	input	expected	windows_default	windows_full	rust_case
+internal/ai/models_test.go	TestListModels	1660413	D2	HTTP	模型列表地址、凭据、重复与空 ID	GET /models，保留查询参数，排序去重	通过	通过	—
+internal/ai/models_test.go	TestListModelsResponses	1660413	D2	HTTP	空列表、缺 data、过大响应和 HTTP 错误	区分无结果、协议错误、上限和服务错误	通过	通过	—
+internal/ai/models_test.go	TestListModelsInvalidURLAndCancellation	1660413	D2	HTTP	非法基址和取消的上下文	请求失败，不返回列表	通过	通过	—
+internal/ai/vision_test.go	TestVisionRequestAndFirstChoice	新增	D2	HTTP	vision.json、32×24 色块	四类任务、17 种语言、POST 载荷、可选认证、JPEG 88、首项文本	通过	通过	—
+internal/ai/vision_test.go	TestVisionFailureAndLogBoundary	新增	D2	HTTP	空白、无 choices、4 MiB 截断、429、过期或取消	空白首项可返回空串，原错误传给界面，日志只保留摘要	通过	通过	—
+internal/app/ai_models_test.go	TestAIModelsManualInputAndRemoteSelection	1660413	D2	无头+HTTP	手填模型、刷新、选择远端项	手填模型保存，选中远端项才替换	通过	通过	—
+internal/app/ai_models_test.go	TestAIModelListsAreScopedToSource	1660413	D2	无头+HTTP	切换配置与凭据，旧列表最后返回	相同请求合并，新来源不显示旧结果	通过	通过	—
+internal/app/ai_models_test.go	TestAIModelFetchFailureKeepsManualModel	1660413	D2	无头+HTTP	模型接口拒绝请求	保留手填模型与可重试状态	通过	通过	—
+internal/app/capture_windows_test.go	TestNativeCaptureControlPositions	新增	C1+C2	原生窗口	合成左、上、窄、右屏区域及 100/125/150/200% 缩放，零帧录像机	核对实际 DIP 坐标，左屏控制条横坐标限于 12，预览按固定 1880 换边	需 pinpix_native	通过	—
+internal/app/capture_windows_test.go	TestNativePanelDelayAndCancellation	新增	A1	原生窗口	面板打开或已关闭、替换旧倒计时，在第一次跳秒后取消	先关窗再延时约 120 ms，无窗立即执行，旧通道关闭，非法秒数回 3，跳到 2 后取消，收到关窗通知且不记历史	需 pinpix_native	通过	—
+internal/app/capture_windows_test.go	TestNativeTrimmerClosePreservesExport	新增	C2	原生窗口	空片、重复帧、初始预览刚发出时关闭	空片不弹窗，关窗释放原片，已截出的导出片可读	需 pinpix_native	通过	—
+internal/app/desktop_behavior_test.go	TestAcceleratorSpelling	新增	A1	模拟	字母、数字、导航键、标点、F1 至 F12 边界	Ctrl、Alt、Shift、Super 顺序与名称	通过	通过	—
+internal/app/desktop_behavior_test.go	TestHotkeyRecorderCancelClearAndPersist	新增	A1	无头	录制时单键、修饰键、Esc、删除、切页	提示与预览正确，取消不写盘，清空持久化，切页停止	通过	通过	—
+internal/app/desktop_behavior_test.go	TestTrayCommandsFollowSettingsAndPins	新增	A1	无头	更改延时与快捷键，增减贴图，模拟更新	检查菜单顺序、中英文、数量与取消穿透、关闭全部	通过	通过	—
+internal/app/desktop_behavior_test.go	TestKeyboardMenuNavigationAndDismissal	新增	A1	无头	托盘和贴图菜单上下键、回车、空格与 Esc	跳过分隔和禁用项，循环高亮，先关菜单再执行	通过	通过	—
+internal/app/desktop_behavior_test.go	TestSystemAndExplicitTheme	新增	A1	模拟	系统偏好与显式主题冲突	显式选择优先，保留浅色和深色强调色	通过	通过	—
+internal/app/export_preview_test.go	TestPreviewCoalescesAndMatchesExport	1660413	B3	模拟	突发预览、修改原始点集、切换格式、取消	保留最后请求，快照隔离，输出同源，停止工作线程	通过	通过	—
+internal/app/export_preview_test.go	TestPreviewRejectsPreviousOutputOnError	1660413	B3	模拟	16,385 px 的 WebP 请求	报告错误并清空旧成品	通过	通过	—
+internal/app/history_memory_test.go	TestHistoryReleasesRemovedImages	1660413	B2	模拟	历史超出条数和容量后删除	背后槽位与冗余容量释放	通过	通过	—
+internal/app/history_memory_test.go	TestConcurrentCaptureDedupAndLazyDrag	1660413	B2	模拟+文件	并发加入相同截图，删除后读取拖出快照	保留一条，PNG 与临时文件内容一致	通过	通过	—
+internal/app/history_memory_test.go	TestClosedPinSharesAndReleasesSnapshots	1660413	B2	模拟+文件	多贴图共享、超预算、淘汰和出栈	共享去重计费，落盘可恢复，最后关闭即释放	通过	通过	—
+internal/app/history_memory_test.go	TestDetachedCropAndPinTransforms	1660413	B2	模拟	裁切后对贴图做显示变换	裁图不共享原屏，变换不破坏 OCR 原图	通过	通过	—
+internal/app/history_memory_test.go	BenchmarkHistoryPanel	1660413	B2	基准	6 个历史卡片，各 4 MiB PNG	逐次重绘耗时和分配量	基准另测	5 轮	—
+internal/app/native_windows_test.go	TestIsolatedNativeWindowLifecycle	新增	A1+B2+C1	原生窗口	复用工作台，四类贴图，穿透，排队 OCR，长图转贴图	保存窗口状态，关窗取消任务，删历史可恢复，退出不入栈	需 pinpix_native	通过	—
+internal/app/native_windows_test.go	TestNativeAutoMosaicAndUndo	新增	D1	原生窗口+WinRT	ocr-zh-en.png，遮挡文字，缺少 PP 模型	原图 OCR 回退系统，两个关键词生成同批马赛克，一次撤销与重做	需 pinpix_native	通过	—
+internal/app/overlay_behavior_test.go	TestLoupeUsesPhysicalPixelsAndPrimaryFallback	新增	B1	无头+像素	显示器间隙、非法缩放、150% 半像素、右下角	回主屏，11×11 色格逐个核对，越界用深灰	通过	通过	—
+internal/app/overlay_behavior_test.go	TestClickDragThresholdAndCancellation	新增	B1	模拟	7 与 8 px 分界、窄拖动、反拖、取消、禁吸附	严格区分点击吸附与拖选，取消不提交	通过	通过	—
+internal/app/overlay_behavior_test.go	TestSelectionResizeMoveAndMinimum	新增	B1	模拟	四角拖动、移动、15 与 16 px	交集裁切，过小缩放保持原框	通过	通过	—
+internal/app/overlay_behavior_test.go	TestFreehandAndPolygonSelectionMasks	新增	B1	模拟	自由手绘与多边形三角选区	多边形至少三点后双击，成品外部透明	通过	通过	—
+internal/app/overlay_behavior_test.go	TestOverlayKeyboardCommands	新增	B1	无头	Ctrl+Tab、空格、Shift+C、方向键、工具键与删除	切换形状、吸附、色值、工具和一像素微移，支持两种重做	通过	通过	—
+internal/app/overlay_behavior_test.go	TestLegacyPathMoveUndoAndRedo	新增	B1	模拟	移动画笔或折线路径后撤销再重做	旧版撤销仍保留移动后的点和成品，差异须显式复核	通过	通过	—
+internal/app/overlay_behavior_test.go	TestOverlayUndoLimitRulerAndText	新增	B1	模拟	标尺拖动、25 个序号、撤销、插入文本	标尺不入图，仅 24 次撤销，空白文本忽略，新操作清重做	通过	通过	—
+internal/app/overlay_behavior_test.go	TestOverlayReselectAndCloseReleasesCapture	新增	B1	模拟	连续右键、重复关闭、迟到输入	先重选后退出，释放屏幕图、位图和 HDR，关闭后拒绝输入	通过	通过	—
+internal/app/overlay_snap_test.go	TestOverlaySnapPhysicalCoordinates	1660413	B1	模拟	负坐标副屏，125%、150%、200%	窗口边界内外差一像素，换屏点击与选择后锁屏	通过	通过	—
+internal/app/overlay_toolbar_test.go	TestOverlayAIMenuKeepsPressedItem	1660413	B1	无头	展开 AI 子菜单并按住各项	按下时不被底层画布抢占	通过	通过	—
+internal/app/overlay_toolbar_test.go	TestOverlayCanvasStillDismissesMenus	1660413	B1	无头	打开子菜单后点击画布	关闭菜单	通过	通过	—
+internal/app/overlay_toolbar_test.go	TestOverlayToolbarDoesNotDrawOnCanvas	1660413	B1	无头	点击工具栏	画布不新增图元	通过	通过	—
+internal/app/overlay_toolbar_test.go	TestOverlayMoreMenuChoosesAnnotationTool	1660413	B1	无头	从更多菜单选批注工具	切换当前工具	通过	通过	—
+internal/app/overlay_toolbar_test.go	TestOverlayToolbarExposesDirectQRCodeButton	1660413	B1	无头	定位二维码入口	直接扫码按钮可见	通过	通过	—
+internal/app/pin_lifecycle_test.go	TestPinWheelBoundsAndThumbnail	新增	B2	模拟时钟	滚轮、Ctrl 滚轮、缩略	1.08 倍和 8 个百分点，缩放 25% 至 400%，透明度 20% 至 100%	通过	通过	—
+internal/app/pin_lifecycle_test.go	TestPinKeyboardAndRestoreSnapshot	新增	B2	无头	R H G T M 0、Ctrl+Z、Esc、保存快照	变换元数据保留，快照图像排除显示效果与新增批注	通过	通过	—
+internal/app/pin_lifecycle_test.go	TestCardRestoreOrderAndColorRecognition	新增	B2	模拟	文字、颜色、文件入栈，空栈恢复	逆序返回，六位色值可带井号，空栈不加历史	通过	通过	—
+internal/app/pin_lifecycle_test.go	TestClosedPinFileEvictionAndExit	新增	B2	文件	第 13 项、损坏图片、退出清空	淘汰、解码失败和退出都关闭文件并删除临时路径	通过	通过	—
+internal/app/pin_lifecycle_test.go	TestRestoreFallsBackToRAMWhenTempIsBlocked	新增	B2	子进程	普通文件占用数据根 temp，快照容量超过 28 MiB	记录警告并保留可解码 PNG	通过	通过	—
+internal/app/pin_lifecycle_test.go	TestHistoryPromotionAndDragMaterialization	新增	B2	模拟+文件	重复截图、PNG 拖出、文件拖出和目录不可写	复用 ID 与缩略图，按需创建并复用路径，失败时仍读 PNG	通过	通过	—
+internal/app/pin_lifecycle_test.go	TestClearHistoryPreservesActiveAndClosedPins	新增	B2	无头	清空历史后读拖出与关闭快照	不破坏活跃贴图和已持有内容	通过	通过	—
+internal/app/pin_lifecycle_test.go	TestHistoryLimitsAndThumbnailBounds	新增	B2	模拟	19 项、容量恰满与超出、长宽极端缩略图	18 条与 28 MiB，单条超限保留，缩略不超过 240×140	通过	通过	—
+internal/app/pin_menu_test.go	TestPinMenuHighlightsOnlyCurrentPointerItem	1660413	B2	无头	两种主题下移动菜单指针	仅当前行高亮	通过	通过	—
+internal/app/pin_selection_test.go	TestPinNoDefaultHoverToolbar	1660413	B2	无头	贴图默认悬停	不出现常驻工具栏	通过	通过	—
+internal/app/pin_selection_test.go	TestPinCanSelectPartOfOneRecognizedLine	1660413	B2	无头	对单行词框划词	可选部分字符	通过	通过	—
+internal/app/pin_selection_test.go	TestSelectableOCRWordsPreserveWordAndLineGaps	1660413	B2	模拟	含空格和跨行的词框	字符几何和分隔符正确	通过	通过	—
+internal/app/pin_selection_test.go	TestPinSelectsTextDirectlyByDefault	1660413	B2	无头	默认模式按中文字	直接划词	通过	通过	—
+internal/app/pin_selection_test.go	TestPinHoverTracksOCRText	1660413	B2	无头	指针移入移出 OCR 字框	悬停状态随位置变化	通过	通过	—
+internal/app/pin_selection_test.go	TestPinDoubleClickTextSelectsLine	1660413	B2	无头	双击已识别文字	选择该行	通过	通过	—
+internal/app/pin_selection_test.go	TestPinCanSelectTextNearTop	1660413	B2	无头	贴图顶部文字	可选中近顶部文字	通过	通过	—
+internal/app/pin_selection_test.go	TestPinBlankAreasAndAltLeaveWindowDragging	1660413	B2	无头	空白区域、Alt、缩略图	保留拖窗操作	通过	通过	—
+internal/app/pin_selection_test.go	TestPinAnnotationViaContextMenuDoesNotSelectText	1660413	B2	无头	菜单进入批注并拖动	不触发文字选择，完成退出	通过	通过	—
+internal/app/pin_selection_test.go	TestPinSelectionCoordinatesFollowTransform	1660413	B2	无头	旋转、翻转和缩放组合	坐标可逆，显示选区覆盖命中文字	通过	通过	—
+internal/app/pin_selection_test.go	TestPinDoesNotSelectBeforeOCRIsReady	1660413	B2	无头	OCR 未就绪时点击	不吞拖窗输入	通过	通过	—
+internal/app/pin_selection_test.go	TestPinSelectionBarNeverOccludesSmallPinText	1660413	B2	模拟	小尺寸贴图选区工具条	不遮挡已选文本	通过	通过	—
+internal/app/pin_test.go	TestImagePinDisplaySize	1660413	B2	模拟	原始、缩放、旋转和极小截图	物理像素大小、最小一像素与 76×76 缩略	通过	通过	—
+internal/app/pin_test.go	TestPlacePinMenuRect	1660413	B2	模拟	150% 缩放、右下边界及负原点工作区	菜单调整位置并保留边距	通过	通过	—
+internal/app/pin_test.go	TestPinRightClickOpensContextMenu	1660413	B2	无头	四种贴图按下、松开或取消右键	仅成功松开后弹出菜单	通过	通过	—
+internal/app/pin_test.go	TestPinContextMenuUnifiedThemeAndActions	1660413	B2	无头	两种主题、选词菜单操作	命中对应动作并应用标记	通过	通过	—
+internal/app/pin_test.go	TestClickThroughPinCanBeRecoveredAndClosed	1660413	B2	无头	穿透开关、工作台恢复和关闭全部	清除穿透并可关窗	通过	通过	—
+internal/app/pin_test.go	TestRecentCapturesCopyNoDuplicateAndActions	1660413	B2	无头+文件	历史去重、生成临时图、删除卡片	同图不重复，保留其他卡片和可操作入口	通过	通过	—
+internal/app/scroll_behavior_test.go	TestScrollControlBarResetsAndCancels	新增	C1	无头	自动开关、上下各裁 24 px、换向、取消	预览尺寸更新，换向重置，停止信号发出且不记历史	通过	通过	—
+internal/app/settings_compat_test.go	TestSettingsDefaultWireFormat	新增	A2	文件	缺失设置文件、default-settings.json	读时不创建，保存保留 22 个键与七项快捷键	通过	通过	—
+internal/app/settings_compat_test.go	TestLegacySettingsAndMirrors	新增	A2	文件	legacy-settings.json，旧 AI、文件或目录同步	补齐配置，保留显式空项，忽略旧仓库，镜像与本地一致	通过	通过	—
+internal/app/settings_compat_test.go	TestSettingsLoadBoundaries	新增	A2	文件	质量、延时和帧率端点，空字段与类型错误	越界回默认，清空 capture 重置整组，单项置空保留	通过	通过	—
+internal/app/settings_compat_test.go	TestProfileRepairSelectionAndDeletion	新增	A2	文件	缺失和重名配置、切换与删除	补 ID 与名称，回退首项，同步旧字段，保留最后一项	通过	通过	—
+internal/app/settings_test.go	TestDefaultUpdateRepo	1660413	D3	文件	旧 update_repo	默认仓库固定，旧字段不干扰语言	通过	通过	—
+internal/app/settings_test.go	TestDefaultDataLocations	1660413	A2	文件	默认存储根	配置、截图和模型使用统一路径	通过	通过	—
+internal/app/settings_test.go	TestLoadSettingsRelocatesOnlyOldExportDefault	1660413	A2	文件	旧默认导出位置、定制或空目录	仅迁移旧默认路径	通过	通过	—
+internal/app/settings_test.go	TestSaveSettingsReportsSyncFailureWithoutLosingLocalSettings	1660413	A2	文件	不可写同步目标	返回同步错误，本地仍成功	通过	通过	—
+internal/app/settings_test.go	TestLoadSettingsInvalidJSONUsesDefaults	1660413	A2	文件	损坏 JSON	忽略部分解码结果，恢复默认	通过	通过	—
+internal/app/single_instance_test.go	TestRunSingleInstance	1660413	A1	子进程	专用短路径内启动两实例	次实例正常退出，不初始化界面	通过	通过	—
+internal/app/single_instance_test.go	TestRunSingleInstanceHelper	1660413	A1	辅助	由 TestRunSingleInstance 启动	模拟首个持锁者与第二个进程	辅助入口	辅助入口	—
+internal/app/toast_test.go	TestToastShadowStaysInsideTransparentWindow	1660413	A1	无头	浅深主题、100% 至 200%、长短文案	阴影边界完整，复用后内容刷新	通过	通过	—
+internal/app/update_windows_test.go	TestNativeUpdateStatusAndToastReplacement	新增	D3+A1	原生窗口+模拟	静默和手动检查、检查中重入、404、同版、新版、429，带操作提示	忽略重入，静默有新版仍提示，失败保留上次更新并清时间，旧提示定时器不关新窗	需 pinpix_native	通过	—
+internal/app/vision_profiles_test.go	TestVisionProfilesCompleteOutOfOrder	新增	D2	HTTP	两个配置与目标语言，先发后至	各请求保留原载荷并独立返回，当前配置保持新值，不判断窗口结果	通过	通过	—
+internal/app/vision_windows_test.go	TestNativeVisionLateResponse	新增	D2	原生窗口+HTTP	文档任务切换配置，第二响应一行，第一响应十二行后到	窗口先短后长，旧结果覆盖，活动和落盘配置仍是第二项	需 pinpix_native	通过	—
+internal/autostart/autostart_other_test.go	TestUnsupported	1660413	A2	非Windows	调用自启动接口	报告不支持	仅非 Windows	仅非 Windows	—
+internal/autostart/autostart_windows_test.go	TestSetEnabledAt	1660413	A2	注册表	随机隔离键，带空格、中文、UNC 和相对路径，重复开关	绝对路径加引号，替换或删除指定值，保留其他应用	通过	通过	—
+internal/autostart/autostart_windows_test.go	TestMissingKey	1660413	A2	注册表	键不存在时读取和关闭	未开启，不创建键	通过	通过	—
+internal/autostart/autostart_windows_test.go	TestMissingValue	1660413	A2	注册表	目标值缺失，存在无关值	未开启，不改变无关值	通过	通过	—
+internal/autostart/autostart_windows_test.go	TestEnabledAtEmptyValue	1660413	A2	注册表	目标为空字符串	未开启	通过	通过	—
+internal/autostart/autostart_windows_test.go	TestEnabledAtUnexpectedType	1660413	A2	注册表	目标是 DWORD	读取报告类型错误，关闭时可删除	通过	通过	—
+internal/barcode/barcode_test.go	TestLinearBarcodeFixtures	新增	D1	模拟	barcodes.json 固定八组条纹	核对格式和内容，UPC-A 返回带前导零的 EAN-13	通过	通过	—
+internal/barcode/barcode_test.go	TestQRContentPaletteAndErrors	新增	D1	模拟	二维码尺寸 127、128、220，中英文、空输入和空图	小尺寸回到 256，两种颜色，内容往返，区分空图与未检测	通过	通过	—
+internal/canvas/behavior_test.go	TestRenderFinalReferencePixels	新增	B1	像素	render-cases.json 与 render-reference.png	20 组单工具和重叠效果逐像素相同，原图不变	通过	通过	—
+internal/canvas/behavior_test.go	TestCropPixelCentersOnOffsetRows	新增	B1	像素	非零原点、非连续行、分数多边形、短路径与空裁切	像素中心判定，越界裁切，少于三点复制，空裁为透明 1×1	通过	通过	—
+internal/canvas/behavior_test.go	TestColorCardOrderingAndRounding	新增	B1	模拟	黑、灰、蓝、品红	HEX、RGB、HSV、HSL 顺序与舍入	通过	通过	—
+internal/canvas/render_effects_test.go	TestSlidingBlurMatchesDirectSum	1660413	B1	像素	多半径和贴边、窄矩形模糊	等于两次逐项求和的截断结果	通过	通过	—
+internal/canvas/render_effects_test.go	TestSparseErasePreservesDiffusion	1660413	B1	像素	智能擦除的三条路径	匹配既有扩散算法校验值	通过	通过	—
+internal/canvas/render_effects_test.go	BenchmarkBlur	1660413	B1	基准	1080p 上 960×540 区域，半径 10	模糊耗时与分配量	基准另测	5 轮	—
+internal/canvas/render_effects_test.go	BenchmarkSmartEraseDiagonal	1660413	B1	基准	1080p 全幅斜线擦除，线宽 5	成品渲染耗时与分配量	基准另测	5 轮	—
+internal/export/document_behavior_test.go	TestDOCXHeadingLevelsAndText	新增	D2	解码	DOCX 标题、三级标题、空行、中英及特殊字符	解包 XML 后文本、加粗、字号和首部空格正确	通过	通过	—
+internal/export/document_behavior_test.go	TestTableSeparatorsAndCSVQuoting	新增	D2	解码	Markdown 表头、竖线、制表、逗号、引号、换行	跳过分隔行，输入逗号直接拆分，CSV 输出带 BOM 并转义	通过	通过	—
+internal/export/document_behavior_test.go	TestXLSXInlineStringsAndColumnBoundary	新增	D2	解码	XLSX 空或自定义表名，跨 Z 列，前导零和公式样式文本	名称转义、单元格定位、按字符串保存	通过	通过	—
+internal/export/image_behavior_test.go	TestStaticImageFormatsDecoded	新增	B3	解码	96×48 双色图与批注，四种格式、大小写与未知格式	无损像素、JPEG 内区、PDF 页面和引用、未知格式回 PNG	通过	通过	—
+internal/export/image_behavior_test.go	TestStaticTransparencyAndQualityFallback	新增	B3	解码	半透明与透明像素、非法质量、空图和字节单位边界	保留 alpha，异常质量回 90，空图报错	通过	通过	—
+internal/i18n/catalog_test.go	TestLocaleNormalizationAndFallback	新增	A1	模拟	空、系统、地区语言、未知语言与缺键	中英归一化，未知语言回英语，未找到键原样返回	通过	通过	—
+internal/i18n/catalog_test.go	TestBilingualCatalog	新增	A1	模拟	catalog.json	315 个键逐项比对双语原文与格式参数	通过	通过	—
+internal/logging/crash_rotation_test.go	TestCrashLogRotationBoundary	新增	A2	子进程	预置崩溃日志为 1 MiB 或多 1 字节	等于上限追加，超出后下次启动保留一份备份	通过	通过	—
+internal/logging/logging_test.go	TestRotatingWriterBoundsAndReopen	1660413	A2	文件	小容量轮换、重开与大消息	单份限长，保留三份备份和最新记录	通过	通过	—
+internal/logging/logging_test.go	TestRotatingWriterRecoversAfterRotationFailure	1660413	A2	文件	制造轮换失败并解除阻塞	后续恢复写入，关闭后拒绝写	通过	通过	—
+internal/logging/logging_test.go	TestRotatingWriterConcurrent	1660413	A2	文件	多个协程同时写日志	并发写入和关闭成功	通过	通过	—
+internal/logging/logging_test.go	TestRemoteErrorDoesNotExposeProviderContent	1660413	A2	模拟	带内容的远端错误、取消与超时	只留状态码、类型或取消及超时摘要	通过	通过	—
+internal/logging/logging_test.go	TestLoggingCapturesDiagnosticsAndRuntimePanic	1660413	A2	子进程	标准日志、结构化日志、后台 panic	常规日志与崩溃栈分开落盘	通过	通过	—
+internal/logging/logging_test.go	TestLoggingPanicHelper	1660413	A2	辅助	由日志测试启动	主动触发合成后台崩溃	辅助入口	辅助入口	—
+internal/ocr/manager_test.go	TestDownloadAssetRetriesInterruptedTransfer	1660413	D1	HTTP	响应短于声明长度	重试后只保留完整内容	通过	通过	—
+internal/ocr/manager_test.go	TestDownloadAssetRetriesTemporaryFailures	1660413	D1	HTTP	408、429、502、503	暂时失败可重试	通过	通过	—
+internal/ocr/manager_test.go	TestDownloadAssetRetriesChecksumMismatch	1660413	D1	HTTP	下载摘要不匹配	重试到正确文件	通过	通过	—
+internal/ocr/manager_test.go	TestDownloadAssetRetryLimitRemovesPartialFile	1660413	D1	HTTP	持续失败	达到重试上限并清理临时文件	通过	通过	—
+internal/ocr/manager_test.go	TestDownloadAssetDoesNotRetryPermanentFailure	1660413	D1	HTTP	永久性请求失败	立即失败，不重试	通过	通过	—
+internal/ocr/manager_test.go	TestDownloadAssetCancellationDuringRetry	1660413	D1	HTTP	重试期间取消	取消生效并停止下载	通过	通过	—
+internal/ocr/manager_windows_test.go	TestPPOCRv6Integration	1660413	D1	ONNX	专用目录安装或验证后的空白样本	检测与识别会话均可推理	按条件跳过	通过	—
+internal/ocr/model_files_test.go	TestOfflineEngineMissingAndInvalidInput	新增	D1	模拟	缺模型、空或过小图、未识别引擎名	区分错误，不残留会话，未知引擎回系统	通过	通过	—
+internal/ocr/model_files_test.go	TestModelFilesAndRuntimeExtraction	新增	D1	文件	合成 wheel、1023 与 1024 字节边界、两次卸载	只取指定 DLL，提供程序可选，不删除无关文件	通过	通过	—
+internal/ocr/processing_test.go	TestCTCRepeatsBlanksAndScores	新增	D1	模拟	CTC 重复、空白、无效概率和换行字典	去重、分隔、跨度和置信分数正确	通过	通过	—
+internal/ocr/processing_test.go	TestAlignmentPaddingGapsAndLineOrder	新增	D1	模拟	补边、批量对齐、原图裁切与乱序中英文框	单词边界、行号、阅读顺序及空格正确	通过	通过	—
+internal/ocr/processing_test.go	TestDetectionExpansionAndInputChannels	新增	D1	模拟	合成概率图和固定 RGB 平面	扩框并过滤噪点，检测与识别按 BGR 归一化	通过	通过	—
+internal/ocr/recognition_windows_test.go	TestWinRTPrintedText	新增	D1	WinRT	ocr-zh-en.png 及反色	两行混排文字、行号和词框位于原图	按条件跳过	通过	—
+internal/ocr/recognition_windows_test.go	TestPPOCRPrintedTextAndIdleReload	新增	D1	ONNX+模拟时钟	ocr-zh-en.png 和反色，59 秒续期，60 秒空闲	真实推理会话复用、卸载、重载和重复释放	按条件跳过	通过	—
+internal/record/cache_bench_test.go	BenchmarkCaptureCache1080	1660413	C2	基准	1920×1080 普通帧 30 张	每段耗时和分配、缓存及落盘 MiB	基准另测	5 轮	—
+internal/record/cache_bench_test.go	BenchmarkCaptureCacheNoise1080	1660413	C2	基准	1920×1080 高熵帧 15 张	越过缓存预算后落盘并关闭	基准另测	5 轮	—
+internal/record/clip_test.go	TestClipSpillSeekTrimAndClose	1660413	C2	文件	混合缓存 6 帧，乱序读，关闭原片并发读子片	无损，纯内存片不持文件，最后一个引用关闭删除	通过	通过	—
+internal/record/clip_test.go	TestClipRawTrimKeepsOnlySelectedReferences	1660413	C2	模拟	原始帧只截取一帧	索引独立，父片关闭后能读	通过	通过	—
+internal/record/clip_test.go	TestFrameWriteFailurePreservesPrefixAndOutput	1660413	C2	文件	临时目录阻塞与坏压缩块	前缀完整，导出失败保留已有文件，临时文件清除	通过	通过	—
+internal/record/clip_test.go	TestManualStopDuringCapture	1660413	C2	模拟	采集中两个调用者同时停止	完成在途帧，采集器关闭，仅交付一次	通过	通过	—
+internal/record/clip_test.go	TestRecorderAutoStopAndPause	1660413	C2	模拟	暂停、续录、三帧自动结束与采集器初始化失败	暂停不计帧，采集器先释放，保留正确时长和错误	通过	通过	—
+internal/record/encode_test.go	TestWebPStaticRoundTrip	1660413	C2	解码	静态 WebP 不同尺寸、透明度和 16,385 px	解码像素相同，超限报错	通过	通过	—
+internal/record/encode_test.go	TestStreamingAnimationRoundTrip	1660413	C2	解码	五帧从文件流式导出 GIF、APNG、WebP	回读帧顺序、时基、循环和像素	通过	通过	—
+internal/record/encode_test.go	TestTrimBeginningOnRepeatedFrame	1660413	C2	解码	从重复帧开始截取内存和文件片段	保留选段首帧，重复内容不再写盘	通过	通过	—
+internal/record/encode_test.go	TestAnimationMixedAlpha	1660413	C2	解码	透明和不透明帧交错	APNG 与 WebP 逐帧正确覆盖	通过	通过	—
+internal/record/encode_test.go	BenchmarkAnimatedWebPIdentical	1660413	C2	基准	640×360 相同帧 10 张，15 FPS	WebP 编码耗时、分配和输出长度	基准另测	5 轮	—
+internal/record/input_overlay_test.go	TestInputHintDrawingAndClipping	新增	C2	像素	左上角蓝橙与指针圆环，Ctrl+1 提示区 78×48 边界	核对颜色与裁切，空间不足不画，不采集按键	通过	通过	—
+internal/record/integration_windows_test.go	TestRecordingIntegration	1660413	C2	MediaFoundation	160×96 合成片段，10 FPS	四格式文件均生成，检查 MP4 容器标记	按条件跳过	通过	—
+internal/record/lifecycle_test.go	TestDefaultCacheSpillsWithoutDroppingFrames	新增	C2	文件	1920×1080 高熵图五张再重复末帧，实际 32 MiB 缓存	前四内存，第五落盘，重复不再写，400 ms 六帧乱序无损，预留量常数 512 MiB	通过	通过	—
+internal/record/lifecycle_test.go	TestPreviewAndExportOutliveOriginal	新增	C2	文件+解码	嵌套裁剪、反向端点、乱序预览、先关原片和预览	复用有效备用帧，关闭后导出仍正确，最后释放句柄	通过	通过	—
+internal/record/lifecycle_test.go	TestRecorderSkipsMissesAndPreservesPrefix	新增	C2	模拟	先抓取失败，再正常帧或非法布局	跳过瞬时错误，布局错误交付完整前缀	通过	通过	—
+internal/record/lifecycle_test.go	TestRecorderLimitsBeforeCapture	新增	C2	模拟	空、超大区域与 FPS 0、7、80	不为非法区域分配采集器，默认 15，上限 30，默认帧数为 120 秒	通过	通过	—
+internal/record/lifecycle_test.go	TestAnimationShortWriteAndFailedReplace	新增	C2	文件	短写输出和目录占用目标	保留首个短写错误，原目录无损，不留临时文件	通过	通过	—
+internal/record/lifecycle_test.go	TestEmptyAndInvalidFrameExports	新增	C2	文件	空片、空帧、异尺寸帧	文件导出失败且无残片，区分三个字节编码接口	通过	通过	—
+internal/record/mp4_decode_windows_test.go	TestMP4OddCropAndPlayback	新增	C2	MediaFoundation+FFmpeg	161×97 异色分区，截取第 2 至 5 帧，中文路径	独立回放 160×96 四帧，验证方向、通道和时间戳	按条件跳过	通过	—
+internal/record/timing_test.go	TestAnimationClocksAndIdenticalFrames	新增	C2	解码	record-timing.json、重复帧和单帧	核对 GIF 百分秒、WebP 毫秒和 APNG 分母，单帧 WebP 静态	通过	通过	—
+internal/redact/redact_test.go	TestCategoriesAndUnclippedPadding	新增	D1	模拟	redaction.json，词框紧贴左上角	分类与原文一致，外扩 3 px 可为负坐标	通过	通过	—
+internal/redact/redact_test.go	TestRedactionLineGroupingAndWindowSize	新增	D1	模拟	交错行、邮箱与卡号拆词、自定义关键词	同一行至多合并四词，保留首项分类和文本	通过	通过	—
+internal/redact/redact_test.go	TestRedactionMergeAtHalfOverlap	新增	D1	模拟	两个框重叠 50% 与 45%	恰到一半合并，低于一半分开	通过	通过	—
+internal/stitch/boundary_test.go	TestRejectedFramesAndReversePolicy	新增	C1	像素	scroll.json，空、重复、不同尺寸、空白、反向帧与切换自动裁剪	无效帧不污染，关闭裁剪后反向只记视口，重启从该视口回退	通过	通过	—
+internal/stitch/boundary_test.go	TestManualCropKeepsLast32Rows	新增	C1	像素	负裁边、24 px、超裁与 17 行短图	上下裁切保留至少 32 行，不足时保留全部	通过	通过	—
+internal/stitch/boundary_test.go	TestStitchLimitAndRecovery	新增	C1	像素	横纵两向滚到 32000 px、再多 160 px 后回退	整帧拒收越界帧，按最后成功帧回退 80 px，全图逐行相同	通过	通过	—
+internal/stitch/stitcher_test.go	TestCanvasResizeAndCroppedPreview	1660413	C1	像素	非零原点、跨步行、横纵往返与手动裁剪	预览与独立成品一致，后续拼接不改动旧结果	通过	通过	—
+internal/stitch/stitcher_test.go	TestStickyBandsAndReusedGrabBuffer	1660413	C1	像素	固定顶底各 20 行，复用并清空采集缓冲	粘性栏只保留一次，内容稳定	通过	通过	—
+internal/stitch/stitcher_test.go	TestUnchangedFrameDoesNotAllocate	1660413	C1	分配	相同画面重复加入 20 次	稳态每次零分配	通过	通过	—
+internal/stitch/stitcher_test.go	BenchmarkStitchPreview20	1660413	C1	基准	1280×720 首帧，步长 240 px，20 步	检查尺寸并读取预览，记录整段耗时和分配	基准另测	5 轮	—
+internal/storage/compat_test.go	TestDataPathsAndAtomicFailure	新增	A2	文件	相对中文数据根和原子写入中断	子路径固定，原错误保留，不破坏上个设置文件，不留临时文件	通过	通过	—
+internal/storage/compat_test.go	TestCleanupExactAgeRegularFilesOnly	新增	D3	文件	7 天整、差 1 秒、未来时间与嵌套文件	仅移除满 7 天的顶层普通 exe 和 part 文件，不区分大小写	通过	通过	—
+internal/storage/storage_test.go	TestExecutableDirectoryAvoidsEphemeralGoRunData	1660413	A2	模拟	已安装、go run 和 go test 的程序路径	仅 go run 采用工作目录，避免数据落到临时区	通过	通过	—
+internal/storage/storage_test.go	TestResolvePrefersInstallDirectory	1660413	A2	文件	安装目录可写	首选其 data 子目录，不残留探测文件	通过	通过	—
+internal/storage/storage_test.go	TestResolveFallbackAndExplicitOverride	1660413	A2	文件	安装目录被占用、显式覆盖可用或失败	默认回旧根并携带原因，显式不可写不回退	通过	通过	—
+internal/storage/storage_test.go	TestMigrateLegacyMovesOnlyOwnedData	1660413	A2	文件	旧设置、OCR、其他文件混存	只迁移应用拥有的设置与模型	通过	通过	—
+internal/storage/storage_test.go	TestMigrateLegacyPreservesExistingDestination	1660413	A2	文件	目标已存在	保留两侧文件	通过	通过	—
+internal/storage/storage_test.go	TestMigrationFailureRetainsSource	1660413	A2	文件	目标路径异常	迁移失败保留源文件	通过	通过	—
+internal/storage/storage_test.go	TestCrossDriveCopyCommitsBeforeRemovingSource	1660413	A2	文件	直接调用跨卷复制逻辑，成功复制与短写	确认提交后才删除源，未使用两个物理卷	通过	通过	—
+internal/storage/storage_test.go	TestMigrationRejectsDestinationInsideSource	1660413	A2	文件	新根位于旧 OCR 下	拒绝嵌套迁移	通过	通过	—
+internal/storage/storage_test.go	TestWriteFileReplacesAndCleansTemporaryFiles	1660413	A2	文件	已有文件上重复写入	最终内容正确，无临时残留	通过	通过	—
+internal/storage/storage_test.go	TestCleanupUpdatesPreservesRecentAndUnrelatedFiles	1660413	D3	文件	旧更新件、新包及无关文件	保留新包和无关文件	通过	通过	—
+internal/updater/release_test.go	TestReleaseAssetPreference	新增	D3	模拟	releases.json、无架构 PinPix.exe 与缺包	校验发布字段和选包顺序，只有异架构安装器也可能选中，缺下载地址报错	通过	通过	—
+internal/updater/release_test.go	TestReleaseStatusAndVersionComparison	新增	D3	模拟	404、429、坏 JSON、空版本、相等及更旧版本	区分无更新与请求错误，预发布后缀字典序	通过	通过	—
+internal/updater/release_test.go	TestUpdateDownloadProgressAndCancellation	新增	D3	HTTP+文件	分块传输，使用元数据长度，随后取消	默认包名，进度到 100%，取消不覆盖旧包也不留残片	通过	通过	—
+internal/updater/updater_test.go	TestDownloadAssetUsesSelectedDirectory	1660413	D3	HTTP+文件	选择下载目录	包内容与路径正确	通过	通过	—
+internal/updater/updater_test.go	TestDownloadAssetRejectsPathTraversal	1660413	D3	HTTP+文件	包含目录跳转的包名	拒绝越界名称	通过	通过	—
+internal/updater/updater_test.go	TestDownloadAssetCleansInterruptedTransfer	1660413	D3	HTTP+文件	传输中断	移除未完成下载	通过	通过	—
+internal/winapi/capture_behavior_test.go	TestSnapLeafPaneAndNativeMinimum	新增	B1	模拟	window-tree.json 七处命中	窗口最小尺寸、嵌套原生子项及无句柄面板按前后关系命中	通过	通过	—
+internal/winapi/capture_behavior_test.go	TestHDRWhiteLevelAndHighlightRollOff	新增	B1	像素	FP16 负值与高光，79、80、240、1000、1001 nit，缺通道	逐通道映射，非法白点回 240，错误帧返回空	通过	通过	—
+internal/winapi/grabber_windows_test.go	TestGDIGrabberCopiesSyntheticDIBAndCloses	新增	B1	GDI	空区域、内存 DC 和偏移采集框、重复关闭	拒绝空框，逐像素验证方向与 BGRA 转换，复用同尺寸缓冲，关闭后不可抓取	通过	通过	—
+internal/winapi/media_behavior_windows_test.go	TestWindowsOCRPreparationAndSpacing	新增	D1	像素	深浅背景、最大边约束与中英日空格	反色、缩放、24 px 补边与行清理，空图报错	通过	通过	—
+internal/winapi/media_behavior_windows_test.go	TestMP4InputChecksBeforeOpeningOutput	新增	C2	文件	无帧、首帧读取失败、空帧与 15 px 窄边	原始错误可辨，输出文件未创建	通过	通过	—
+internal/winapi/windows_test.go	TestSnapRectAt	1660413	B1	模拟	负原点、层叠、镂空、窗框、无句柄区域和边界	命中最前可见区域，去除边框，右下边界排除	通过	通过	—
+internal/winapi/windows_test.go	BenchmarkSnapRectAt	1660413	B1	基准	100 个含子项的窗口，命中末项	记录命中耗时与分配	基准另测	5 轮	—
+internal/winapi/windows_windows_test.go	TestNativeWindowSnapshot	1660413	B1	原生窗口	在测试桌面创建真实 HWND、镂空、透明和隐藏窗口	核对 Z 序、子窗裁切、穿透和边框	通过	通过	—
+main_behavior_windows_test.go	TestStartupBeforeUI	新增	A1+A2	子进程	专用套接字接收含中文参数，迁移目的地被占	传递参数和工作目录后早退，迁移错误有脱敏日志，旧设置不变且均未启动界面	通过	通过	—
+main_startup_test.go	TestGenerateDoesNotInitializeRuntimeData	1660413	A1	子进程	客户端生成时设置不可写数据根	生成流程不要求运行时存储可用	通过	通过	—
+main_startup_test.go	TestGenerateStartupHelper	1660413	A1	辅助	由生成测试启动	执行生成入口	辅助入口	辅助入口	—
+main_test.go	TestCanvasAnnotationsAndColorFormats	1660413	A2+B1	模拟+文件	批注合成、颜色、引擎、版本、翻译与多个 AI 配置	成品尺寸和格式、版本顺序、双语和增删保存正确	通过	通过	—
+main_test.go	TestRedactSensitiveRegions	1660413	D1	模拟	手机、邮箱、IP 和关键词词框	至少四项命中	通过	通过	—
+main_test.go	TestScrollStitcherForwardAndReverseAutoCrop	1660413	C1	模拟	200×160 的纵向窗口前进 60 后回滚 30 px	高度从 160 增至 220 后裁到 190	通过	通过	—
+main_test.go	TestExportersAndBarcodeRoundTrip	1660413	B3+C2+D1+D2	解码	静图、动画、DOCX、XLSX、CSV 和二维码	导出基础检查、容器及二维码往返	通过	通过	—
+main_test.go	TestPinPixHeadlessUIAndGenerateIcon	1660413	A1+B1	无头+文件	生成图标，面板切换语言、录键、AI 配置、明暗工具条和画布输入	检查主要控件与选区高亮、拖动和子窗吸附，副本中写入资源图标	通过	通过	—

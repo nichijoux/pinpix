@@ -1,0 +1,64 @@
+goos: windows
+goarch: amd64
+pkg: pinpix/internal/app
+cpu: Intel(R) Core(TM) i5-14600KF
+BenchmarkHistoryPanel-20 8473 136191 ns/op 3824 B/op 125 allocs/op
+BenchmarkHistoryPanel-20 7830 135554 ns/op 3804 B/op 125 allocs/op
+BenchmarkHistoryPanel-20 8617 151890 ns/op 3804 B/op 125 allocs/op
+BenchmarkHistoryPanel-20 6429 199238 ns/op 3806 B/op 125 allocs/op
+BenchmarkHistoryPanel-20 6699 177081 ns/op 3805 B/op 125 allocs/op
+
+goos: windows
+goarch: amd64
+pkg: pinpix/internal/canvas
+cpu: Intel(R) Core(TM) i5-14600KF
+BenchmarkBlur-20 150 8003963 ns/op 90146 B/op 2 allocs/op
+BenchmarkBlur-20 145 8399528 ns/op 90112 B/op 2 allocs/op
+BenchmarkBlur-20 152 7989614 ns/op 90112 B/op 2 allocs/op
+BenchmarkBlur-20 159 7891141 ns/op 90112 B/op 2 allocs/op
+BenchmarkBlur-20 146 7837018 ns/op 90112 B/op 2 allocs/op
+BenchmarkSmartEraseDiagonal-20 100 14916464 ns/op 11340482 B/op 5 allocs/op
+BenchmarkSmartEraseDiagonal-20 75 15056361 ns/op 11340480 B/op 5 allocs/op
+BenchmarkSmartEraseDiagonal-20 100 14167753 ns/op 11340534 B/op 5 allocs/op
+BenchmarkSmartEraseDiagonal-20 80 14899149 ns/op 11340480 B/op 5 allocs/op
+BenchmarkSmartEraseDiagonal-20 100 16251177 ns/op 11340480 B/op 5 allocs/op
+
+goos: windows
+goarch: amd64
+pkg: pinpix/internal/record
+cpu: Intel(R) Core(TM) i5-14600KF
+BenchmarkCaptureCache1080-20 57 18892337 ns/op 7.548 MiBcached 0 MiBdisk 30.00 frames/op 16446902 B/op 40 allocs/op
+BenchmarkCaptureCache1080-20 91 14470532 ns/op 7.548 MiBcached 0 MiBdisk 30.00 frames/op 16430517 B/op 40 allocs/op
+BenchmarkCaptureCache1080-20 69 17308546 ns/op 7.548 MiBcached 0 MiBdisk 30.00 frames/op 16444689 B/op 40 allocs/op
+BenchmarkCaptureCache1080-20 94 15195989 ns/op 7.548 MiBcached 0 MiBdisk 30.00 frames/op 16435446 B/op 40 allocs/op
+BenchmarkCaptureCache1080-20 60 19006197 ns/op 7.548 MiBcached 0 MiBdisk 30.00 frames/op 16425598 B/op 40 allocs/op
+BenchmarkCaptureCacheNoise1080-20 16 74373962 ns/op 31.64 MiBcached 87.01 MiBdisk 15.00 frames/op 41539093 B/op 29 allocs/op
+BenchmarkCaptureCacheNoise1080-20 14 78559121 ns/op 31.64 MiBcached 87.01 MiBdisk 15.00 frames/op 41543842 B/op 28 allocs/op
+BenchmarkCaptureCacheNoise1080-20 14 76543086 ns/op 31.64 MiBcached 87.01 MiBdisk 15.00 frames/op 41543831 B/op 28 allocs/op
+BenchmarkCaptureCacheNoise1080-20 18 82101706 ns/op 31.64 MiBcached 87.01 MiBdisk 15.00 frames/op 41527134 B/op 27 allocs/op
+BenchmarkCaptureCacheNoise1080-20 13 84473446 ns/op 31.64 MiBcached 87.01 MiBdisk 15.00 frames/op 41526923 B/op 28 allocs/op
+BenchmarkAnimatedWebPIdentical-20 1054 1079143 ns/op 692360 output-bytes 1393986 B/op 36 allocs/op
+BenchmarkAnimatedWebPIdentical-20 1160 1202252 ns/op 692360 output-bytes 1393991 B/op 36 allocs/op
+BenchmarkAnimatedWebPIdentical-20 1138 1189593 ns/op 692360 output-bytes 1393986 B/op 36 allocs/op
+BenchmarkAnimatedWebPIdentical-20 850 1254793 ns/op 692360 output-bytes 1393988 B/op 36 allocs/op
+BenchmarkAnimatedWebPIdentical-20 948 1461358 ns/op 692360 output-bytes 1393985 B/op 36 allocs/op
+
+goos: windows
+goarch: amd64
+pkg: pinpix/internal/stitch
+cpu: Intel(R) Core(TM) i5-14600KF
+BenchmarkStitchPreview20-20 6 181130083 ns/op 55679969 B/op 112 allocs/op
+BenchmarkStitchPreview20-20 7 170501186 ns/op 55679106 B/op 110 allocs/op
+BenchmarkStitchPreview20-20 5 228169060 ns/op 55680123 B/op 111 allocs/op
+BenchmarkStitchPreview20-20 5 201929660 ns/op 55679104 B/op 110 allocs/op
+BenchmarkStitchPreview20-20 7 168785857 ns/op 55679104 B/op 110 allocs/op
+
+goos: windows
+goarch: amd64
+pkg: pinpix/internal/winapi
+cpu: Intel(R) Core(TM) i5-14600KF
+BenchmarkSnapRectAt-20 8114451 161.1 ns/op 0 B/op 0 allocs/op
+BenchmarkSnapRectAt-20 9581854 131.1 ns/op 0 B/op 0 allocs/op
+BenchmarkSnapRectAt-20 8330941 147.1 ns/op 0 B/op 0 allocs/op
+BenchmarkSnapRectAt-20 10735670 141.0 ns/op 0 B/op 0 allocs/op
+BenchmarkSnapRectAt-20 5627260 184.0 ns/op 0 B/op 0 allocs/op
