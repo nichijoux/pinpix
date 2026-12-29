@@ -7,6 +7,8 @@ mod kit;
 mod menu;
 mod overlay;
 mod panel;
+#[cfg(all(test, feature = "performance-test"))]
+mod performance;
 mod pins;
 mod preview;
 #[cfg(test)]

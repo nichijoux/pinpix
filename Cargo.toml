@@ -15,6 +15,7 @@ name = "PinPix"
 path = "src/main.rs"
 
 [features]
+performance-test = []
 long-record-test = []
 ffmpeg-test = []
 winrt-test = []
@@ -78,3 +79,8 @@ debug = 0
 
 [profile.release]
 strip = "symbols"
+
+
+[[bench]]
+name = "equivalence"
+harness = false
