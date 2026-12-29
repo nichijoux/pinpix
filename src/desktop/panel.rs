@@ -225,7 +225,7 @@ pub(super) fn show(cx: &mut App, tab: usize) {
                 command_faces: home::Commands::default(),
                 home_list: ListState::new(0, ListAlignment::Top, px(0.)),
                 thumbs: HashMap::new(),
-                drag_start: None,
+                drag: home::Drag::default(),
                 inputs: HashMap::new(),
                 input_profile: String::new(),
                 tab: state(cx).tab,
@@ -247,7 +247,7 @@ struct Panel {
     motion: PageMotion,
     command_faces: home::Commands,
     home_list: ListState,
-    drag_start: Option<(u64, Point<Pixels>)>,
+    drag: home::Drag,
     placement: Placement,
     inputs: HashMap<&'static str, Entity<InputState>>,
     input_profile: String,
@@ -313,6 +313,7 @@ impl Render for Panel {
         let active = state(cx).tab;
         self.motion.update(active, cx.reduce_motion());
         if self.tab != active {
+            self.drag.cancel();
             self.stop_recording(cx);
             self.tab = active;
         }

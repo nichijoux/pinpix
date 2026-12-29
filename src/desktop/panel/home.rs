@@ -1,6 +1,8 @@
 use super::*;
 mod command;
+mod drag;
 pub(super) use command::Commands;
+pub(super) use drag::Drag;
 
 // Measure the command area as the first item in the same scroll context.
 // Create controls for visible history rows only, sharing a single entry
@@ -44,6 +46,7 @@ impl Panel {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
+            .child(self.drag.tracker())
             .child(list(self.home_list.clone(), render).flex_1().w_full())
     }
     fn commands(&mut self, p: Palette, w: &Window, cx: &mut Context<Self>) -> Div {
@@ -211,7 +214,8 @@ impl Panel {
         let export = e.clone();
         let pin = e.clone();
         let pin_action = e.clone();
-        let drag = e.clone();
+        let start = self.drag.clone();
+        let pressed = self.drag.clone();
         let ocr = e.clone();
         let scan = e.clone();
         row()
@@ -236,34 +240,17 @@ impl Panel {
                         gpui_component::tooltip::Tooltip::new(t(cx, "home.click_to_pin"))
                             .build(w, cx)
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, _| {
-                            this.drag_start = Some((id, ev.position))
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                        if ev.pressed_button != Some(MouseButton::Left) {
-                            this.drag_start = None;
-                            return;
-                        }
-                        if let Some((key, start)) = this.drag_start
-                            && key == id
-                            && ((ev.position.x - start.x).abs() > px(4.)
-                                || (ev.position.y - start.y).abs() > px(4.))
-                        {
-                            this.drag_start = None;
-                            if state(cx).system_integration {
-                                pinpix::native::drag::enqueue(state(cx).host.hwnd, (*drag).clone())
+                    .on_mouse_down(MouseButton::Left, move |ev, _, _| {
+                        start.begin(pin.clone(), ev.position)
+                    })
+                    .on_click({
+                        let entry = e.clone();
+                        move |ev, _, cx| {
+                            if pressed.released_on(id) || matches!(ev, ClickEvent::Keyboard(_)) {
+                                pins::from_history(cx, &entry)
                             }
                         }
-                    }))
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                        if this.drag_start.take().is_some() || matches!(ev, ClickEvent::Keyboard(_))
-                        {
-                            pins::from_history(cx, &pin)
-                        }
-                    })),
+                    }),
             )
             .child(
                 col()
