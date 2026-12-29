@@ -125,3 +125,21 @@ pub fn trim() {
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
+
+/// GPUI's default Windows PlatformWindow has no start_window_move override.
+/// Post to the window pump to avoid running DefWindowProc's modal drag loop
+/// inside an event callback that still borrows the GPUI app.
+pub fn drag(h: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    let p = super::capture::cursor();
+    let packed = (p.x as u16 as u32) | ((p.y as u16 as u32) << 16);
+    unsafe {
+        let _ = ReleaseCapture();
+        let _ = PostMessageW(
+            Some(h),
+            WM_NCLBUTTONDOWN,
+            WPARAM(HTCAPTION as usize),
+            LPARAM(packed as isize),
+        );
+    }
+}

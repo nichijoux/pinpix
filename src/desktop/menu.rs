@@ -51,7 +51,7 @@ impl Item {
 }
 pub(super) fn tray(cx: &mut App) {
     let s = state(cx);
-    let items = vec![
+    let mut items = vec![
         Item::new(t(cx, "tray.capture"), "scan", overlay::start).hint(&s.settings.hotkeys.capture),
         Item::new(t(cx, "tray.fullscreen"), "monitor", fullscreen)
             .hint(&s.settings.hotkeys.fullscreen),
@@ -62,6 +62,31 @@ pub(super) fn tray(cx: &mut App) {
         )
         .hint(&s.settings.hotkeys.delay_capture),
         Item::line(),
+        Item::new(t(cx, "tray.pin_clipboard"), "pin", pins::clipboard_pin)
+            .hint(&s.settings.hotkeys.pin_clipboard),
+        Item::new(t(cx, "tray.restore_pin"), "history", pins::restore)
+            .hint(&s.settings.hotkeys.restore_pin),
+    ];
+    let (count, through) = s.pins.stats();
+    if through != 0 {
+        items.push(Item::new(
+            lang(cx).format("tray.disable_passthrough", &[&through]),
+            "ghost",
+            pins::recover,
+        ));
+    }
+    if count != 0 {
+        items.push(
+            Item::new(
+                lang(cx).format("tray.close_all_pins", &[&count]),
+                "x",
+                pins::close_all,
+            )
+            .danger(),
+        );
+    }
+    items.extend([
+        Item::line(),
         Item::new(t(cx, "tray.open_panel"), "layout-grid", |cx| {
             panel::show(cx, 0)
         }),
@@ -70,7 +95,7 @@ pub(super) fn tray(cx: &mut App) {
         }),
         Item::line(),
         Item::new(t(cx, "tray.quit"), "power", |cx| cx.quit()).danger(),
-    ];
+    ]);
     show(cx, capture::cursor(), items);
 }
 

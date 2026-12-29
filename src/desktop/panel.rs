@@ -154,6 +154,9 @@ pub(super) fn show(cx: &mut App, tab: usize) {
             cx.observe_window_bounds(w, |this: &mut Panel, w, _| this.placement.record(w))
                 .detach();
             cx.on_release(|this: &mut Panel, cx| {
+                for (_, image) in this.thumbs.drain() {
+                    cx.drop_image(image, None);
+                }
                 if cx.has_global::<Desktop>() {
                     this.placement.save(cx);
                     this.stop_recording(cx);
@@ -171,6 +174,7 @@ pub(super) fn show(cx: &mut App, tab: usize) {
             Panel {
                 placement,
                 thumbs: HashMap::new(),
+                drag_start: None,
                 inputs: HashMap::new(),
                 input_profile: String::new(),
                 tab: state(cx).tab,
@@ -189,6 +193,7 @@ pub(super) fn show(cx: &mut App, tab: usize) {
 }
 
 struct Panel {
+    drag_start: Option<(u64, Point<Pixels>)>,
     placement: Placement,
     inputs: HashMap<&'static str, Entity<InputState>>,
     input_profile: String,
@@ -202,49 +207,124 @@ impl Panel {
         let s = state(cx);
         let history = s.history.entries().clone();
         let l = lang(cx);
-        let mut capture = col().gap(px(12.));
-        for (i, ico, title) in [
+        let mut capture = col().gap(px(11.));
+        let commands = [
             (0, "scan", l.t("home.capture_rect")),
+            (1, "pin", l.t("home.pin_clipboard")),
+        ];
+        for pair in commands.chunks(2) {
+            let mut cards = row().gap(px(12.));
+            for (i, ico, title) in pair.iter().cloned() {
+                let shortcut = s.settings.hotkeys.entries()[i].to_string();
+                cards = cards.child(
+                    row()
+                        .id(("capture", i))
+                        .role(Role::Button)
+                        .tab_stop(true)
+                        .aria_label(title.clone())
+                        .cursor_pointer()
+                        .bg(p.surface)
+                        .rounded(px(18.))
+                        .p(px(18.))
+                        .gap(px(14.))
+                        .flex_1()
+                        .hover(move |e| e.bg(p.soft))
+                        .active(|e| e.opacity(0.78))
+                        .child(
+                            row()
+                                .size(px(42.))
+                                .justify_center()
+                                .rounded_full()
+                                .bg(p.soft)
+                                .child(icon(ico, p.accent, 22.)),
+                        )
+                        .child(
+                            col()
+                                .flex_1()
+                                .gap(px(5.))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                                .child(
+                                    div().text_color(p.muted).text_size(px(12.)).child(shortcut),
+                                ),
+                        )
+                        .on_click(move |_, w, cx| launch(i, w, cx)),
+                );
+            }
+            capture = capture.child(cards);
+        }
+        let mut utilities = row().bg(p.surface).rounded(px(14.)).p(px(6.)).gap(px(3.));
+        for (i, ico, title) in [
             (5, "monitor", l.t("home.fullscreen")),
             (
                 6,
                 "timer",
                 l.format("home.delay_capture", &[&s.settings.delay_seconds]),
             ),
+            (2, "history", l.t("home.restore_pin")),
         ] {
-            let shortcut = s.settings.hotkeys.entries()[i].to_string();
+            let hint = s.settings.hotkeys.entries()[i].to_owned();
+            utilities = utilities.child(
+                row()
+                    .id(("utility", i))
+                    .role(Role::Button)
+                    .aria_label(title.clone())
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .flex_1()
+                    .gap(px(6.))
+                    .h(px(39.))
+                    .justify_center()
+                    .rounded(px(9.))
+                    .hover(move |d| d.bg(p.hover))
+                    .text_size(px(13.))
+                    .child(icon(ico, p.sub, 15.))
+                    .child(title)
+                    .tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+                    })
+                    .on_click(move |_, w, cx| launch(i, w, cx)),
+            );
+        }
+        capture = capture.child(utilities);
+        let (count, through) = s.pins.stats();
+        if count > 0 {
             capture = capture.child(
                 row()
-                    .id(("capture", i))
-                    .role(Role::Button)
-                    .tab_stop(true)
-                    .aria_label(title.clone())
-                    .cursor_pointer()
                     .bg(p.surface)
-                    .rounded(px(18.))
-                    .p(px(22.))
-                    .gap(px(15.))
-                    .hover(move |e| e.bg(p.soft))
-                    .child(icon(ico, p.accent, 24.))
+                    .rounded(px(14.))
+                    .p(px(11.))
+                    .gap(px(8.))
+                    .text_size(px(12.))
+                    .child(icon("pin", p.accent, 16.))
                     .child(
                         div()
                             .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .child(l.format("home.active_pins", &[&count])),
                     )
-                    .child(div().text_color(p.muted).text_size(px(12.)).child(shortcut))
-                    .on_click(move |_, w, cx| {
-                        w.remove_window();
-                        after(cx, 120, move |cx| match i {
-                            0 => overlay::start(cx),
-                            5 => fullscreen(cx),
-                            _ => overlay::countdown(cx),
-                        });
-                    }),
+                    .when(through > 0, |el| {
+                        el.child(
+                            div()
+                                .text_color(p.danger)
+                                .child(l.format("home.passthrough_badge", &[&through])),
+                        )
+                        .child(
+                            button("recover", l.t("home.disable_passthrough"), p, true)
+                                .on_click(|_, _, cx| pins::recover(cx)),
+                        )
+                    })
+                    .child(
+                        button("close-all", l.t("home.close_all_pins"), p, false)
+                            .text_color(p.danger)
+                            .on_click(|_, _, cx| pins::close_all(cx)),
+                    ),
             );
         }
-        self.thumbs
-            .retain(|id, _| history.iter().any(|e| e.id == *id));
+        for (_, image) in self
+            .thumbs
+            .extract_if(|id, _| !history.iter().any(|e| e.id == *id))
+        {
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
         let mut list = col().gap(px(12.)).child(capture).child(
             row()
                 .justify_between()
@@ -267,6 +347,8 @@ impl Panel {
                 .clone();
             let id = e.id;
             let export = e.clone();
+            let pin = e.clone();
+            let drag = e.clone();
             list = list.child(
                 row()
                     .gap(px(12.))
@@ -274,10 +356,54 @@ impl Panel {
                     .p(px(12.))
                     .rounded(px(16.))
                     .child(
-                        img(thumb)
+                        div()
+                            .id(("thumb", id))
+                            .role(Role::Button)
+                            .aria_label(l.format("home.pin_item_label", &[&e.title]))
+                            .tab_stop(true)
+                            .cursor_pointer()
                             .w(px(128.))
                             .h(px(72.))
-                            .object_fit(ObjectFit::Contain),
+                            .rounded(px(9.))
+                            .overflow_hidden()
+                            .bg(p.bg)
+                            .child(img(thumb).size_full().object_fit(ObjectFit::Contain))
+                            .tooltip(move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(t(cx, "home.click_to_pin"))
+                                    .build(w, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                                    this.drag_start = Some((id, ev.position))
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                                if ev.pressed_button != Some(MouseButton::Left) {
+                                    this.drag_start = None;
+                                    return;
+                                }
+                                if let Some((key, start)) = this.drag_start
+                                    && key == id
+                                    && ((ev.position.x - start.x).abs() > px(4.)
+                                        || (ev.position.y - start.y).abs() > px(4.))
+                                {
+                                    this.drag_start = None;
+                                    if state(cx).system_integration {
+                                        pinpix::native::drag::enqueue(
+                                            state(cx).host.hwnd,
+                                            drag.clone(),
+                                        )
+                                    }
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                if this.drag_start.take().is_some()
+                                    || matches!(ev, ClickEvent::Keyboard(_))
+                                {
+                                    pins::from_history(cx, &pin)
+                                }
+                            })),
                     )
                     .child(col().flex_1().gap(px(4.)).child(e.title.clone()).child(
                         div().text_color(p.muted).text_size(px(12.)).child(format!(
@@ -431,7 +557,7 @@ impl Render for Panel {
                         if e.click_count == 2 {
                             w.titlebar_double_click()
                         } else {
-                            w.start_window_move()
+                            win::drag(win::hwnd(w))
                         }
                     }),
             )
@@ -486,5 +612,20 @@ impl Render for Panel {
                         ),
                 ),
             )
+    }
+}
+
+fn launch(i: usize, w: &mut Window, cx: &mut App) {
+    match i {
+        1 => pins::clipboard_pin(cx),
+        2 => pins::restore(cx),
+        _ => {
+            w.remove_window();
+            after(cx, 120, move |cx| match i {
+                0 => overlay::start(cx),
+                5 => fullscreen(cx),
+                _ => overlay::countdown(cx),
+            });
+        }
     }
 }

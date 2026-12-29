@@ -9,6 +9,7 @@ pub(super) enum Action {
     Undo,
     Redo,
     Export,
+    Pin,
     Copy,
     Cancel,
 }
@@ -28,6 +29,7 @@ pub(super) const PRIMARY: &[(Action, &str, &str)] = &[
     (Action::More, "ellipsis", "ov.tool_more"),
     (Action::Undo, "undo-2", "ov.undo"),
     (Action::Redo, "redo-2", "ov.redo"),
+    (Action::Pin, "pin", "ov.pin"),
     (Action::Export, "save", "ov.export"),
     (Action::Copy, "check", "ov.done"),
     (Action::Cancel, "x", "ov.cancel"),
@@ -107,6 +109,13 @@ impl Overlay {
             Action::Undo => self.editor.undo(),
             Action::Redo => self.editor.redo(),
             Action::Copy => self.copy(cx),
+            Action::Pin => {
+                let image = Arc::new(self.finished(cx));
+                let origin = self.editor.absolute().start();
+                let title = lang(cx).pick("屏幕贴图", "Screen pin").to_owned();
+                dismiss(cx);
+                pins::captured(cx, image, origin, title)
+            }
             Action::Export => {
                 let base = Arc::new(self.editor.pixels(&self.frame.rgba));
                 dismiss(cx);
