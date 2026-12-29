@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 use windows::{Win32::Storage::FileSystem::GetDiskFreeSpaceExW, core::HSTRING};
+mod packing;
 pub const CACHE_BYTES: usize = 32 << 20;
 pub const DISK_RESERVE: u64 = 512 << 20;
 
@@ -163,9 +164,7 @@ impl Reader {
                 &self.bytes
             }
         };
-        let n = decompress_into(data, dest).context("record: damaged frame")?;
-        ensure!(n == dest.len(), "record: invalid frame size");
-        Ok(())
+        packing::unpack(data, dest)
     }
 }
 fn available(dir: &Path) -> io::Result<u64> {
@@ -294,9 +293,8 @@ impl Cache {
                 && img.len() == img.width() as usize * img.height() as usize * 4,
             "record: unexpected captured frame layout"
         );
-        self.work.resize(get_maximum_output_size(img.len()), 0);
-        let n = compress_into_with_table(img, &mut self.work, &mut self.table)?;
-        let bytes = &self.work[..n];
+        let bytes = packing::pack(img, &mut self.work, &mut self.table)?;
+        let n = bytes.len();
         let last = self.clip.blocks.last();
         let block = if let Some(Block::Packed(prev)) = last
             && prev.as_ref() == bytes
