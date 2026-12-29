@@ -45,21 +45,19 @@ fn run_primary(instance: &mut Instance, paths: Paths) -> anyhow::Result<()> {
     let jobs = pinpix::task::Jobs::default();
     let active = jobs.clone();
     let (ready, started) = std::sync::mpsc::sync_channel(1);
-    gpui_platform::application()
-        .with_assets(gpui_kit_assets::AllAssets)
-        .run(move |cx| {
-            cx.on_app_quit(move |_| {
-                stop();
-                async {}
-            })
-            .detach();
-            let result = desktop::start_with_jobs(cx, paths, settings, launches, true, active);
-            let failed = result.is_err();
-            let _ = ready.send(result);
-            if failed {
-                cx.quit();
-            }
-        });
+    desktop::application().run(move |cx| {
+        cx.on_app_quit(move |_| {
+            stop();
+            async {}
+        })
+        .detach();
+        let result = desktop::start_with_jobs(cx, paths, settings, launches, true, active);
+        let failed = result.is_err();
+        let _ = ready.send(result);
+        if failed {
+            cx.quit();
+        }
+    });
     instance.stop_accepting();
     jobs.close();
     jobs.wait();

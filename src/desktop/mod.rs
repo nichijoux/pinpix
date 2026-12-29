@@ -8,6 +8,8 @@ mod exit_check;
 mod fullscreen_contract;
 mod hud;
 mod idle;
+#[cfg(test)]
+mod intake;
 mod kit;
 mod menu;
 mod overlay;
@@ -135,6 +137,14 @@ fn background<T: Send + 'static>(
     })
 }
 
+// Use the window-capable platform including its real DirectWrite system.
+// Delay attaching D3D only until the shell and hotkey message queue exists.
+// A first capture should never have to wake up a cold renderer.
+pub fn application() -> Application {
+    gpui_platform::application()
+        .with_assets(gpui_kit_assets::AllAssets)
+        .with_windowing(WindowingRequest::Headless)
+}
 #[cfg(test)]
 pub fn start(
     cx: &mut App,
@@ -162,7 +172,6 @@ pub fn start_with_jobs(
 ) -> anyhow::Result<()> {
     cx.set_quit_mode(QuitMode::Explicit);
     cx.set_reduce_motion(win::reduce_motion());
-    gpui_component::init(cx);
     let (tx, rx) = async_channel::unbounded();
     let mut host = Host::new(tx)?;
     let mut tray_error = false;
@@ -176,6 +185,18 @@ pub fn start_with_jobs(
         }
         host.bind(&settings.hotkeys, &[0, 1, 2, 3, 4, 5, 6]);
     }
+    if cx.graphical_environment().is_none() {
+        // GPUI 0.3's Windows backend attaches synchronously. Never wait on
+        // the UI thread for an operation requiring a future message pump.
+        let attach =
+            cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()));
+        anyhow::ensure!(
+            attach.is_ready(),
+            "asynchronous GPU attachment is unsupported"
+        );
+        futures_lite::future::block_on(attach)?;
+    }
+    gpui_component::init(cx);
     let logo = image::load_from_memory(include_bytes!("../../resources/icon.png"))?
         .thumbnail(96, 96)
         .into_rgba8();
