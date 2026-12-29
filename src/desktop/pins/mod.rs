@@ -1,6 +1,9 @@
 mod actions;
 #[cfg(test)]
 mod checks;
+#[cfg(test)]
+mod dpi;
+mod placement;
 mod selection;
 mod view;
 use super::{kit::*, *};
@@ -120,9 +123,9 @@ pub(super) fn captured(cx: &mut App, image: Arc<RgbaImage>, position: Pt, title:
         },
     );
 }
-pub(super) fn show(cx: &mut App, card: Payload, transform: Transform) {
-    let dpi = capture::at(transform.position).map_or(1., |m| m.scale);
-    let r = card.bounds(transform, false, dpi);
+pub(super) fn show(cx: &mut App, card: Payload, mut transform: Transform) {
+    let r = placement::opening_bounds(&card, transform, &capture::monitors());
+    transform.position = r.start();
     let texture = card
         .image()
         .map(|image| render_image(transform.display(image, &[])));
