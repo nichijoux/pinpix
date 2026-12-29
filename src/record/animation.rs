@@ -1,6 +1,7 @@
 //! Streaming animated exports. Reset sampling and compression at the first
 //! visible frame even when a trim starts in the middle of a duplicate run.
 use super::{Clip, Reader};
+use crate::task::Cancel;
 use anyhow::{Result, ensure};
 use image::RgbaImage;
 use std::{
@@ -54,6 +55,19 @@ pub(super) fn parent(target: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+struct Checked<'a, W>(&'a mut W, &'a Cancel);
+impl<W: Write> Write for Checked<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.1.stopped() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        self.0.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 impl Clip {
     fn write(&self, out: &mut impl Write, format: Format) -> Result<Option<u32>> {
         let mut s = Stream { out, written: 0 };
@@ -82,16 +96,20 @@ impl Clip {
     }
 
     pub fn export(&self, target: &Path, format: Format) -> Result<()> {
+        self.export_with_cancel(target, format, &Cancel::default())
+    }
+    pub fn export_with_cancel(&self, target: &Path, format: Format, cancel: &Cancel) -> Result<()> {
+        cancel.check()?;
         ensure!(!self.is_empty(), "record: empty clip");
         if format == Format::Mp4 {
-            return super::mp4::export(self, target);
+            return super::mp4::export(self, target, cancel);
         }
         let mut f = tempfile::Builder::new()
             .prefix(".pinpix-")
             .suffix(".tmp")
             .tempfile_in(parent(target))?;
         let mut buf = BufWriter::with_capacity(64 << 10, f.as_file_mut());
-        let riff = self.write(&mut buf, format)?;
+        let riff = self.write(&mut Checked(&mut buf, cancel), format)?;
         buf.flush()?;
         if let Some(n) = riff {
             buf.seek(SeekFrom::Start(4))?;
@@ -100,6 +118,7 @@ impl Clip {
         }
         drop(buf);
         f.as_file_mut().sync_all()?;
+        cancel.check()?;
         f.into_temp_path().persist(target).map_err(|e| e.error)?;
         Ok(())
     }

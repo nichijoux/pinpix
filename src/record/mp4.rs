@@ -166,13 +166,16 @@ impl Platform {
     }
 }
 
-pub(super) fn export(c: &Clip, target: &Path) -> Result<()> {
+pub(super) fn export(c: &Clip, target: &Path, cancel: &crate::task::Cancel) -> Result<()> {
     std::thread::scope(|s| {
         std::thread::Builder::new()
             .name("pinpix-mf".into())
             .spawn_scoped(s, || {
                 let mut reader = Reader::default();
-                encode(target, c.len(), c.fps(), |i, dst| reader.read(c, i, dst))
+                encode(target, c.len(), c.fps(), |i, dst| {
+                    cancel.check()?;
+                    reader.read(c, i, dst)
+                })
             })?
             .join()
             .map_err(|_| anyhow::anyhow!("record: MP4 thread failed"))?
