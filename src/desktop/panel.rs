@@ -266,6 +266,7 @@ impl Panel {
                 .or_insert_with(|| render_image((*e.thumb).clone()))
                 .clone();
             let id = e.id;
+            let export = e.clone();
             list = list.child(
                 row()
                     .gap(px(12.))
@@ -286,6 +287,14 @@ impl Panel {
                             e.time.format("%H:%M:%S")
                         )),
                     ))
+                    .child(
+                        icon_button(("save", id), "save", t(cx, "home.export_preview"), p, false)
+                            .on_click(move |_, _, cx| {
+                                if let Ok(image) = export.decode() {
+                                    preview::show(cx, Arc::new(image), &[])
+                                }
+                            }),
+                    )
                     .child(button(("copy", id), t(cx, "home.copy"), p, false).on_click(
                         move |_, _, cx| {
                             if let Ok(image) = e.decode() {
@@ -294,11 +303,17 @@ impl Panel {
                         },
                     ))
                     .child(
-                        icon_button(("delete", id), "trash-2", t(cx, "home.delete"), p, false)
-                            .on_click(move |_, _, cx| {
-                                edit(cx).history.remove(id);
-                                cx.refresh_windows()
-                            }),
+                        icon_button(
+                            ("delete", id),
+                            "trash-2",
+                            t(cx, "home.delete_item"),
+                            p,
+                            false,
+                        )
+                        .on_click(move |_, _, cx| {
+                            edit(cx).history.remove(id);
+                            cx.refresh_windows()
+                        }),
                     ),
             );
         }

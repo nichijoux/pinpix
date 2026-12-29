@@ -266,3 +266,65 @@ pub(super) fn stepper(
                 .on_click(move |_, _, cx| change(1, cx)),
         )
 }
+
+pub(super) fn tool_options(
+    cx: &App,
+    title: impl Into<SharedString>,
+    w: f32,
+    h: f32,
+    min_w: f32,
+    min_h: f32,
+) -> WindowOptions {
+    let area = Bounds::centered(None, size(px(w), px(h)), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(area)),
+        window_min_size: Some(size(px(min_w), px(min_h))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            ..Default::default()
+        }),
+        app_id: Some(pinpix::ID.into()),
+        ..Default::default()
+    }
+}
+pub(super) fn save_dialog(cx: &App, ext: &str) -> pinpix::native::dialog::Dialog {
+    let dir = state(cx).settings.save_dir.clone();
+    if state(cx).system_integration && !dir.as_os_str().is_empty() {
+        let _ = std::fs::create_dir_all(&dir);
+    }
+    let name = format!(
+        "PinPix_{}.{ext}",
+        chrono::Local::now().format("%Y%m%d_%H%M%S")
+    );
+    pinpix::native::dialog::Dialog::save(t(cx, "export.save_title"), dir, name, ext)
+}
+pub(super) fn save_bytes(
+    cx: &mut App,
+    path: PathBuf,
+    data: Arc<[u8]>,
+    close_after: Option<AnyWindowHandle>,
+) {
+    let task = cx.background_spawn(async move {
+        let result = pinpix::storage::save(&path, &data);
+        (path, data.len(), result)
+    });
+    cx.spawn(async move |cx| {
+        let (path, n, result) = task.await;
+        cx.update(move |cx| {
+            if !cx.has_global::<Desktop>() {
+                return;
+            }
+            match result {
+                Ok(()) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let label = lang(cx)
+                        .format("toast.saved_file", &[&name, &pinpix::export::size_text(n)]);
+                    toast::saved(cx, label, path);
+                    close(close_after, cx)
+                }
+                Err(e) => toast::show(cx, lang(cx).format("toast.save_failed", &[&e])),
+            }
+        })
+    })
+    .detach()
+}

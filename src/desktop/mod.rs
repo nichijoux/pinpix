@@ -4,6 +4,7 @@ mod kit;
 mod menu;
 mod overlay;
 mod panel;
+mod preview;
 #[cfg(test)]
 mod probe;
 #[cfg(test)]

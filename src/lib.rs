@@ -2,6 +2,7 @@
 pub mod canvas;
 pub mod diagnostics;
 pub mod editor;
+pub mod export;
 pub mod geometry;
 pub mod history;
 pub mod instance;

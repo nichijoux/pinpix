@@ -8,6 +8,7 @@ pub(super) enum Action {
     More,
     Undo,
     Redo,
+    Export,
     Copy,
     Cancel,
 }
@@ -27,6 +28,7 @@ pub(super) const PRIMARY: &[(Action, &str, &str)] = &[
     (Action::More, "ellipsis", "ov.tool_more"),
     (Action::Undo, "undo-2", "ov.undo"),
     (Action::Redo, "redo-2", "ov.redo"),
+    (Action::Export, "save", "ov.export"),
     (Action::Copy, "check", "ov.done"),
     (Action::Cancel, "x", "ov.cancel"),
 ];
@@ -105,6 +107,11 @@ impl Overlay {
             Action::Undo => self.editor.undo(),
             Action::Redo => self.editor.redo(),
             Action::Copy => self.copy(cx),
+            Action::Export => {
+                let base = Arc::new(self.editor.pixels(&self.frame.rgba));
+                dismiss(cx);
+                preview::show(cx, base, &self.editor.annotations);
+            }
             Action::Cancel => dismiss(cx),
         }
         self.focus.focus(w, cx);
