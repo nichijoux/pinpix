@@ -1,5 +1,6 @@
 //! GPUI owns every view and this state. Worker threads only return owned
 //! results. Native broadcasts and subsequent launches enter via queues.
+mod hud;
 mod kit;
 mod menu;
 mod overlay;
@@ -9,6 +10,7 @@ mod preview;
 #[cfg(test)]
 mod probe;
 mod recognition;
+mod scroll;
 #[cfg(test)]
 mod tests;
 mod toast;
@@ -31,6 +33,7 @@ use pinpix::{
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 struct Desktop {
+    scroll: Option<scroll::Session>,
     models: pinpix::ai::Catalog,
     local: recognition::Local,
     pins: pins::Registry,
@@ -118,13 +121,14 @@ pub fn start(
             log::error!("tray: {e}");
             tray_error = true;
         }
-        host.bind(&settings.hotkeys, &[0, 1, 2, 5, 6]);
+        host.bind(&settings.hotkeys, &[0, 1, 2, 3, 5, 6]);
     }
     let logo = image::load_from_memory(include_bytes!("../../resources/icon.png"))?
         .thumbnail(96, 96)
         .into_rgba8();
     let lang = Language::resolve(&settings.language);
     cx.set_global(Desktop {
+        scroll: None,
         models: Default::default(),
         local: recognition::Local::new(&paths),
         pins: Default::default(),
@@ -156,6 +160,7 @@ pub fn start(
                     Signal::Shortcut(0) => overlay::start(cx),
                     Signal::Shortcut(1) => pins::clipboard_pin(cx),
                     Signal::Shortcut(2) => pins::restore(cx),
+                    Signal::Shortcut(3) => scroll::select(cx),
                     Signal::Shortcut(5) => fullscreen(cx),
                     Signal::Shortcut(6) => overlay::countdown(cx),
                     Signal::Recreate if state(cx).system_integration => {
@@ -185,6 +190,7 @@ pub fn start(
             return;
         }
         overlay::closed(cx, id);
+        scroll::closed(cx, id);
         let s = edit(cx);
         if s.panel.is_some_and(|h| h.window_id() == id) {
             s.panel = None;
@@ -290,7 +296,7 @@ fn explore(path: &std::path::Path) {
 fn rebind(cx: &mut App) {
     let s = edit(cx);
     if s.system_integration {
-        s.host.bind(&s.settings.hotkeys, &[0, 1, 2, 5, 6]);
+        s.host.bind(&s.settings.hotkeys, &[0, 1, 2, 3, 5, 6]);
     }
 }
 fn save(cx: &mut App) -> bool {

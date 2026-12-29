@@ -18,8 +18,15 @@ use pinpix::{
 };
 use std::{cell::Cell, rc::Rc};
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    #[default]
+    Region,
+    Scroll,
+}
 #[derive(Default)]
 pub(super) struct Group {
+    mode: Mode,
     generation: u64,
     active: bool,
     windows: Vec<AnyWindowHandle>,
@@ -87,12 +94,16 @@ fn freeze() -> anyhow::Result<Vec<Frozen>> {
         .collect()
 }
 pub(super) fn start(cx: &mut App) {
+    select(cx, Mode::Region)
+}
+pub(super) fn select(cx: &mut App, mode: Mode) {
     if !state(cx).system_integration {
         return;
     }
     let Some(id) = edit(cx).capture.begin() else {
         return;
     };
+    edit(cx).capture.mode = mode;
     let cursor = capture::cursor();
     let nodes = snapshot::snapshot(cursor);
     let frames = cx.background_spawn(async { freeze() });
@@ -163,6 +174,22 @@ fn present(cx: &mut App, id: u64, mut frames: Vec<Frozen>, nodes: Vec<Node>, cur
             let view = cx.new(|cx| {
                 let focus = cx.focus_handle();
                 focus.focus(w, cx);
+                let mut visible_controls = (false, false, false, Tool::None);
+                cx.observe_in(&cx.entity(), w, move |this: &mut Overlay, _, w, cx| {
+                    let controls = (
+                        this.editor.selected,
+                        this.more,
+                        this.ai_open,
+                        this.editor.tool,
+                    );
+                    if controls != visible_controls {
+                        visible_controls = controls;
+                        if state(cx).capture.matches(this.id) {
+                            sync_targets(w, cx)
+                        }
+                    }
+                })
+                .detach();
                 cx.on_release(|this: &mut Overlay, cx| {
                     if let Some(job) = this.mosaic.take() {
                         job.cancel()
@@ -282,9 +309,30 @@ impl Overlay {
                 input.update(cx, |field, cx| field.focus(w, cx));
                 self.text = Some(input);
             }
-            Reply::Selected | Reply::Stay => (),
+            Reply::Selected => {
+                let mode = state(cx).capture.mode;
+                self.launch(mode, cx)
+            }
+            Reply::Stay => (),
         }
         cx.notify();
+    }
+    fn launch(&self, mode: Mode, cx: &mut App) {
+        if mode == Mode::Region || !self.editor.selected {
+            return;
+        }
+        let area = self.editor.absolute();
+        let scale = self.frame.monitor.scale;
+        dismiss(cx);
+        cx.defer(move |cx| {
+            if !cx.has_global::<Desktop>() {
+                return;
+            }
+            match mode {
+                Mode::Region => (),
+                Mode::Scroll => scroll::start(cx, area, scale),
+            }
+        })
     }
     fn finished(&self, cx: &App) -> RgbaImage {
         let base = self.editor.pixels(&self.frame.rgba);

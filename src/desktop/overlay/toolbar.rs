@@ -8,6 +8,7 @@ pub(super) enum Action {
     Mark(Tool),
     More,
     Ocr,
+    Scroll,
     Ai,
     Vision(Vision),
     Scan,
@@ -35,6 +36,7 @@ pub(super) const PRIMARY: &[(Action, &str, &str)] = &[
     (Action::Mosaic, "scan-eye", "ov.tool_automosaic"),
     (Action::More, "ellipsis", "ov.tool_more"),
     (Action::Ocr, "scan-text", "ov.local_ocr"),
+    (Action::Scroll, "arrow-down-to-line", "ov.switch_scroll"),
     (Action::Scan, "scan-qr-code", "ov.scan_qrcode"),
     (Action::Ai, "sparkles", "ov.ai_suite"),
     (Action::Undo, "undo-2", "ov.undo"),
@@ -152,6 +154,7 @@ impl Overlay {
                 }
             }
             Action::Mosaic => self.auto_mosaic(cx),
+            Action::Scroll => self.launch(Mode::Scroll, cx),
             Action::Pin => {
                 let image = Arc::new(self.finished(cx));
                 let origin = self.editor.absolute().start();

@@ -151,6 +151,16 @@ pub(super) fn show(cx: &mut App, tab: usize) {
             }
         }
         let panel = cx.new(|cx| {
+            cx.observe_global_in::<Desktop>(w, |this: &mut Panel, w, cx| {
+                if cx.has_global::<Desktop>() && state(cx).tab != this.tab {
+                    this.stop_recording(cx);
+                    this.tab = state(cx).tab;
+                    this.mount_inputs(this.tab, w, cx);
+                    cx.notify();
+                    sync_targets(w, cx)
+                }
+            })
+            .detach();
             cx.observe_window_bounds(w, |this: &mut Panel, w, _| this.placement.record(w))
                 .detach();
             cx.on_release(|this: &mut Panel, cx| {
@@ -210,6 +220,7 @@ impl Panel {
         let mut capture = col().gap(px(11.));
         let commands = [
             (0, "scan", l.t("home.capture_rect")),
+            (3, "arrow-down-to-line", l.t("home.capture_scroll")),
             (1, "pin", l.t("home.pin_clipboard")),
         ];
         for pair in commands.chunks(2) {
@@ -542,7 +553,7 @@ impl Render for Panel {
                         edit(cx).tab = i;
                         this.mount_inputs(i, window, cx);
                         cx.notify();
-                        window.refresh();
+                        sync_targets(window, cx);
                     })),
             );
         }
@@ -656,6 +667,7 @@ fn launch(i: usize, w: &mut Window, cx: &mut App) {
             w.remove_window();
             after(cx, 120, move |cx| match i {
                 0 => overlay::start(cx),
+                3 => scroll::select(cx),
                 5 => fullscreen(cx),
                 _ => overlay::countdown(cx),
             });

@@ -328,3 +328,17 @@ pub(super) fn save_bytes(
     })
     .detach()
 }
+
+/// A new page or submenu replaces mouse targets. GPUI refreshes its dispatch
+/// tree before a key event, but mouse dispatch uses the last drawn tree. Lay
+/// out these discrete changes after the handler releases its entity borrow,
+/// even if the compositor has not supplied another vsync yet.
+pub(super) fn sync_targets(w: &Window, cx: &mut App) {
+    w.defer(cx, |w, cx| {
+        if cx.has_global::<Desktop>() {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            w.refresh();
+        }
+    })
+}

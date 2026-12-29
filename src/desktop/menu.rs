@@ -53,6 +53,8 @@ pub(super) fn tray(cx: &mut App) {
     let s = state(cx);
     let mut items = vec![
         Item::new(t(cx, "tray.capture"), "scan", overlay::start).hint(&s.settings.hotkeys.capture),
+        Item::new(t(cx, "tray.scroll"), "arrow-down-to-line", scroll::select)
+            .hint(&s.settings.hotkeys.scroll),
         Item::new(t(cx, "tray.fullscreen"), "monitor", fullscreen)
             .hint(&s.settings.hotkeys.fullscreen),
         Item::new(
