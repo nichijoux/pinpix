@@ -153,6 +153,9 @@ name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+dependencies = [
+ "derive_arbitrary",
+]
 
 [[package]]
 name = "arc-swap"
@@ -961,6 +964,17 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+
+[[package]]
+name = "derive_arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.12",
+]
 
 [[package]]
 name = "derive_more"
@@ -4076,6 +4090,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ort-sys"
+version = "2.0.0-rc.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d22b0417f1838db5a3ac0b3f98dfe39f6fb73624aa0a27c6bbb5040b9c7db2b"
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4235,6 +4255,7 @@ dependencies = [
  "async-channel",
  "chrono",
  "crc32fast",
+ "futures-lite",
  "gpui",
  "gpui-component",
  "gpui-kit-assets",
@@ -4242,12 +4263,15 @@ dependencies = [
  "half",
  "image",
  "log",
+ "ort-sys",
  "raw-window-handle",
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
  "uds_windows",
  "unicode-script",
  "windows 0.62.2",
@@ -4255,6 +4279,7 @@ dependencies = [
  "windows-future 0.3.2",
  "windows-registry",
  "winresource",
+ "zip",
 ]
 
 [[package]]
@@ -7494,6 +7519,19 @@ dependencies = [
  "quote",
  "syn 3.0.12",
  "zbus_utils",
+]
+
+[[package]]
+name = "zip"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb2a05c7c36fde6c09b08576c9f7fb4cda705990f73b58fe011abf7dfb24168b"
+dependencies = [
+ "arbitrary",
+ "crc32fast",
+ "flate2",
+ "indexmap",
+ "memchr",
 ]
 
 [[package]]

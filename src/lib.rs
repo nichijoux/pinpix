@@ -5,6 +5,7 @@ pub mod editor;
 pub mod export;
 pub mod geometry;
 pub mod history;
+mod http;
 pub mod instance;
 pub mod locale;
 pub mod native;
