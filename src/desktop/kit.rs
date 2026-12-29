@@ -72,7 +72,7 @@ pub(super) fn row() -> Div {
 pub(super) fn col() -> Div {
     div().flex().flex_col()
 }
-fn icon_path(name: &str) -> SharedString {
+pub(super) fn icon_path(name: &str) -> SharedString {
     // Names are the fixed actions declared by the desktop views. The icon
     // is decorative. Its parent owns the accessible name and hit target.
     use std::{cell::RefCell, collections::HashMap};

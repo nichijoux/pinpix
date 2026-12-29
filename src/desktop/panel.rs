@@ -226,6 +226,7 @@ pub(super) fn show(cx: &mut App, tab: usize) {
             Panel {
                 placement,
                 motion: PageMotion::default(),
+                command_faces: home::Commands::default(),
                 home_list: ListState::new(0, ListAlignment::Top, px(0.)),
                 thumbs: HashMap::new(),
                 drag_start: None,
@@ -248,6 +249,7 @@ pub(super) fn show(cx: &mut App, tab: usize) {
 
 struct Panel {
     motion: PageMotion,
+    command_faces: home::Commands,
     home_list: ListState,
     drag_start: Option<(u64, Point<Pixels>)>,
     placement: Placement,

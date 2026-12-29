@@ -1,4 +1,6 @@
 use super::*;
+mod command;
+pub(super) use command::Commands;
 
 // Measure the command area as the first item in the same scroll context.
 // Create controls for visible history rows only, sharing a single entry
@@ -21,7 +23,7 @@ impl Panel {
             cx.defer(move |cx| cx.drop_image(image, None));
         }
 
-        let render = cx.processor(move |this, i: usize, _, cx| {
+        let render = cx.processor(move |this, i: usize, w, cx| {
             let line = col()
                 .w_full()
                 .px(px(27.))
@@ -29,7 +31,7 @@ impl Panel {
             if i == 0 {
                 line.gap(px(18.))
                     .child(this.motion.title(0, cx))
-                    .child(this.commands(p, cx))
+                    .child(this.commands(p, w, cx))
                     .into_any()
             } else if let Some(row) = state(cx).history.entries().get(i - 1).cloned() {
                 line.child(this.history_row(std::rc::Rc::new(row), p, cx))
@@ -44,7 +46,7 @@ impl Panel {
             .overflow_hidden()
             .child(list(self.home_list.clone(), render).flex_1().w_full())
     }
-    fn commands(&mut self, p: Palette, cx: &mut Context<Self>) -> Div {
+    fn commands(&mut self, p: Palette, w: &Window, cx: &mut Context<Self>) -> Div {
         let s = state(cx);
         let history = s.history.entries();
         let l = lang(cx);
@@ -57,14 +59,18 @@ impl Panel {
         ];
         for pair in commands.chunks(2) {
             let mut cards = row().gap(px(12.));
-            for (i, ico, title) in pair.iter().cloned() {
-                let shortcut = s.settings.hotkeys.entries()[i].to_string();
+            for &(i, ico, ref title) in pair {
+                let shortcut = s.settings.hotkeys.entries()[i];
+                let (label, face) = self.command_faces.face(w, p, ico, title, shortcut);
                 cards = cards.child(
                     row()
                         .id(("capture", i))
                         .role(Role::Button)
                         .tab_stop(true)
-                        .aria_label(title.clone())
+                        .aria_label(label)
+                        .when(!shortcut.is_empty(), |row| {
+                            row.aria_description(shortcut.to_owned())
+                        })
                         .cursor_pointer()
                         .bg(p.surface)
                         .rounded(px(18.))
@@ -73,23 +79,7 @@ impl Panel {
                         .flex_1()
                         .hover(move |e| e.bg(p.soft))
                         .active(|e| e.opacity(0.78))
-                        .child(
-                            row()
-                                .size(px(42.))
-                                .justify_center()
-                                .rounded_full()
-                                .bg(p.soft)
-                                .child(icon(ico, p.accent, 22.)),
-                        )
-                        .child(
-                            col()
-                                .flex_1()
-                                .gap(px(5.))
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                                .child(
-                                    div().text_color(p.muted).text_size(px(12.)).child(shortcut),
-                                ),
-                        )
+                        .child(face)
                         .on_click(move |_, _, cx| launch(i, cx)),
                 );
             }
