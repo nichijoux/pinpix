@@ -21,7 +21,7 @@ pub(super) fn show(cx: &mut App, image: Arc<RgbaImage>, marks: &[Annotation]) {
             shadow_alpha: 0,
         },
     };
-    let (jobs, events) = match Preview::new(source.clone()) {
+    let (jobs, events) = match Preview::tracked(source.clone(), &state(cx).jobs) {
         Ok(pair) => pair,
         Err(e) => {
             toast::show(cx, e.to_string());

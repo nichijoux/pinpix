@@ -1,6 +1,8 @@
 //! The shell dialog owns its STA. Its modal message loop must not re-enter
 //! GPUI with an App or a view borrowed by an input handler.
+use crate::task::{Cancel, Jobs};
 use anyhow::{Result, ensure};
+use std::cell::RefCell;
 use std::path::PathBuf;
 use windows::{
     Win32::{
@@ -8,11 +10,35 @@ use windows::{
         System::Com::*,
         UI::{
             Shell::{Common::COMDLG_FILTERSPEC, *},
-            WindowsAndMessaging::IsWindow,
+            WindowsAndMessaging::{IsWindow, KillTimer, SetTimer},
         },
     },
     core::{HRESULT, HSTRING, PCWSTR},
 };
+
+thread_local! {
+    static OPEN:RefCell<Option<(IFileDialog,Cancel)>>=const{RefCell::new(None)};
+}
+// Show pumps messages on the picker STA. Call Close there, never by
+// borrowing the COM object from the GPUI thread.
+unsafe extern "system" fn cancel_on_exit(_: HWND, _: u32, _: usize, _: u32) {
+    let picker = OPEN.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|(_, stop)| stop.stopped())
+            .map(|(d, _)| d.clone())
+    });
+    if let Some(dialog) = picker {
+        let _ = unsafe { dialog.Close(HRESULT::from_win32(1223)) };
+    }
+}
+struct Timer(usize);
+impl Drop for Timer {
+    fn drop(&mut self) {
+        let _ = unsafe { KillTimer(None, self.0) };
+        OPEN.with(|slot| slot.take());
+    }
+}
 
 pub enum Kind {
     Folder,
@@ -55,16 +81,29 @@ impl Dialog {
         }
     }
     pub fn show(self, owner: HWND) -> async_channel::Receiver<Result<Option<PathBuf>>> {
+        self.show_tracked(owner, &Jobs::default())
+    }
+    pub fn show_tracked(
+        self,
+        owner: HWND,
+        jobs: &Jobs,
+    ) -> async_channel::Receiver<Result<Option<PathBuf>>> {
         let (tx, rx) = async_channel::bounded(1);
         let owner = owner.0 as usize;
+        let cancel = Cancel::default();
+        let lease = jobs.start(cancel.clone());
         let _ = std::thread::Builder::new()
             .name("file-picker".into())
             .spawn(move || {
-                let _ = tx.send_blocking(self.choose(HWND(owner as _)));
+                let _lease = lease;
+                let _ = tx.send_blocking(self.choose(HWND(owner as _), cancel));
             });
         rx
     }
-    fn choose(self, owner: HWND) -> Result<Option<PathBuf>> {
+    fn choose(self, owner: HWND, cancel: Cancel) -> Result<Option<PathBuf>> {
+        if cancel.stopped() {
+            return Ok(None);
+        }
         struct Sta;
         impl Drop for Sta {
             fn drop(&mut self) {
@@ -112,6 +151,13 @@ impl Dialog {
                 dialog.SetDefaultExtension(&HSTRING::from(&self.extension))?;
             }
             ensure!(IsWindow(Some(owner)).as_bool(), "dialog owner closed");
+            if cancel.stopped() {
+                return Ok(None);
+            }
+            let id = SetTimer(None, 0, 100, Some(cancel_on_exit));
+            ensure!(id != 0, "cannot register dialog shutdown callback");
+            let _timer = Timer(id);
+            OPEN.with(|slot| slot.replace(Some((dialog.clone(), cancel))));
             if let Err(e) = dialog.Show(Some(owner)) {
                 if e.code() == HRESULT::from_win32(1223) {
                     return Ok(None);

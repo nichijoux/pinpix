@@ -159,7 +159,7 @@ pub(super) fn dialog(
     if !state(cx).system_integration {
         return;
     }
-    let result = request.show(win::hwnd(w));
+    let result = request.show_tracked(win::hwnd(w), &state(cx).jobs);
     cx.spawn(async move |cx| {
         let Ok(value) = result.recv().await else {
             return;

@@ -170,14 +170,33 @@ pub struct Preview {
 }
 impl Preview {
     pub fn new(source: Source) -> std::io::Result<(Self, async_channel::Receiver<Update>)> {
+        Self::tracked(source, &crate::task::Jobs::default())
+    }
+    pub fn tracked(
+        source: Source,
+        jobs: &crate::task::Jobs,
+    ) -> std::io::Result<(Self, async_channel::Receiver<Update>)> {
         let (send, work) = async_channel::bounded::<Request>(1);
         let (deliver, events) = async_channel::bounded(1);
+        let jobs = jobs.clone();
+        let stop = crate::task::Cancel::default();
+        let lease = jobs.start(stop.clone());
         std::thread::Builder::new()
             .name("image-preview".into())
             .spawn(move || {
+                let _lease = lease;
+                let next = || {
+                    futures_lite::future::block_on(futures_lite::future::or(
+                        async {
+                            jobs.closing().await;
+                            None
+                        },
+                        async { work.recv().await.ok() },
+                    ))
+                };
                 let mut cached: Option<(Style, Arc<RgbaImage>)> = None;
-                while let Ok(request) = work.recv_blocking() {
-                    if work.is_closed() {
+                while let Some(request) = next() {
+                    if work.is_closed() || stop.stopped() {
                         break;
                     }
                     let image = cached
@@ -188,11 +207,11 @@ impl Preview {
                     if Arc::ptr_eq(&source.image, &image) || image.len() <= 16 << 20 {
                         cached = Some((request.style.clone(), image.clone()))
                     }
-                    if !work.is_empty() || work.is_closed() {
+                    if !work.is_empty() || work.is_closed() || stop.stopped() {
                         continue;
                     }
                     let encoded = encode(&image, request.format, request.quality);
-                    if !work.is_empty() || work.is_closed() {
+                    if !work.is_empty() || work.is_closed() || stop.stopped() {
                         continue;
                     }
                     let result = encoded.map(|data| Output {

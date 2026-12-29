@@ -153,7 +153,11 @@ impl Trimmer {
         }
         let mut request = save_dialog(cx, self.format.ext());
         request.title = t(cx, "record.save_title");
-        self.export(w.window_handle(), request.show(win::hwnd(w)), cx)
+        self.export(
+            w.window_handle(),
+            request.show_tracked(win::hwnd(w), &state(cx).jobs),
+            cx,
+        )
     }
 
     fn export(

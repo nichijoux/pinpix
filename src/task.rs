@@ -40,10 +40,19 @@ struct Active {
     next: usize,
     tokens: HashMap<usize, Cancel>,
 }
-#[derive(Default)]
 struct Group {
     active: Mutex<Active>,
     drained: Condvar,
+    shutdown: (async_channel::Sender<()>, async_channel::Receiver<()>),
+}
+impl Default for Group {
+    fn default() -> Self {
+        Self {
+            active: Mutex::default(),
+            drained: Condvar::new(),
+            shutdown: async_channel::bounded(1),
+        }
+    }
 }
 /// A lease covers just the background work. UI callbacks must never hold
 /// a lease while waiting for the main thread, which may be shutting down.
@@ -84,6 +93,11 @@ impl Jobs {
         for token in active.tokens.values() {
             token.cancel();
         }
+        drop(active);
+        self.0.shutdown.0.close();
+    }
+    pub(crate) async fn closing(&self) {
+        let _ = self.0.shutdown.1.recv().await;
     }
     pub fn idle(&self) -> bool {
         self.0.active.lock().unwrap().tokens.is_empty()
