@@ -332,19 +332,33 @@ impl Overlay {
 
 impl Overlay {
     fn auto_mosaic(&mut self, cx: &mut Context<Self>) {
+        let (service, engine) = recognition::selected(cx);
+        self.mosaic_with(cx, move |image, cancel| {
+            service
+                .recognize(engine, image, cancel)
+                .map(|result| result.words)
+        });
+    }
+
+    fn mosaic_with(
+        &mut self,
+        cx: &mut Context<Self>,
+        recognize: impl FnOnce(&Arc<RgbaImage>, &Cancel) -> anyhow::Result<Vec<pinpix::pin::Word>>
+        + Send
+        + 'static,
+    ) {
         if self.mosaic.is_some() {
             return;
         }
         let region = self.editor.region;
+        let shape = self.editor.shape;
+        let contour = self.editor.contour.clone();
         let source = Arc::new(self.editor.pixels(&self.frame.rgba));
-        let (service, engine) = recognition::selected(cx);
         let keywords = state(cx).settings.redact_keywords.clone();
         let stop = pinpix::task::Cancel::default();
         self.mosaic = Some(stop.clone());
         let job = background(cx, Some(stop.clone()), async move {
-            service
-                .recognize(engine, &source, &stop)
-                .map(|got| pinpix::redact::regions(&got.words, &keywords))
+            recognize(&source, &stop).map(|words| pinpix::redact::regions(&words, &keywords))
         });
         cx.spawn(async move |weak, cx| {
             let result = job.await;
@@ -354,6 +368,8 @@ impl Overlay {
                     || !state(cx).capture.matches(this.id)
                     || !this.editor.selected
                     || this.editor.region != region
+                    || this.editor.shape != shape
+                    || this.editor.contour != contour
                 {
                     return;
                 }
@@ -450,3 +466,5 @@ use std::prelude::v1::test;
 
 #[cfg(test)]
 mod interactions;
+#[cfg(test)]
+mod mosaic;
