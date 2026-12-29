@@ -91,6 +91,24 @@ impl Frozen {
         }
     }
 }
+#[cfg(all(test, feature = "resource-test"))]
+pub(super) fn synthetic(cx: &mut App, image: RgbaImage) -> std::sync::Weak<RgbaImage> {
+    let id = edit(cx).capture.begin().unwrap();
+    let bounds = Rect::xywh(0, 0, image.width() as i32, image.height() as i32);
+    let monitor = Monitor {
+        id: 1,
+        name: "Synthetic".into(),
+        bounds,
+        work: bounds,
+        primary: true,
+        scale: 1.,
+    };
+    let frame = Frozen::new(monitor, image);
+    let witness = Arc::downgrade(&frame.rgba);
+    present(cx, id, vec![frame], Vec::new(), pt(128, 109));
+    witness
+}
+
 fn freeze() -> anyhow::Result<Vec<Frozen>> {
     let monitors = capture::monitors();
     anyhow::ensure!(!monitors.is_empty(), "no displays");

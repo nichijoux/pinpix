@@ -17,6 +17,8 @@ mod recognition;
 mod recording;
 #[cfg(all(test, feature = "render-test"))]
 mod render;
+#[cfg(all(test, feature = "resource-test"))]
+mod resources;
 mod scroll;
 #[cfg(test)]
 mod tests;

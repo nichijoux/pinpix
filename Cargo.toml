@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [features]
 render-test = ["gpui_platform/test-support"]
+resource-test = ["windows/Win32_System_Diagnostics_ToolHelp"]
 station-test = []
 performance-test = []
 long-record-test = []
