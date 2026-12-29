@@ -13,6 +13,9 @@ fn command(path: &str) -> Result<String> {
 }
 fn set(path: &str, exe: Option<&Path>) -> Result<()> {
     if let Some(exe) = exe {
+        let exe = std::path::absolute(exe).map_err(|err| {
+            windows_core::Error::from(HRESULT::from_win32(err.raw_os_error().unwrap_or(87) as u32))
+        })?;
         CURRENT_USER
             .create(path)?
             .set_string("PinPix", format!("\"{}\"", exe.display()))
@@ -30,9 +33,12 @@ pub fn enabled() -> Result<bool> {
     command(RUN).map(|s| !s.is_empty())
 }
 pub fn update(enabled: bool) -> anyhow::Result<()> {
-    let exe = std::env::current_exe()?;
-    Ok(set(RUN, enabled.then_some(exe.as_path()))?)
+    let exe = enabled.then(std::env::current_exe).transpose()?;
+    Ok(set(RUN, exe.as_deref())?)
 }
+
+#[cfg(test)]
+mod checks;
 
 #[cfg(test)]
 mod tests {

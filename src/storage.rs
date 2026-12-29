@@ -15,6 +15,7 @@ pub struct Paths {
     pub root: PathBuf,
     pub legacy: Option<PathBuf>,
     pub fallback: bool,
+    pub fallback_reason: Option<io::ErrorKind>,
 }
 
 impl Paths {
@@ -32,20 +33,21 @@ impl Paths {
         legacy: Option<PathBuf>,
         override_path: Option<&Path>,
     ) -> io::Result<Self> {
-        let mut fallback = false;
+        let mut fallback_reason = None;
         let mut root = install.join("data");
         if let Some(path) = override_path.filter(|p| !p.to_string_lossy().trim().is_empty()) {
             root = std::path::absolute(path)?;
             writable(&root)?;
         } else if let Err(e) = writable(&root) {
+            fallback_reason = Some(e.kind());
             root = legacy.clone().ok_or(e)?;
             writable(&root)?;
-            fallback = true;
         }
         Ok(Self {
             root,
             legacy,
-            fallback,
+            fallback: fallback_reason.is_some(),
+            fallback_reason,
         })
     }
 
@@ -54,6 +56,9 @@ impl Paths {
     }
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")
+    }
+    pub fn cache(&self) -> PathBuf {
+        self.root.join("cache")
     }
     pub fn temp(&self) -> PathBuf {
         self.root.join("temp")
@@ -70,11 +75,11 @@ impl Paths {
 
     pub fn initialize(&self) -> io::Result<()> {
         self.migrate()?;
-        for sub in ["cache", "temp", "logs"] {
-            fs::create_dir_all(self.root.join(sub))?;
-        }
         for dir in [self.updates(), env::temp_dir().join("PinPix-Updates")] {
             cleanup_updates(&dir, SystemTime::now());
+        }
+        for dir in [self.cache(), self.temp(), self.logs()] {
+            fs::create_dir_all(dir)?;
         }
         Ok(())
     }
@@ -156,9 +161,15 @@ fn migrate_file(src: &Path, dst: &Path) -> io::Result<()> {
         Err(e) => return Err(e),
     }
     fs::create_dir_all(dst.parent().unwrap())?;
-    // MoveFileW never overwrites a file created after the existence check.
-    use windows::{Win32::Storage::FileSystem::MoveFileW, core::HSTRING};
-    if unsafe { MoveFileW(&HSTRING::from(src), &HSTRING::from(dst)) }.is_err() {
+    // Do not allow Win32 to copy directly to the final path across volumes.
+    // The fallback stages and verifies every byte, then commits without
+    // replacing a file created after the existence check.
+    use windows::{
+        Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW},
+        core::HSTRING,
+    };
+    if unsafe { MoveFileExW(&HSTRING::from(src), &HSTRING::from(dst), MOVE_FILE_FLAGS(0)) }.is_err()
+    {
         copy_verified(src, dst, meta.len())?;
     }
     log::info!("migrated application file");
@@ -199,7 +210,15 @@ pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
     write_atomic(path, |f| f.write_all(data))
 }
 pub fn cleanup_updates(dir: &Path, now: SystemTime) {
-    let Ok(items) = fs::read_dir(dir) else { return };
+    let items = match fs::read_dir(dir) {
+        Ok(items) => items,
+        Err(e) => {
+            if e.kind() != io::ErrorKind::NotFound {
+                log::warn!("cannot inspect update cache: {:?}", e.kind())
+            }
+            return;
+        }
+    };
     for entry in items.flatten() {
         let p = entry.path();
         if !p
@@ -214,9 +233,11 @@ pub fn cleanup_updates(dir: &Path, now: SystemTime) {
                 .ok()
                 .and_then(|t| now.duration_since(t).ok())
                 .is_some_and(|d| d >= Duration::from_secs(7 * 86400))
-            && fs::remove_file(&p).is_err()
         {
-            log::warn!("expired update retained");
+            match fs::remove_file(&p) {
+                Ok(()) => log::info!("removed expired update cache, bytes={}", m.len()),
+                Err(e) => log::warn!("expired update retained: {:?}", e.kind()),
+            }
         }
     }
 }

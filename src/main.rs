@@ -31,8 +31,8 @@ fn run() -> anyhow::Result<()> {
 }
 fn run_primary(instance: &mut Instance, paths: Paths) -> anyhow::Result<()> {
     log::info!("starting {} {}", pinpix::VERSION, env::consts::ARCH);
-    if paths.fallback {
-        log::warn!("using roaming data directory")
+    if let Some(reason) = paths.fallback_reason {
+        log::warn!("using roaming data directory, installation data unavailable: {reason:?}")
     }
     paths.initialize()?;
     let settings = Settings::load(

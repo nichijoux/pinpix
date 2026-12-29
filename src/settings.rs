@@ -180,9 +180,19 @@ impl Settings {
             match (dst, v) {
                 (Value::Object(old), Value::Object(new)) => {
                     for (key, v) in new {
-                        if let Some(target) = old.get_mut(&key) {
+                        if let Some(target) = old.get_mut(&key.to_ascii_lowercase()) {
                             overlay(target, v);
                         }
+                    }
+                }
+                // encoding/json matches struct tags ignoring case and keeps
+                // zero-value fields for null elements in a profile list.
+                (Value::Array(profiles), Value::Array(list)) => {
+                    for entry in list {
+                        let mut profile =
+                            serde_json::to_value(Profile::default()).expect("string fields");
+                        overlay(&mut profile, entry);
+                        profiles.push(profile);
                     }
                 }
                 (_, Value::Null) => (),
@@ -194,7 +204,15 @@ impl Settings {
         let mut value = serde_json::to_value(default)?;
         overlay(&mut value, serde_json::from_slice(data)?);
         let mut s: Self = serde_json::from_value(value)?;
-        if home.is_some_and(|h| s.save_dir == h.join("Pictures").join("PinPix")) {
+        if home.is_some_and(|h| {
+            let old = h.join("Pictures").join("PinPix");
+            // Match the legacy lexical clean even when ".." refers to a
+            // directory that no longer exists. Never inspect user exports.
+            s.save_dir == old
+                || (s.save_dir.is_absolute()
+                    && old.is_absolute()
+                    && std::path::absolute(&s.save_dir).is_ok_and(|p| p == old))
+        }) {
             s.save_dir = captures.into();
         }
         if !(20..=100).contains(&s.jpeg_quality) {
