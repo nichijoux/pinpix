@@ -183,6 +183,7 @@ fn present(cx: &mut App, id: u64, mut frames: Vec<Frozen>, nodes: Vec<Node>, cur
                     focus,
                     text: None,
                     more: false,
+                    ai_open: false,
                     preview: None,
                     rendering: false,
                     mosaic: None,
@@ -211,6 +212,7 @@ struct Overlay {
     focus: FocusHandle,
     text: Option<Entity<InputState>>,
     more: bool,
+    ai_open: bool,
     preview: Option<(Rect, Arc<RenderImage>)>,
     rendering: bool,
     rendered: u64,
@@ -333,6 +335,7 @@ impl Overlay {
         }
         let p = self.at(e.position, w);
         self.more = false;
+        self.ai_open = false;
         let left = e.button == MouseButton::Left;
         self.commit_text(left, w, cx);
         self.focus.focus(w, cx);

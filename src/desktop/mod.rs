@@ -12,6 +12,7 @@ mod recognition;
 #[cfg(test)]
 mod tests;
 mod toast;
+mod vision;
 
 use gpui::{prelude::*, *};
 use image::RgbaImage;
@@ -30,6 +31,7 @@ use pinpix::{
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 struct Desktop {
+    models: pinpix::ai::Catalog,
     local: recognition::Local,
     pins: pins::Registry,
     capture: overlay::Group,
@@ -123,6 +125,7 @@ pub fn start(
         .into_rgba8();
     let lang = Language::resolve(&settings.language);
     cx.set_global(Desktop {
+        models: Default::default(),
         local: recognition::Local::new(&paths),
         pins: Default::default(),
         capture: Default::default(),

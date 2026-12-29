@@ -4,6 +4,7 @@ pub(super) enum Action {
     Copy,
     CopyAll,
     Ocr,
+    Translate,
     Scan,
     Annotate,
     Undo,
@@ -49,6 +50,11 @@ impl Pin {
                     recognition::scan(cx, source)
                 }
             }
+            Translate if image => vision::show(
+                cx,
+                self.card.image().unwrap().clone(),
+                pinpix::ai::Vision::Translate,
+            ),
             Escape if self.annotating => {
                 self.annotating = false;
                 self.draft = None;
@@ -169,6 +175,7 @@ impl Pin {
                 ),
                 entry("pin.menu_export", "save", Action::Export, ""),
                 entry("pin.menu_ocr", "scan-text", Action::Ocr, ""),
+                entry("pin.menu_translate", "languages", Action::Translate, ""),
                 entry("pin.menu_scan_qrcode", "scan-qr-code", Action::Scan, ""),
                 entry(
                     "pin.menu_annotate",

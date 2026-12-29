@@ -391,6 +391,8 @@ impl Panel {
             profile = profile.child(
                 icon_button("delete", "trash-2", l.t("ai.delete_profile"), p, false).on_click(
                     |_, _, cx| {
+                        let id = state(cx).settings.active_ai_profile_id.clone();
+                        edit(cx).models.forget(&id);
                         change(cx, |s| {
                             s.delete_profile(&s.active_ai_profile_id.clone());
                         });
@@ -412,7 +414,10 @@ impl Panel {
             "ai.model_name",
             "ai.target_lang",
         ] {
-            vision = vision.child(setting(l.t(key), "", self.field(key), p))
+            vision = vision.child(setting(l.t(key), "", self.field(key), p));
+            if key == "ai.model_name" {
+                vision = vision.child(self.remote_models(p, cx))
+            }
         }
         let keywords = self.field("ai.redact_keywords");
         col()
@@ -520,4 +525,222 @@ fn offline_settings(cx: &App, p: Palette) -> Div {
                 ),
             )
         })
+}
+
+fn fetch_models(cx: &mut App) {
+    let s = state(cx);
+    let p = s.settings.ai_profiles[s.settings.active_index()].clone();
+    if !vision::allowed(cx, &p.config) {
+        return;
+    }
+    let Some(request) = edit(cx).models.begin(&p) else {
+        return;
+    };
+    cx.refresh_windows();
+    let task = cx.background_spawn(async move {
+        let result = request.execute();
+        (request, result)
+    });
+    cx.spawn(async move |cx| {
+        let (request, result) = task.await;
+        cx.update(move |cx| {
+            if !cx.has_global::<Desktop>() {
+                return;
+            }
+            match &result {
+                Err(e) => log::warn!("model list: {}", pinpix::diagnostics::remote_error(e)),
+                Ok(list) => log::info!("model count {}", list.len()),
+            }
+            edit(cx).models.finish(request, result);
+            cx.refresh_windows()
+        });
+    })
+    .detach()
+}
+fn select_model(cx: &mut App, owner: &str, model: &str) {
+    let s = state(cx);
+    let p = &s.settings.ai_profiles[s.settings.active_index()];
+    if p.id != owner
+        || !s
+            .models
+            .get(p)
+            .is_some_and(|l| l.models.iter().any(|m| m == model))
+    {
+        return;
+    }
+    edit(cx).settings.active_mut().config.model = model.into();
+    save(cx);
+    if let Some(h) = state(cx).panel {
+        let _ = h.update(cx, |root, w, cx| {
+            let Ok(root) = root.downcast::<Root>() else {
+                return;
+            };
+            let Ok(view) = root.read(cx).view().clone().downcast::<Panel>() else {
+                return;
+            };
+            if let Some(field) = view.read(cx).inputs.get("ai.model_name").cloned() {
+                field.update(cx, |f, cx| f.set_value(model.to_string(), w, cx));
+            }
+        });
+    }
+    cx.refresh_windows()
+}
+impl Panel {
+    fn remote_models(&self, p: Palette, cx: &App) -> Div {
+        let s = state(cx);
+        let profile = &s.settings.ai_profiles[s.settings.active_index()];
+        let l = s.lang;
+        let list = s.models.get(profile);
+        let busy = list.is_some_and(|m| m.loading);
+        let message = match list {
+            Some(v) if v.loading => l.t("ai.models_loading"),
+            Some(v) if !v.error.is_empty() => l.format("ai.models_error", &[&v.error]),
+            Some(v) if v.fetched && v.models.is_empty() => l.t("ai.models_empty"),
+            Some(v) if v.fetched => l.format("ai.models_count", &[&v.models.len()]),
+            _ => String::new(),
+        };
+        let mut buttons = row().gap(px(8.));
+        if let Some(v) = list.filter(|v| !v.models.is_empty()) {
+            let label = if v.models.contains(&profile.config.model) {
+                profile.config.model.clone()
+            } else {
+                l.t("ai.choose_model")
+            };
+            buttons = buttons.child(
+                button("choose", label, p, false)
+                    .truncate()
+                    .max_w(px(165.))
+                    .on_click(|_, _, cx| {
+                        let s = state(cx);
+                        let profile = &s.settings.ai_profiles[s.settings.active_index()];
+                        if let Some(v) = s.models.get(profile) {
+                            let entries = v
+                                .models
+                                .iter()
+                                .map(|model| {
+                                    let id = profile.id.clone();
+                                    let value = model.clone();
+                                    menu::Item::new(
+                                        model,
+                                        if *model == profile.config.model {
+                                            "check"
+                                        } else {
+                                            "box"
+                                        },
+                                        move |cx| select_model(cx, &id, &value),
+                                    )
+                                })
+                                .collect();
+                            menu::show(cx, capture::cursor(), entries);
+                        }
+                    }),
+            )
+        }
+        let key = if busy {
+            "ai.models_loading"
+        } else {
+            "ai.fetch_models"
+        };
+        buttons = buttons.child(
+            button("fetch", l.t(key), p, false)
+                .when(busy, |el| el.opacity(0.5))
+                .when(!busy, |el| el.on_click(|_, _, cx| fetch_models(cx))),
+        );
+        setting(l.t("ai.remote_models"), message, buttons, p)
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+    use std::prelude::v1::test;
+    use vision::mock::{Server, reply};
+    #[test]
+    fn native_models_manual_refresh_and_selection() {
+        probe::run(async |cx| {
+            let server = Server::new(|i, r| {
+                assert!(r.head.starts_with("GET /v1/models HTTP/1.1") && r.body.is_empty());
+                if i == 0 {
+                    reply(200, r#"{"data":[{"id":"a"},{"id":"b"}]}"#)
+                } else {
+                    reply(401, "synthetic")
+                }
+            });
+            let id = cx.update(|cx| {
+                let s = &mut edit(cx).settings;
+                s.active_mut().config.base_url = format!("{}/v1", server.url());
+                let id = s.active_ai_profile_id.clone();
+                show(cx, 3);
+                id
+            });
+            probe::until(cx, |cx| state(cx).panel.is_some()).await;
+            let (h, v) = cx.update(|cx| {
+                let h = state(cx).panel.unwrap();
+                (h, probe::root::<Panel>(h, cx))
+            });
+            probe::until(cx, |cx| v.read(cx).inputs.contains_key("ai.model_name")).await;
+            let field = cx.update(|cx| v.read(cx).inputs["ai.model_name"].clone());
+            cx.update(|cx| {
+                h.update(cx, |_, w, cx| {
+                    field.update(cx, |f, cx| f.set_value("custom-manual-model", w, cx))
+                })
+                .unwrap()
+            });
+            probe::until(cx, |cx| {
+                state(cx).settings.ai.model == "custom-manual-model"
+            })
+            .await;
+            cx.update(|cx| {
+                fetch_models(cx);
+                fetch_models(cx);
+            });
+            probe::until(cx, |cx| {
+                state(cx)
+                    .models
+                    .get(&state(cx).settings.ai_profiles[0])
+                    .is_some_and(|s| s.fetched)
+            })
+            .await;
+            assert_eq!(server.requests().len(), 1);
+            cx.update(|cx| {
+                assert_eq!(state(cx).settings.ai.model, "custom-manual-model");
+                select_model(cx, &id, "b");
+            });
+            probe::until(cx, |cx| field.read(cx).value().as_ref() == "b").await;
+            cx.update(|cx| {
+                let s = state(cx);
+                assert_eq!(
+                    Settings::load(&s.paths.settings(), s.paths.captures(), None)
+                        .ai
+                        .model,
+                    "b"
+                );
+                h.update(cx, |_, w, cx| {
+                    field.update(cx, |f, cx| f.set_value("another-model", w, cx))
+                })
+                .unwrap();
+            });
+            probe::until(cx, |cx| state(cx).settings.ai.model == "another-model").await;
+            cx.update(fetch_models);
+            probe::until(cx, |cx| {
+                state(cx)
+                    .models
+                    .get(&state(cx).settings.ai_profiles[0])
+                    .is_some_and(|v| v.error.contains("401"))
+            })
+            .await;
+            cx.update(|cx| {
+                assert_eq!(state(cx).settings.ai.model, "another-model");
+                assert_eq!(
+                    state(cx)
+                        .models
+                        .get(&state(cx).settings.ai_profiles[0])
+                        .unwrap()
+                        .models,
+                    ["a", "b"]
+                );
+                close(Some(h), cx);
+            });
+        })
+    }
 }

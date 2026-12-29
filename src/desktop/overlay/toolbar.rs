@@ -1,5 +1,6 @@
 use super::view::rgb24;
 use super::*;
+use pinpix::ai::Vision;
 use pinpix::editor::SWATCHES;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -7,6 +8,8 @@ pub(super) enum Action {
     Mark(Tool),
     More,
     Ocr,
+    Ai,
+    Vision(Vision),
     Scan,
     Mosaic,
     Undo,
@@ -29,10 +32,13 @@ pub(super) const PRIMARY: &[(Action, &str, &str)] = &[
     (Action::Mark(Tool::Text), "type", "ov.tool_text"),
     (Action::Mark(Tool::Step), "list-ordered", "ov.tool_step"),
     (Action::Mark(Tool::Mosaic), "grid-3x3", "ov.tool_mosaic"),
+    (Action::Mosaic, "scan-eye", "ov.tool_automosaic"),
     (Action::More, "ellipsis", "ov.tool_more"),
+    (Action::Ocr, "scan-text", "ov.local_ocr"),
+    (Action::Scan, "scan-qr-code", "ov.scan_qrcode"),
+    (Action::Ai, "sparkles", "ov.ai_suite"),
     (Action::Undo, "undo-2", "ov.undo"),
     (Action::Redo, "redo-2", "ov.redo"),
-    (Action::Ocr, "scan-text", "ov.local_ocr"),
     (Action::Pin, "pin", "ov.pin"),
     (Action::Export, "save", "ov.export"),
     (Action::Copy, "check", "ov.done"),
@@ -59,8 +65,21 @@ const EXTRA: &[(Action, &str, &str)] = &[
     (Action::Mark(Tool::Blur), "droplets", "ov.more_blur"),
     (Action::Mark(Tool::Erase), "eraser", "ov.more_eraser"),
     (Action::Mark(Tool::Ruler), "ruler", "ov.more_ruler"),
-    (Action::Mosaic, "scan-eye", "ov.tool_automosaic"),
-    (Action::Scan, "scan-qr-code", "ov.scan_qrcode"),
+];
+const VISION: &[(Action, &str, &str)] = &[
+    (
+        Action::Vision(Vision::Translate),
+        "languages",
+        "ov.ai_translate",
+    ),
+    (
+        Action::Vision(Vision::Document),
+        "file-text",
+        "ov.ai_document",
+    ),
+    (Action::Vision(Vision::Table), "table", "ov.ai_table"),
+    (Action::Vision(Vision::Formula), "sigma", "ov.ai_formula"),
+    (Action::Scan, "scan-barcode", "ov.ai_barcode"),
 ];
 fn bar(p: Palette) -> Div {
     row()
@@ -103,6 +122,8 @@ impl Overlay {
     fn action(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(a != Action::Cancel, w, cx);
         let opened = self.more;
+        let ai_open = self.ai_open;
+        self.ai_open = false;
         self.more = false;
         match a {
             Action::Mark(Tool::Watermark) => {
@@ -112,6 +133,12 @@ impl Overlay {
             }
             Action::Mark(tool) => self.editor.tool(tool),
             Action::More => self.more = !opened,
+            Action::Ai => self.ai_open = !ai_open,
+            Action::Vision(task) => {
+                let img = Arc::new(self.finished(cx));
+                dismiss(cx);
+                vision::show(cx, img, task)
+            }
             Action::Undo => self.editor.undo(),
             Action::Redo => self.editor.redo(),
             Action::Copy => self.copy(cx),
@@ -153,6 +180,7 @@ impl Overlay {
             let active = match a {
                 Action::Mark(t) => self.editor.tool == t,
                 Action::More => self.more,
+                Action::Ai => self.ai_open,
                 _ => false,
             };
             let label = t(cx, key);
@@ -240,7 +268,19 @@ impl Overlay {
         let x = (e.region.r as f32 / scale - row_width).clamp(5., (width - row_width - 5.).max(5.));
         let show_ink = !matches!(e.tool, Tool::None | Tool::Ruler | Tool::Select);
         let rows = PRIMARY.len().div_ceil(max_items);
-        let total = rows as f32 * 48. + if self.more || show_ink { 48. } else { 0. };
+        let extra = if self.more {
+            EXTRA
+        } else if self.ai_open {
+            VISION
+        } else {
+            &[]
+        };
+        let sub_rows = if !extra.is_empty() {
+            extra.len().div_ceil(max_items)
+        } else {
+            usize::from(show_ink)
+        };
+        let total = (rows + sub_rows) as f32 * 48.;
         let y = e.region.b as f32 / scale + 10.;
         let y = if y + total <= height {
             y
@@ -261,8 +301,10 @@ impl Overlay {
         for chunk in PRIMARY.chunks(max_items) {
             group = group.child(self.actions(chunk, p, cx));
         }
-        if self.more {
-            group = group.child(self.actions(EXTRA, p, cx))
+        if !extra.is_empty() {
+            for chunk in extra.chunks(max_items) {
+                group = group.child(self.actions(chunk, p, cx));
+            }
         } else if show_ink {
             group = group.child(self.ink(p, cx))
         }
@@ -386,3 +428,6 @@ fn local_auto_mosaic_batch() {
 
 #[cfg(all(test, feature = "winrt-test"))]
 use std::prelude::v1::test;
+
+#[cfg(test)]
+mod interactions;

@@ -200,12 +200,23 @@ impl Render for Results {
                     )
                     .child(right),
             )
-            .child(row().justify_end().child(actions(
-                &self.input,
-                ["ocr.pin_as_text", "ocr.copy_all"],
-                p,
-                cx,
-            )))
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        button("translate", t(cx, "ov.ai_translate"), p, false)
+                            .child(icon("languages", p.accent, 15.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                vision::show(cx, this.img.clone(), pinpix::ai::Vision::Translate)
+                            })),
+                    )
+                    .child(actions(
+                        &self.input,
+                        ["ocr.pin_as_text", "ocr.copy_all"],
+                        p,
+                        cx,
+                    )),
+            )
     }
 }
 

@@ -101,6 +101,7 @@ pub(super) fn tray(cx: &mut App) {
 }
 
 struct Menu {
+    scroll: ScrollHandle,
     focus: FocusHandle,
     items: Vec<Item>,
     selected: Option<usize>,
@@ -157,6 +158,7 @@ pub(super) fn show(cx: &mut App, pos: Pt, items: Vec<Item>) {
             })
             .detach();
             Menu {
+                scroll: ScrollHandle::new(),
                 focus,
                 items,
                 selected: None,
@@ -176,11 +178,22 @@ impl Render for Menu {
             .text_color(p.text)
             .text_size(px(13.))
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                 match e.keystroke.key.as_str() {
                     "escape" => w.remove_window(),
+                    "home" | "end" => {
+                        this.selected = next(&this.items, None, e.keystroke.key == "end");
+                        if let Some(i) = this.selected {
+                            this.scroll.scroll_to_item(i);
+                        }
+                        cx.notify();
+                    }
                     "up" | "down" => {
                         this.selected = next(&this.items, this.selected, e.keystroke.key == "up");
+                        if let Some(i) = this.selected {
+                            this.scroll.scroll_to_item(i);
+                        }
                         cx.notify();
                     }
                     "enter" | "space" => {
