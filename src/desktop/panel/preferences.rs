@@ -1,5 +1,17 @@
 use super::*;
 use pinpix::native::dialog::Dialog;
+#[cfg(test)]
+mod files;
+
+/// Query the actual field presentation, independent of the setting key.
+trait InputPrivacy {
+    fn is_masked(&self) -> bool;
+}
+impl InputPrivacy for InputState {
+    fn is_masked(&self) -> bool {
+        self.presentation().is_masked()
+    }
+}
 
 fn section(label: String, p: Palette) -> Div {
     div()
@@ -84,45 +96,65 @@ impl Panel {
         };
         let weak = cx.weak_entity();
         dialog(w, cx, req, move |path, cx| {
-            let msg = match kind {
-                Pick::Folder => {
-                    edit(cx).settings.save_dir = path.clone();
-                    "toast.save_dir_updated"
-                }
-                Pick::Sync => {
-                    edit(cx).settings.sync_path = path.display().to_string();
-                    "toast.sync_path_updated"
-                }
-                Pick::Import => {
-                    let loaded = Settings::load(
-                        &path,
-                        state(cx).paths.captures(),
-                        std::env::home_dir().as_deref(),
-                    );
-                    edit(cx).settings = loaded;
-                    let _ = weak.update(cx, |panel, cx| {
-                        panel.inputs.clear();
-                        panel.stop_recording(cx);
-                        cx.notify();
-                    });
-                    apply_settings(cx);
-                    rebind(cx);
-                    toast::show(cx, t(cx, "toast.config_imported"));
-                    return;
-                }
-                Pick::Export => {
-                    match edit(cx).settings.save(&path) {
-                        Ok(()) => toast::saved(cx, t(cx, "toast.config_exported"), path),
-                        Err(e) => toast::show(cx, e.to_string()),
-                    }
-                    return;
-                }
-            };
-            if save(cx) {
-                toast::saved(cx, t(cx, msg), path)
-            }
-            cx.refresh_windows();
+            Self::accept(weak, kind, path, cx)
         })
+    }
+    fn accept(weak: WeakEntity<Self>, kind: Pick, path: PathBuf, cx: &mut App) {
+        let msg = match kind {
+            Pick::Folder => {
+                edit(cx).settings.save_dir = path.clone();
+                "toast.save_dir_updated"
+            }
+            Pick::Sync => {
+                edit(cx).settings.sync_path = path.display().to_string();
+                "toast.sync_path_updated"
+            }
+            Pick::Import => {
+                // Match the post-dialog check in 1.1.1. Startup defaults
+                // must never replace settings if the picked file vanished.
+                if !path.is_file() {
+                    return;
+                }
+                let loaded = Settings::load(
+                    &path,
+                    state(cx).paths.captures(),
+                    std::env::home_dir().as_deref(),
+                );
+                edit(cx).settings = loaded;
+                let _ = weak.update_in(cx, |panel, w, cx| {
+                    panel.discard_inputs(w, cx, false);
+                    panel.recorder = None;
+                    cx.notify();
+                });
+                apply_settings(cx);
+                rebind(cx);
+                toast::show(cx, t(cx, "toast.config_imported"));
+                return;
+            }
+            Pick::Export => {
+                match edit(cx).settings.save(&path) {
+                    Ok(()) => toast::saved(cx, t(cx, "toast.config_exported"), path),
+                    Err(e) => toast::show(cx, e.to_string()),
+                }
+                return;
+            }
+        };
+        if save(cx) {
+            toast::saved(cx, t(cx, msg), path)
+        }
+        cx.refresh_windows();
+    }
+    fn discard_inputs(&mut self, w: &mut Window, cx: &mut Context<Self>, ai_only: bool) {
+        self.inputs.retain(|key, input| {
+            if ai_only && !key.starts_with("ai.") {
+                return true;
+            }
+            if input.read(cx).focus_handle(cx).is_focused(w) {
+                self.focus.focus(w, cx);
+            }
+            false
+        });
+        let _ = gpui_component::WindowExt::focused_input(w, cx);
     }
     // Mount controls when a page is selected. A GPU redraw may arrive later
     // than keyboard input, and preparing a form must not depend on a frame.
@@ -135,9 +167,10 @@ impl Panel {
             return;
         }
         let s = state(cx).settings.clone();
-        if self.input_profile != s.active_ai_profile_id {
-            self.inputs.retain(|k, _| !k.starts_with("ai."));
+        if self.input_profile != s.active_ai_profile_id || self.input_language != lang(cx) {
+            self.discard_inputs(w, cx, true);
             self.input_profile = s.active_ai_profile_id.clone();
+            self.input_language = lang(cx);
         }
         let p = &s.ai_profiles[s.active_index()];
         for (key, val) in [
@@ -168,12 +201,18 @@ impl Panel {
                     .placeholder(hint)
                     .masked(key == "ai.api_key")
             });
+            debug_assert_eq!(input.read(cx).is_masked(), key == "ai.api_key");
             let owner = state(cx).settings.active_ai_profile_id.clone();
             // A selection from the model list can replace a value without
             // emitting a text-edit event. Observe the value, ignoring focus
             // and caret notifications, so both paths use the same persistence.
             let mut previous = initial.to_string();
-            cx.observe(&input, move |_, input, cx| {
+            cx.observe(&input, move |panel, input, cx| {
+                // A queued change can outlive an import, even when the new
+                // config uses the same profile ID. Ignore IME preedit text.
+                if panel.inputs.get(key) != Some(&input) || input.read(cx).is_composing() {
+                    return;
+                }
                 let value = input.read(cx).value();
                 if value.as_ref() == previous {
                     return;

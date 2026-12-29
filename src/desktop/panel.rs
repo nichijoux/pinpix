@@ -195,6 +195,7 @@ pub(super) fn show(cx: &mut App, tab: usize) {
         let panel = cx.new(|cx| {
             cx.observe_global_in::<Desktop>(w, |this: &mut Panel, w, cx| {
                 if cx.has_global::<Desktop>() && state(cx).tab != this.tab {
+                    this.drag.cancel();
                     this.stop_recording(cx);
                     this.tab = state(cx).tab;
                     this.mount_inputs(this.tab, w, cx);
@@ -228,6 +229,7 @@ pub(super) fn show(cx: &mut App, tab: usize) {
                 drag: home::Drag::default(),
                 inputs: HashMap::new(),
                 input_profile: String::new(),
+                input_language: lang(cx),
                 tab: state(cx).tab,
                 recorder: None,
                 focus: cx.focus_handle(),
@@ -251,6 +253,7 @@ struct Panel {
     placement: Placement,
     inputs: HashMap<&'static str, Entity<InputState>>,
     input_profile: String,
+    input_language: Language,
     tab: usize,
     recorder: Option<shortcuts::Recording>,
     focus: FocusHandle,
@@ -381,6 +384,7 @@ impl Render for Panel {
                     .child(icon(symbol, fg, 17.))
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.drag.cancel();
                         this.stop_recording(cx);
                         this.tab = i;
                         edit(cx).tab = i;
