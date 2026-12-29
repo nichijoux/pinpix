@@ -36,6 +36,21 @@ pub(super) fn show(cx: &mut App, msg: impl Into<String>) {
 pub(super) fn saved(cx: &mut App, msg: String, path: PathBuf) {
     display(cx, msg, Some(path))
 }
+// GPUI unregisters a window synchronously but schedules RevokeDragDrop
+// and DestroyWindow for the next turn. Retire the active handle only once
+// Windows has finished destroying it. A replacement has its own window id.
+pub(super) fn closed(cx: &mut App, id: WindowId) {
+    let s = state(cx);
+    if !s.toast.is_some_and(|h| h.window_id() == id) {
+        return;
+    }
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(s.toast_hwnd)) }.as_bool() {
+        after(cx, 8, move |cx| closed(cx, id));
+    } else {
+        edit(cx).toast = None;
+        edit(cx).toast_hwnd = Default::default();
+    }
+}
 fn display(cx: &mut App, msg: String, path: Option<PathBuf>) {
     if msg.trim().is_empty() {
         return;
@@ -71,10 +86,10 @@ fn display(cx: &mut App, msg: String, path: Option<PathBuf>) {
         let _ = win::popup(hwnd, r, false, true);
         let _ = win::opacity(hwnd, 255, !actionable);
         edit(cx).toast = Some(window.window_handle());
+        edit(cx).toast_hwnd = hwnd;
         after(cx, if actionable { 4500 } else { 2200 }, move |cx| {
             if state(cx).toast_id == id {
-                let current = edit(cx).toast.take();
-                close(current, cx);
+                close(state(cx).toast, cx);
             }
         });
     };
@@ -141,7 +156,6 @@ impl Render for Toast {
                             .child(self.action.clone())
                             .on_click(move |_, w, cx| {
                                 edit(cx).toast_id += 1;
-                                edit(cx).toast = None;
                                 if state(cx).system_integration {
                                     explore(&path);
                                 }

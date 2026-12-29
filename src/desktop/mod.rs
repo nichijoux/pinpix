@@ -58,6 +58,7 @@ struct Desktop {
     opening: bool,
     tab: usize,
     toast: Option<AnyWindowHandle>,
+    toast_hwnd: windows::Win32::Foundation::HWND,
     toast_id: u64,
     idle_id: u64,
     logo: Arc<RenderImage>,
@@ -186,6 +187,7 @@ pub fn start_with_jobs(
         panel: None,
         tab: 0,
         toast: None,
+        toast_hwnd: Default::default(),
         toast_id: 0,
         idle_id: 0,
         logo: kit::render_image(logo),
@@ -237,12 +239,10 @@ pub fn start_with_jobs(
         overlay::closed(cx, id);
         scroll::closed(cx, id);
         recording::closed(cx, id);
+        toast::closed(cx, id);
         let s = edit(cx);
         if s.panel.is_some_and(|h| h.window_id() == id) {
             s.panel = None;
-        }
-        if s.toast.is_some_and(|h| h.window_id() == id) {
-            s.toast = None;
         }
         s.idle_id += 1;
         let generation = s.idle_id;
