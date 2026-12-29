@@ -8,5 +8,6 @@ pub use inputs::Input;
 pub use recorder::{Options, Outcome, Recorder, Source, Status};
 
 mod animation;
+mod mp4;
 pub use animation::Format;
 pub(crate) use animation::webp::still;

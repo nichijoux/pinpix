@@ -15,6 +15,7 @@ name = "PinPix"
 path = "src/main.rs"
 
 [features]
+ffmpeg-test = []
 winrt-test = []
 ppocr-test = []
 

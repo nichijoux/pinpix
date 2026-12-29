@@ -16,13 +16,16 @@ pub(super) mod webp;
 pub enum Format {
     #[default]
     Gif,
+    Mp4,
     WebP,
     Apng,
 }
 impl Format {
+    pub const VALUES: [Self; 4] = [Self::Gif, Self::Mp4, Self::WebP, Self::Apng];
     pub fn ext(self) -> &'static str {
         match self {
             Self::Gif => "gif",
+            Self::Mp4 => "mp4",
             Self::WebP => "webp",
             Self::Apng => "apng",
         }
@@ -44,12 +47,20 @@ impl Stream<'_> {
     }
 }
 
+pub(super) fn parent(target: &Path) -> &Path {
+    target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 impl Clip {
     fn write(&self, out: &mut impl Write, format: Format) -> Result<Option<u32>> {
         let mut s = Stream { out, written: 0 };
         ensure!(!self.is_empty(), "record: empty clip");
         match format {
             Format::Gif => gif::write(self, &mut s)?,
+            Format::Mp4 => anyhow::bail!("record: MP4 requires a file destination"),
             Format::Apng => apng::write(self, &mut s)?,
             Format::WebP => {
                 webp::write(self, &mut s)?;
@@ -72,14 +83,13 @@ impl Clip {
 
     pub fn export(&self, target: &Path, format: Format) -> Result<()> {
         ensure!(!self.is_empty(), "record: empty clip");
-        let parent = target
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
+        if format == Format::Mp4 {
+            return super::mp4::export(self, target);
+        }
         let mut f = tempfile::Builder::new()
             .prefix(".pinpix-")
             .suffix(".tmp")
-            .tempfile_in(parent)?;
+            .tempfile_in(parent(target))?;
         let mut buf = BufWriter::with_capacity(64 << 10, f.as_file_mut());
         let riff = self.write(&mut buf, format)?;
         buf.flush()?;
