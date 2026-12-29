@@ -17,6 +17,7 @@ pub mod pin;
 pub mod redact;
 pub mod settings;
 pub mod snap;
+pub mod stitch;
 pub mod storage;
 pub mod task;
 

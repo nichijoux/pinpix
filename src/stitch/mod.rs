@@ -1,0 +1,313 @@
+//! Incremental scrolling capture. A frame may be a borrowed subimage with
+//! padding between rows. The saved reference is independent of the grabber.
+mod correlation;
+use crate::geometry::Rect;
+use image::{Rgba, RgbaImage};
+
+pub const LIMIT: usize = 32000;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Direction {
+    #[default]
+    Vertical,
+    Horizontal,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Change {
+    pub appended: bool,
+    pub auto_cropped: bool,
+    pub delta_px: i32,
+    pub total_w: usize,
+    pub total_h: usize,
+}
+impl Change {
+    pub fn changed(self) -> bool {
+        self.appended || self.auto_cropped
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct View<'a> {
+    width: usize,
+    height: usize,
+    stride: usize,
+    data: &'a [u8],
+}
+impl<'a> From<&'a RgbaImage> for View<'a> {
+    fn from(img: &'a RgbaImage) -> Self {
+        Self {
+            width: img.width() as usize,
+            height: img.height() as usize,
+            stride: img.width() as usize * 4,
+            data: img,
+        }
+    }
+}
+impl<'a> View<'a> {
+    pub fn crop(img: &'a RgbaImage, bounds: Rect) -> Self {
+        let r = bounds.intersect(Rect::image(img));
+        let stride = img.width() as usize * 4;
+        if r.empty() {
+            return Self {
+                width: 0,
+                height: 0,
+                stride,
+                data: &[],
+            };
+        }
+        Self {
+            width: r.w() as usize,
+            height: r.h() as usize,
+            stride,
+            data: &img.as_raw()[r.t as usize * stride + r.l as usize * 4..],
+        }
+    }
+    pub fn dimensions(self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+    pub fn row(self, y: usize) -> &'a [u8] {
+        assert!(y < self.height);
+        let start = y * self.stride;
+        &self.data[start..start + self.width * 4]
+    }
+    fn copy_to(self, out: &mut [u8]) {
+        let n = self.width * 4;
+        if self.stride == n {
+            out.copy_from_slice(&self.data[..n * self.height]);
+            return;
+        }
+        for (y, row) in out.chunks_exact_mut(n).enumerate() {
+            row.copy_from_slice(self.row(y));
+        }
+    }
+    pub fn to_image(self) -> RgbaImage {
+        let mut out = RgbaImage::new(self.width as u32, self.height as u32);
+        self.copy_to(&mut out);
+        out
+    }
+    pub fn preview(self, max_w: u32, max_h: u32) -> RgbaImage {
+        let scale = (max_w as f64 / self.width as f64)
+            .min(max_h as f64 / self.height as f64)
+            .min(1.);
+        let dim = |n: usize| ((n as f64 * scale).round() as u32).max(1);
+        RgbaImage::from_fn(dim(self.width), dim(self.height), |x, y| {
+            let x = ((x as f64 / scale) as usize).min(self.width - 1) * 4;
+            let y = ((y as f64 / scale) as usize).min(self.height - 1);
+            Rgba(self.row(y)[x..x + 4].try_into().unwrap())
+        })
+    }
+    pub fn same(self, other: Self) -> bool {
+        if self.dimensions() != other.dimensions() {
+            return false;
+        }
+        if self.stride == self.width * 4 && self.stride == other.stride {
+            let n = self.stride * self.height;
+            return self.data[..n] == other.data[..n];
+        }
+        (0..self.height).all(|y| self.row(y) == other.row(y))
+    }
+}
+
+struct Canvas {
+    data: Vec<u8>,
+    stride: usize,
+    width: usize,
+    height: usize,
+}
+impl Canvas {
+    fn new(frame: View<'_>) -> Self {
+        let (width, height) = frame.dimensions();
+        Self {
+            data: frame.to_image().into_raw(),
+            width,
+            height,
+            stride: width * 4,
+        }
+    }
+    fn view(&self, top: usize, height: usize) -> View<'_> {
+        View {
+            width: self.width,
+            height,
+            stride: self.stride,
+            data: &self.data[top * self.stride..],
+        }
+    }
+    fn resize(&mut self, dir: Direction, size: usize) {
+        match dir {
+            Direction::Vertical => {
+                let cap = self.data.capacity() / self.stride;
+                let needed = size * self.stride;
+                if size > cap {
+                    let reserve = size.max(cap * 2).min(LIMIT) * self.stride;
+                    self.data.reserve_exact(reserve - self.data.len());
+                }
+                self.data.resize(needed, 0);
+                if size < cap / 3 {
+                    self.data.shrink_to_fit()
+                }
+                self.height = size
+            }
+            Direction::Horizontal => {
+                let cap = self.stride / 4;
+                if size > cap || size < cap / 3 {
+                    let new = if size > cap {
+                        size.max(cap * 2).min(LIMIT)
+                    } else {
+                        size
+                    } * 4;
+                    let mut out = vec![0; new * self.height];
+                    let copy = self.width.min(size) * 4;
+                    for (dst, src) in out
+                        .chunks_exact_mut(new)
+                        .zip(self.data.chunks_exact(self.stride))
+                    {
+                        dst[..copy].copy_from_slice(&src[..copy]);
+                    }
+                    self.stride = new;
+                    self.data = out;
+                }
+                self.width = size;
+            }
+        }
+    }
+}
+pub struct Stitcher {
+    dir: Direction,
+    auto_crop: bool,
+    sticky: (usize, usize),
+    crop: (usize, usize),
+    canvas: Option<Canvas>,
+    previous: Option<RgbaImage>,
+    scratch: correlation::Rows,
+}
+impl Stitcher {
+    pub fn new(dir: Direction, auto_crop: bool) -> Self {
+        Self {
+            dir,
+            auto_crop,
+            sticky: (0, 0),
+            crop: (0, 0),
+            canvas: None,
+            previous: None,
+            scratch: Default::default(),
+        }
+    }
+    pub fn set_auto_crop(&mut self, enabled: bool) {
+        self.auto_crop = enabled
+    }
+    pub fn set_manual_crop(&mut self, top: i32, bottom: i32) {
+        self.crop = (top.max(0) as usize, bottom.max(0) as usize)
+    }
+    pub fn margins(&self) -> (usize, usize) {
+        self.crop
+    }
+    pub fn dimensions(&self) -> (usize, usize) {
+        self.view().map_or((0, 0), View::dimensions)
+    }
+    pub fn view(&self) -> Option<View<'_>> {
+        let c = self.canvas.as_ref()?;
+        let top = self.crop.0.min(c.height.saturating_sub(32));
+        let bottom = self.crop.1.min((c.height - top).saturating_sub(32));
+        Some(c.view(top, c.height - top - bottom))
+    }
+    pub fn result(&self) -> Option<RgbaImage> {
+        self.view().map(View::to_image)
+    }
+    pub fn add(&mut self, img: &RgbaImage) -> Change {
+        self.add_view(img.into())
+    }
+    pub fn add_view(&mut self, cur: View<'_>) -> Change {
+        let (w, h) = cur.dimensions();
+        if w == 0 || h == 0 {
+            return Change::default();
+        }
+        let Some(canvas) = &mut self.canvas else {
+            self.canvas = Some(Canvas::new(cur));
+            return Change {
+                appended: true,
+                total_w: w,
+                total_h: h,
+                ..Default::default()
+            };
+        };
+        let mut change = Change {
+            total_w: canvas.width,
+            total_h: canvas.height,
+            ..Default::default()
+        };
+        let prev = self
+            .previous
+            .as_ref()
+            .map_or_else(|| canvas.view(0, canvas.height), View::from);
+        if prev.dimensions() != cur.dimensions() || prev.same(cur) {
+            return change;
+        }
+        let dir = self.dir;
+        let (delta, score, body) = match dir {
+            Direction::Vertical => self.scratch.vertical(prev, cur, &mut self.sticky),
+            Direction::Horizontal => {
+                let (dx, score) = correlation::horizontal(prev, cur);
+                (dx, score, 0..0)
+            }
+        };
+        if delta == 0 || score > 14. && !(dir == Direction::Horizontal && delta < 0) {
+            return change;
+        }
+        if delta < 0 {
+            let (axis, min) = if dir == Direction::Vertical {
+                (canvas.height, h)
+            } else {
+                (canvas.width, w)
+            };
+            let size = axis.saturating_sub(delta.unsigned_abs() as usize).max(min);
+            if self.auto_crop && size < axis {
+                canvas.resize(dir, size);
+                change.auto_cropped = true;
+                change.delta_px = delta;
+            } else if dir == Direction::Horizontal {
+                // The old horizontal path leaves the previous viewport unchanged here.
+                return change;
+            }
+        } else {
+            let shift = delta as usize;
+            match dir {
+                Direction::Vertical => {
+                    let keep = canvas.height - self.sticky.1;
+                    let from = body.start.max(body.end - shift);
+                    let height = keep + (h - from);
+                    if height > LIMIT {
+                        return change;
+                    }
+                    canvas.resize(dir, height);
+                    let strip = View {
+                        height: h - from,
+                        data: &cur.data[from * cur.stride..],
+                        ..cur
+                    };
+                    strip.copy_to(&mut canvas.data[keep * canvas.stride..]);
+                }
+                Direction::Horizontal => {
+                    let x = canvas.width;
+                    if x + shift > LIMIT {
+                        return change;
+                    }
+                    canvas.resize(dir, x + shift);
+                    for (y, row) in canvas.data.chunks_exact_mut(canvas.stride).enumerate() {
+                        row[x * 4..(x + shift) * 4].copy_from_slice(&cur.row(y)[(w - shift) * 4..])
+                    }
+                }
+            }
+            change.appended = true;
+            change.delta_px = delta;
+        }
+        let saved = self
+            .previous
+            .get_or_insert_with(|| RgbaImage::new(w as u32, h as u32));
+        cur.copy_to(saved);
+        change.total_w = canvas.width;
+        change.total_h = canvas.height;
+        change
+    }
+}
