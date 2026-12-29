@@ -239,14 +239,14 @@ impl Analysis {
             row()
                 .gap(px(7.))
                 .child(
-                    button("rerun", t(cx, "ai.rerun"), p, false)
+                    labeled_button("rerun", "refresh-cw", t(cx, "ai.rerun"), p, false)
                         .when(self.loading, |v| v.opacity(0.45))
                         .when(!self.loading, |v| {
                             v.on_click(cx.listener(|this, _, _, cx| this.run(cx)))
                         }),
                 )
                 .child(
-                    button("copy", t(cx, "ai.copy_result"), p, true)
+                    labeled_button("copy", "copy", t(cx, "ai.copy_result"), p, true)
                         .when(result.is_empty(), |v| v.opacity(0.45))
                         .when(!result.is_empty(), |v| {
                             v.on_click(move |_, _, cx| copy_text(cx, &result))
@@ -330,14 +330,7 @@ impl Render for Analysis {
             .child(
                 row()
                     .justify_between()
-                    .child(
-                        row()
-                            .gap(px(8.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(15.))
-                            .child(icon("sparkles", p.accent, 21.))
-                            .child(t(cx, self.task.title())),
-                    )
+                    .child(tool_heading("sparkles", t(cx, self.task.title()), p))
                     .child(controls),
             )
             .child(body)

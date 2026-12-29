@@ -291,8 +291,9 @@ pub(super) fn status(cx: &App, p: Palette) -> Div {
             )
         })
         .child(
-            button(
+            labeled_button(
                 "check-updates",
+                "rotate-cw",
                 l.t(if s.checking {
                     "about.checking"
                 } else {
@@ -305,7 +306,8 @@ pub(super) fn status(cx: &App, p: Palette) -> Div {
             .on_click(|_, _, cx| check(cx, false)),
         );
     col()
-        .py(px(12.))
+        .px(px(18.))
+        .py(px(14.))
         .gap(px(9.))
         .child(
             row()

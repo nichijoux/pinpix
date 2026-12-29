@@ -73,7 +73,7 @@ pub(super) fn run(case: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
     settings.language = "zh-CN".to_string();
     settings.auto_check_updates = false;
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::AllAssets)
+        .with_assets(super::icons::Assets)
         .run(move |cx| {
             let (_, rx) = async_channel::unbounded();
             start(cx, paths, settings, rx, false).unwrap();

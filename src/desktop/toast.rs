@@ -124,46 +124,54 @@ fn display(cx: &mut App, msg: String, path: Option<PathBuf>) {
 impl Render for Toast {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        row().size_full().justify_center().px(px(36.)).child(
-            row()
-                .w_full()
-                .h(px(40.))
-                .justify_center()
-                .px(px(15.))
-                .gap(px(10.))
-                .rounded_full()
-                .shadow_lg()
-                .bg(p.surface)
-                .text_color(p.text)
-                .text_size(px(13.))
-                .child(div().truncate().child(self.msg.clone()))
-                .when_some(self.path.clone(), |el, path| {
-                    el.child(div().w(px(1.)).h(px(16.)).bg(p.line)).child(
-                        row()
-                            .id("explore")
-                            .role(Role::Button)
-                            .aria_label(self.action.clone())
-                            .cursor_pointer()
-                            .h(px(24.))
-                            .px(px(9.))
-                            .rounded_full()
-                            .bg(p.soft)
-                            .hover(move |d| d.bg(p.hover))
-                            .gap(px(4.))
-                            .flex_shrink_0()
-                            .text_color(p.accent)
-                            .child(icon("folder-open", p.accent, 13.))
-                            .child(self.action.clone())
-                            .on_click(move |_, w, cx| {
-                                edit(cx).toast_id += 1;
-                                if state(cx).system_integration {
-                                    explore(&path);
-                                }
-                                w.remove_window()
-                            }),
-                    )
-                }),
-        )
+        row()
+            .size_full()
+            .justify_center()
+            .px(px(36.))
+            .child(popover(
+                "toast-enter",
+                row()
+                    .w_full()
+                    .h(px(40.))
+                    .justify_center()
+                    .px(px(15.))
+                    .gap(px(10.))
+                    .rounded_full()
+                    .shadow_lg()
+                    .bg(p.toolbar)
+                    .border_1()
+                    .border_color(p.toolbar_line)
+                    .text_color(p.text)
+                    .text_size(px(13.))
+                    .child(div().truncate().child(self.msg.clone()))
+                    .when_some(self.path.clone(), |el, path| {
+                        el.child(div().w(px(1.)).h(px(16.)).bg(p.line)).child(
+                            row()
+                                .id("explore")
+                                .role(Role::Button)
+                                .aria_label(self.action.clone())
+                                .cursor_pointer()
+                                .h(px(24.))
+                                .px(px(9.))
+                                .rounded_full()
+                                .bg(p.soft)
+                                .hover(move |d| d.bg(p.hover))
+                                .gap(px(4.))
+                                .flex_shrink_0()
+                                .text_color(p.accent)
+                                .child(icon("folder-open", p.accent, 13.))
+                                .child(self.action.clone())
+                                .on_click(move |_, w, cx| {
+                                    edit(cx).toast_id += 1;
+                                    if state(cx).system_integration {
+                                        explore(&path);
+                                    }
+                                    w.remove_window()
+                                }),
+                        )
+                    }),
+                8.,
+            ))
     }
 }
 #[cfg(test)]

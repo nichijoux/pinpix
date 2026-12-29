@@ -113,26 +113,33 @@ impl Panel {
             cx.notify();
         }
     }
+    pub(super) fn reset_shortcuts(&self, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        labeled_button(
+            "reset",
+            "rotate-ccw-clock",
+            t(cx, "hk.reset_default"),
+            p,
+            false,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.recorder = None;
+            edit(cx).settings.hotkeys = Hotkeys::default();
+            rebind(cx);
+            if save(cx) {
+                let text = t(cx, "toast.hk_reset");
+                toast::show(cx, text);
+            }
+            cx.notify();
+        }))
+    }
     pub(super) fn shortcuts(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let reset = button("reset", t(cx, "hk.reset_default"), p, false).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.recorder = None;
-                edit(cx).settings.hotkeys = Hotkeys::default();
-                rebind(cx);
-                if save(cx) {
-                    let text = t(cx, "toast.hk_reset");
-                    toast::show(cx, text);
-                }
-                cx.notify();
-            },
-        ));
-        let mut group = col().bg(p.surface).rounded(px(16.)).px(px(17.)).py(px(6.));
+        let mut group = col().bg(p.surface).rounded(px(18.));
         let entries = state(cx).settings.hotkeys.entries();
         for (i, (name, ico)) in [
             ("hk.capture", "scan"),
             ("hk.pin_clipboard", "pin"),
             ("hk.restore_pin", "rotate-ccw-clock"),
-            ("hk.scroll", "scroll-text"),
+            ("hk.scroll", "arrow-down-to-line"),
             ("hk.record", "video"),
             ("hk.fullscreen", "monitor"),
             ("hk.delay", "timer"),
@@ -168,13 +175,13 @@ impl Panel {
                 .tab_stop(true)
                 .rounded(px(10.))
                 .h(px(34.))
-                .w(px(265.))
+                .w(px(224.))
                 .px(px(11.))
                 .justify_between()
                 .bg(if recording.is_some() {
                     p.soft
                 } else {
-                    p.sidebar
+                    p.subtle
                 })
                 .text_size(px(12.))
                 .text_color(if recording.is_some_and(|r| r.invalid) {
@@ -186,7 +193,13 @@ impl Panel {
                 })
                 .hover(move |el| el.bg(p.hover))
                 .focus_visible(move |e| e.border_1().border_color(p.accent))
-                .child(div().truncate().child(value))
+                .map(|d| {
+                    if recording.is_none() && !entries[i].is_empty() && entries[i].len() <= 18 {
+                        d.child(keycaps(entries[i], p, p.surface))
+                    } else {
+                        d.child(div().truncate().child(value))
+                    }
+                })
                 .child(div().text_color(p.muted).text_size(px(11.)).child(hint))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if this.recorder.as_ref().is_some_and(|r| r.index == i) {
@@ -206,15 +219,16 @@ impl Panel {
                 row()
                     .gap(px(12.))
                     .h(px(58.))
-                    .child(icon(ico, p.accent, 17.))
+                    .px(px(18.))
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .when(i > 0, |d| d.border_t_1().border_color(p.divider))
+                    .child(well(p, ico, 32., false))
                     .child(div().flex_1().child(label))
                     .child(control),
             )
         }
-        col()
-            .gap(px(14.))
-            .child(group)
-            .child(row().justify_end().child(reset))
+        group
     }
 }
 #[cfg(test)]

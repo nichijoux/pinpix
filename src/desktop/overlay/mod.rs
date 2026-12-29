@@ -486,12 +486,17 @@ impl Overlay {
             return;
         }
         let p = self.at(e.position, w);
+        let previous = view::canvas_cursor(&self.editor, w.scale_factor());
         if self.editor.dragging() && e.pressed_button.is_none() {
             self.editor.release(p, true);
             self.desk.remember(&self.editor);
         }
         self.editor.motion(&self.nodes, p);
-        if !self.editor.selected || self.editor.dragging() || self.editor.current.is_some() {
+        if !self.editor.selected
+            || self.editor.dragging()
+            || self.editor.current.is_some()
+            || previous != view::canvas_cursor(&self.editor, w.scale_factor())
+        {
             cx.notify()
         }
     }

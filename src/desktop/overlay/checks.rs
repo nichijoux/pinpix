@@ -61,6 +61,58 @@ fn drag(w: &mut Window, cx: &mut App, from: Pt, to: Pt) {
     );
 }
 #[test]
+fn selection_cursor_matches_drag_direction_at_each_scale() {
+    use CursorStyle::*;
+    use pinpix::geometry::rect;
+    let r = rect(100, 100, 300, 240);
+    for scale in [1., 1.25, 1.5, 2.] {
+        for (point, style, expected) in [
+            (
+                pt(100, 100),
+                ResizeUpLeftDownRight,
+                rect(112, 119, 300, 240),
+            ),
+            (
+                pt(300, 240),
+                ResizeUpLeftDownRight,
+                rect(100, 100, 312, 259),
+            ),
+            (
+                pt(300, 100),
+                ResizeUpRightDownLeft,
+                rect(100, 119, 312, 240),
+            ),
+            (
+                pt(100, 240),
+                ResizeUpRightDownLeft,
+                rect(112, 100, 300, 259),
+            ),
+            (pt(200, 100), ResizeUpDown, rect(100, 119, 300, 240)),
+            (pt(200, 240), ResizeUpDown, rect(100, 100, 300, 259)),
+            (pt(100, 170), ResizeLeftRight, rect(112, 100, 300, 240)),
+            (pt(300, 170), ResizeLeftRight, rect(100, 100, 312, 240)),
+            (pt(200, 170), PointingHand, rect(112, 119, 312, 259)),
+        ] {
+            let mut e = Editor::new(rect(0, 0, 800, 600));
+            e.region = r;
+            e.selected = true;
+            e.motion(&[], point);
+            assert_eq!(view::canvas_cursor(&e, scale), style);
+            e.press(&[], point, false, scale);
+            let end = point + pt(12, 19);
+            e.motion(&[], end);
+            assert_eq!(view::canvas_cursor(&e, scale), style);
+            e.release(end, false);
+            assert_eq!(e.region, expected);
+            e.motion(&[], pt(10, 10));
+            assert_eq!(view::canvas_cursor(&e, scale), Arrow);
+            e.tool = Tool::Rect;
+            e.motion(&[], e.region.start());
+            assert_eq!(view::canvas_cursor(&e, scale), Crosshair);
+        }
+    }
+}
+#[test]
 fn isolated_selection_toolbar_and_copy() {
     probe::run(async |cx| {
         let weak = cx.update(|cx| {
@@ -95,7 +147,7 @@ fn isolated_selection_toolbar_and_copy() {
         probe::tick(cx).await;
         send(cx, |view, w, cx| {
             assert_eq!(view.read(cx).editor.annotations.len(), 1);
-            let x = (600. / w.scale_factor() - (toolbar::PRIMARY.len() as f32 * 32. + 12.)).max(5.);
+            let x = (600. / w.scale_factor() - toolbar::BAR_WIDTH).max(12.);
             let y = 330. / w.scale_factor() + 10.;
             probe::click(w, cx, x + 20., y + 20.);
         });

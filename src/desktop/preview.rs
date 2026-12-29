@@ -182,7 +182,7 @@ impl Render for ExportView {
             .flex_shrink_0()
             .p(px(14.))
             .bg(p.surface)
-            .rounded(px(15.))
+            .rounded(px(18.))
             .child(
                 row()
                     .justify_between()
@@ -205,8 +205,14 @@ impl Render for ExportView {
                     .justify_between()
                     .gap(px(10.))
                     .h(px(25.))
-                    .child(l.t(label))
-                    .child(div().flex_1().text_color(p.muted).child(value))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(12.))
+                            .text_color(p.sub)
+                            .child(format!("{} {value}", l.t(label))),
+                    )
                     .child(
                         div()
                             .w(px(240.))
@@ -217,30 +223,25 @@ impl Render for ExportView {
         col()
             .size_full()
             .bg(p.bg)
-            .p(px(18.))
-            .gap(px(12.))
+            .p(px(20.))
+            .gap(px(14.))
             .text_size(px(13.))
             .text_color(p.text)
             .child(
                 row()
                     .justify_between()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(16.))
-                            .child(l.t("export.heading")),
-                    )
-                    .child(div().text_color(p.muted).child(self.status.clone())),
+                    .child(tool_heading("save", l.t("export.heading"), p))
+                    .child(tool_badge(self.status.clone(), p)),
             )
             .child(
-                row()
-                    .flex_1()
-                    .min_h_0()
-                    .justify_center()
-                    .overflow_hidden()
-                    .when_some(self.thumb.clone(), |d, texture| {
-                        d.child(img(texture).size_full().object_fit(ObjectFit::Contain))
-                    }),
+                preview_stage(p).when_some(self.thumb.clone(), |d, texture| {
+                    d.child(
+                        img(texture)
+                            .absolute()
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    )
+                }),
             )
             .child(settings)
             .child(
@@ -248,11 +249,11 @@ impl Render for ExportView {
                     .justify_end()
                     .gap(px(10.))
                     .child(
-                        button("copy", l.t("export.copy_image"), p, false)
+                        labeled_button("copy", "copy", l.t("export.copy_image"), p, false)
                             .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
                     )
                     .child(
-                        button("save", l.t("export.save_file"), p, true)
+                        labeled_button("save", "save", l.t("export.save_file"), p, true)
                             .when(self.bytes.is_none(), |d| d.opacity(0.4))
                             .on_click(cx.listener(|this, _, w, cx| {
                                 let Some(data) = this.bytes.clone() else {

@@ -85,35 +85,64 @@ const VISION: &[(Action, &str, &str)] = &[
     (Action::Vision(Vision::Formula), "sigma", "ov.ai_formula"),
     (Action::Scan, "scan-barcode", "ov.ai_barcode"),
 ];
+pub(super) const BAR_WIDTH: f32 = 724.;
+const OPTION_WIDTH: f32 = 84.;
+
 fn bar(p: Palette) -> Div {
     row()
         .occlude()
-        .rounded(px(15.))
-        .bg(p.surface)
+        .flex_shrink_0()
+        .rounded(px(18.))
+        .bg(p.toolbar)
         .border_1()
-        .border_color(p.line)
+        .border_color(p.toolbar_line)
         .shadow_lg()
-        .gap(px(2.))
-        .p(px(5.))
+        .gap(px(3.))
+        .px(px(8.))
+        .h(px(40.))
         .text_size(px(12.))
         .text_color(p.text)
 }
 impl Overlay {
     pub(super) fn shapes(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let mut line = bar(p);
-        for (shape, key) in [
-            (Shape::Rectangle, "ov.shape_rect"),
-            (Shape::Freehand, "ov.shape_free"),
-            (Shape::Polygon, "ov.shape_poly"),
+        let mut line = bar(p)
+            .w(px(236.))
+            .h(px(34.))
+            .rounded_full()
+            .px(px(5.))
+            .justify_center();
+        for (shape, key, name) in [
+            (Shape::Rectangle, "ov.shape_rect", "scan"),
+            (Shape::Freehand, "ov.shape_free", "lasso"),
+            (Shape::Polygon, "ov.shape_poly", "pentagon"),
         ] {
+            let active = self.editor.shape == shape;
+            let fg = if active { p.toolbar_text } else { p.sub };
+            let label = t(cx, key);
             line = line.child(
-                button(key, t(cx, key), p, self.editor.shape == shape).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                row()
+                    .id(key)
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .h(px(24.))
+                    .rounded_full()
+                    .px(px(9.))
+                    .gap(px(5.))
+                    .text_size(px(11.5))
+                    .text_color(fg)
+                    .when(active, |d| {
+                        d.bg(p.toolbar_active).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!active, |d| d.hover(move |v| v.bg(p.toolbar_hover)))
+                    .child(icon(name, fg, 12.5))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.editor.choose_shape(shape);
                         this.desk.remember(&this.editor);
                         cx.notify()
-                    },
-                )),
+                    })),
             );
         }
         row()
@@ -121,7 +150,7 @@ impl Overlay {
             .top(px(18.))
             .w_full()
             .justify_center()
-            .child(line)
+            .child(popover("shapes", line, -6.))
     }
     fn action(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
         if !state(cx).capture.matches(self.id) {
@@ -181,11 +210,17 @@ impl Overlay {
     fn actions(
         &self,
         values: &[(Action, &str, &'static str)],
+        option_width: Option<f32>,
         p: Palette,
         cx: &Context<Self>,
     ) -> Div {
-        let mut line = bar(p);
-        for &(a, name, key) in values {
+        let mut line = bar(p).when(option_width.is_some(), |el| {
+            el.h(px(36.)).rounded(px(16.)).gap(px(4.))
+        });
+        for (idx, &(a, name, key)) in values.iter().enumerate() {
+            if idx > 0 && matches!(a, Action::Scroll | Action::Undo) {
+                line = line.child(div().mx(px(2.)).w(px(1.)).h(px(16.)).bg(p.toolbar_line));
+            }
             let active = match a {
                 Action::Mark(t) => self.editor.tool == t,
                 Action::More => self.more,
@@ -193,7 +228,59 @@ impl Overlay {
                 _ => false,
             };
             let label = t(cx, key);
-            let item = icon_button(key, name, label, p, active)
+            let done = a == Action::Copy;
+            let fg = if done {
+                rgb(0xffffff)
+            } else if active {
+                p.toolbar_text
+            } else {
+                p.text
+            };
+            let item = row()
+                .id(key)
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .tab_stop(true)
+                .cursor_pointer()
+                .justify_center()
+                .flex_shrink_0()
+                .rounded(px(7.))
+                .size(px(28.))
+                .gap(px(4.))
+                .text_color(fg)
+                .text_size(px(11.5))
+                .whitespace_nowrap()
+                .when(active, |d| d.bg(p.toolbar_active))
+                .when(!active && !done, |d| {
+                    d.hover(move |v| v.bg(p.toolbar_hover))
+                })
+                .when(done, |d| {
+                    d.w(px(70.))
+                        .h(px(26.))
+                        .bg(p.accent)
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .hover(|d| d.opacity(0.9))
+                })
+                .when_some(option_width, |d, width| d.w(px(width)).h(px(26.)))
+                .focus_visible(move |d| d.border_1().border_color(p.accent))
+                .active(|d| d.opacity(0.75))
+                .child(icon(
+                    name,
+                    if self.ai_open && option_width.is_some() {
+                        p.accent
+                    } else {
+                        fg
+                    },
+                    if done || option_width.is_some() {
+                        13.5
+                    } else {
+                        15.
+                    },
+                ))
+                .when(done || option_width.is_some(), |d| {
+                    d.child(div().truncate().child(label))
+                })
                 .tooltip(move |w, cx| {
                     gpui_component::tooltip::Tooltip::new(t(
                         cx,
@@ -206,20 +293,20 @@ impl Overlay {
                     .build(w, cx)
                 })
                 .on_click(cx.listener(move |this, _, w, cx| this.action(a, w, cx)));
-            line = line.child(item.when(a == Action::Copy, |el| el.bg(p.soft)));
+            line = line.child(item);
         }
         line
     }
     fn ink(&self, p: Palette, cx: &Context<Self>) -> Div {
-        let mut line = bar(p);
+        let mut line = bar(p).h(px(34.)).rounded(px(17.)).gap(px(8.)).px(px(10.));
         for (i, n) in [2, 4, 7].into_iter().enumerate() {
             line = line.child(
                 row()
                     .id(("width", i))
-                    .size(px(23.))
+                    .size(px(22.))
                     .justify_center()
                     .cursor_pointer()
-                    .rounded(px(6.))
+                    .rounded_full()
                     .when(self.editor.width == n as f64, |el| el.bg(p.soft))
                     .aria_label(lang(cx).format("ov.stroke_weight", &[&(n as f64)]))
                     .child(div().size(px(n as f32 + 2.)).rounded_full().bg(p.text))
@@ -234,7 +321,7 @@ impl Overlay {
             line = line.child(
                 div()
                     .id(("ink", i))
-                    .size(px(19.))
+                    .size(px(18.))
                     .rounded_full()
                     .cursor_pointer()
                     .bg(rgb24([c[0], c[1], c[2]]))
@@ -279,11 +366,12 @@ impl Overlay {
         let e = &self.editor;
         let width = e.screen.w() as f32 / scale;
         let height = e.screen.h() as f32 / scale;
-        let max_items = ((width - 28.) / 32.).floor().max(1.) as usize;
-        let row_width = (max_items.min(PRIMARY.len()) as f32 * 32. + 12.)
-            .max(360.)
-            .min(width - 10.);
-        let x = (e.region.r as f32 / scale - row_width).clamp(5., (width - row_width - 5.).max(5.));
+        let space = (width - 24.).max(1.);
+        // Reserve space for the Done label and the two dividers on wrapped rows.
+        let max_items = (((space - 73.) / 31.).floor().max(1.) as usize).min(PRIMARY.len());
+        let row_width = BAR_WIDTH.min(space);
+        let x =
+            (e.region.r as f32 / scale - row_width).clamp(12., (width - row_width - 12.).max(12.));
         let show_ink = !matches!(e.tool, Tool::None | Tool::Ruler | Tool::Select);
         let rows = PRIMARY.len().div_ceil(max_items);
         let extra = if self.more {
@@ -293,38 +381,74 @@ impl Overlay {
         } else {
             &[]
         };
-        let sub_rows = if !extra.is_empty() {
-            extra.len().div_ceil(max_items)
+        let option_width = if lang(cx) == Language::English {
+            102.
         } else {
-            usize::from(show_ink)
+            OPTION_WIDTH
         };
-        let total = (rows + sub_rows) as f32 * 48.;
-        let y = e.region.b as f32 / scale + 10.;
-        let y = if y + total <= height {
-            y
+        let per_row = (((row_width - 14.) / (option_width + 4.)).floor() as usize).max(1);
+        let sub_rows = if extra.is_empty() {
+            usize::from(show_ink)
         } else {
-            (e.region.t as f32 / scale - total - 10.).max(
-                (height - total - 8.)
-                    .min(e.region.b as f32 / scale - total - 10.)
-                    .max(5.),
-            )
+            extra.len().div_ceil(per_row)
+        };
+        let main_h = rows as f32 * 46. - 6.;
+        let sub_h = sub_rows as f32 * 42.;
+        let below = e.region.b as f32 / scale + 10.;
+        let above = below + main_h + sub_h.max(52.) > height;
+        let y = if above {
+            // Keep the size badge (28 px) visible between the toolbar and selection.
+            let start = e.region.t as f32 / scale - main_h - 36.;
+            if start - sub_h >= 12. {
+                start
+            } else {
+                (height - main_h - 12.).max(sub_h)
+            }
+        } else {
+            below
         };
         let mut group = col()
             .absolute()
             .left(px(x))
-            .top(px(y))
-            .gap(px(5.))
-            .items_end()
+            .top(px(if above { y - sub_h } else { y }))
+            .gap(px(6.))
+            .items_start()
             .w(px(row_width));
+        let mut main = col().gap(px(6.)).items_start();
         for chunk in PRIMARY.chunks(max_items) {
-            group = group.child(self.actions(chunk, p, cx));
+            main = main.child(self.actions(chunk, None, p, cx));
         }
-        if !extra.is_empty() {
-            for chunk in extra.chunks(max_items) {
-                group = group.child(self.actions(chunk, p, cx));
+        let offset = if above { 6. } else { -6. };
+        let main = popover("overlay-primary", main, offset);
+        if sub_rows == 0 {
+            return group.child(main);
+        }
+        let mut sub = col().gap(px(6.)).items_start();
+        if extra.is_empty() {
+            sub = sub.child(self.ink(p, cx));
+        } else {
+            if self.ai_open {
+                sub = sub.ml(px((row_width
+                    - 14.
+                    - (option_width + 4.) * extra.len() as f32)
+                    .clamp(0., 200.)));
             }
-        } else if show_ink {
-            group = group.child(self.ink(p, cx))
+            for chunk in extra.chunks(per_row) {
+                sub = sub.child(self.actions(chunk, Some(option_width), p, cx));
+            }
+        }
+        let id = if self.ai_open {
+            "overlay-ai"
+        } else if self.more {
+            "overlay-more"
+        } else {
+            "overlay-ink"
+        };
+        let sub = popover(id, sub, offset);
+        if above {
+            group = group.child(sub).child(main);
+        } else {
+            group = group.child(main).child(sub);
         }
         group
     }

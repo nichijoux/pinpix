@@ -35,11 +35,24 @@ pub enum Reply {
     Cancel,
     Color,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionHandle {
+    Move,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Gesture {
     Select(Pt),
     Resize {
-        handle: usize,
+        handle: SelectionHandle,
         anchor: Pt,
         original: Rect,
     },
@@ -112,6 +125,26 @@ impl Editor {
     }
     pub fn dragging(&self) -> bool {
         self.gesture.is_some()
+    }
+    pub fn selection_handle(&self, scale: f32) -> Option<SelectionHandle> {
+        match self.gesture {
+            Some(Gesture::Resize { handle, .. }) => return Some(handle),
+            Some(Gesture::Move { .. }) => return Some(SelectionHandle::Move),
+            Some(_) => return None,
+            None => {}
+        }
+        if !self.selected || !matches!(self.tool, Tool::None | Tool::Select | Tool::Watermark) {
+            return None;
+        }
+        let handle = handle_at(self.region, self.cursor, scale)?;
+        // A selectable annotation takes priority over a resize at the same point.
+        if self.tool == Tool::Select
+            && handle != SelectionHandle::Move
+            && canvas::hit(&self.annotations, self.cursor - self.region.start()).is_some()
+        {
+            return Some(SelectionHandle::Move);
+        }
+        Some(handle)
     }
     pub fn visible_bounds(&self) -> Rect {
         if self.selected || self.dragging() {
@@ -324,7 +357,7 @@ impl Editor {
                         return Reply::Stay;
                     }
                 }
-                if let Some(handle) = handle_at(self.region, p, 10. * scale) {
+                if let Some(handle) = handle_at(self.region, p, scale) {
                     self.gesture = Some(Gesture::Resize {
                         handle,
                         anchor: p,
@@ -371,19 +404,17 @@ impl Editor {
             }) => {
                 let delta = p - anchor;
                 let mut r = original;
-                if handle == 0 {
-                    r = r.shift(delta)
-                } else {
-                    if matches!(handle, 1 | 3) {
-                        r.l += delta.x
-                    } else {
-                        r.r += delta.x
-                    }
-                    if handle < 3 {
-                        r.t += delta.y
-                    } else {
-                        r.b += delta.y
-                    }
+                use SelectionHandle::*;
+                match handle {
+                    Move => r = r.shift(delta),
+                    Left | TopLeft | BottomLeft => r.l += delta.x,
+                    Right | TopRight | BottomRight => r.r += delta.x,
+                    Top | Bottom => {}
+                }
+                match handle {
+                    Top | TopLeft | TopRight => r.t += delta.y,
+                    Bottom | BottomLeft | BottomRight => r.b += delta.y,
+                    Move | Left | Right => {}
                 }
                 r = Rect::between(r.start(), r.end()).intersect(clip);
                 if r.w() >= 16 && r.h() >= 16 {
@@ -513,17 +544,30 @@ impl Editor {
         }
     }
 }
-fn handle_at(r: Rect, p: Pt, tol: f32) -> Option<usize> {
-    for (i, c) in [r.start(), pt(r.r, r.t), pt(r.l, r.b), r.end()]
-        .into_iter()
-        .enumerate()
-    {
-        let d = p - c;
-        if (d.x.abs() as f32) <= tol && (d.y.abs() as f32) <= tol {
-            return Some(i + 1);
-        }
+fn handle_at(r: Rect, p: Pt, scale: f32) -> Option<SelectionHandle> {
+    use SelectionHandle::*;
+    // Leave room to grab the center even in small high-DPI selections.
+    let corner = (10. * scale).round() as i32;
+    let edge = (5. * scale).round() as i32;
+    let dx = (p.x - r.l).abs().min((p.x - r.r).abs());
+    let dy = (p.y - r.t).abs().min((p.y - r.b).abs());
+    let left = p.x < r.center().x;
+    let top = p.y < r.center().y;
+    if dx <= corner.min(r.w() / 3) && dy <= corner.min(r.h() / 3) {
+        return Some(match (left, top) {
+            (true, true) => TopLeft,
+            (false, true) => TopRight,
+            (true, false) => BottomLeft,
+            (false, false) => BottomRight,
+        });
     }
-    r.contains(p).then_some(0)
+    if dx <= edge.min(r.w() / 3) && (r.t..=r.b).contains(&p.y) {
+        return Some(if left { Left } else { Right });
+    }
+    if dy <= edge.min(r.h() / 3) && (r.l..=r.r).contains(&p.x) {
+        return Some(if top { Top } else { Bottom });
+    }
+    r.contains(p).then_some(Move)
 }
 pub fn pixel(img: &RgbaImage, p: Pt) -> [u8; 3] {
     img.get_pixel_checked(p.x as u32, p.y as u32)

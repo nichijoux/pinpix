@@ -228,6 +228,8 @@ pub(super) fn show(cx: &mut App, tab: usize) {
                 thumbs: HashMap::new(),
                 drag: home::Drag::default(),
                 inputs: HashMap::new(),
+                provider_picker: None,
+                model_picker: None,
                 input_profile: String::new(),
                 input_language: lang(cx),
                 tab: state(cx).tab,
@@ -252,6 +254,8 @@ struct Panel {
     drag: home::Drag,
     placement: Placement,
     inputs: HashMap<&'static str, Entity<InputState>>,
+    provider_picker: Option<preferences::Picker>,
+    model_picker: Option<preferences::Picker>,
     input_profile: String,
     input_language: Language,
     tab: usize,
@@ -289,6 +293,22 @@ impl PageMotion {
         }
     }
 
+    fn page(&self, tab: usize, page: AnyElement) -> AnyElement {
+        if self.direction == 0 {
+            return page;
+        }
+        col()
+            .flex_1()
+            .min_h_0()
+            .child(page)
+            .with_animation(
+                ("page-fade", tab),
+                Animation::new(Duration::from_millis(220)).with_easing(|k| 1. - (1. - k).powi(3)),
+                |body, progress| body.opacity(progress),
+            )
+            .into_any()
+    }
+
     // Keep hit targets stationary even when the very first frame is clicked.
     fn title(&self, tab: usize, cx: &App) -> AnyElement {
         let title = heading(tab, cx);
@@ -300,10 +320,10 @@ impl PageMotion {
             .relative()
             .with_animation(
                 ("page-enter", tab),
-                Animation::new(Duration::from_millis(160)).with_easing(|k| 1. - (1. - k).powi(3)),
+                Animation::new(Duration::from_millis(220)).with_easing(|k| 1. - (1. - k).powi(3)),
                 move |title, progress| {
                     title
-                        .top(px((1. - progress) * 10. * direction))
+                        .top(px((1. - progress) * 16. * direction))
                         .opacity(0.5 + progress * 0.5)
                 },
             )
@@ -316,6 +336,8 @@ impl Render for Panel {
         let active = state(cx).tab;
         self.motion.update(active, cx.reduce_motion());
         if self.tab != active {
+            self.provider_picker = None;
+            self.model_picker = None;
             self.drag.cancel();
             self.stop_recording(cx);
             self.tab = active;
@@ -326,15 +348,16 @@ impl Render for Panel {
             .flex_shrink_0()
             .h_full()
             .bg(p.sidebar)
-            .p(px(14.))
-            .gap(px(5.))
+            .px(px(12.))
+            .pt(px(16.))
+            .pb(px(14.))
+            .gap(px(4.))
             .child(
                 row()
                     .gap(px(10.))
-                    .px(px(8.))
-                    .mt(px(10.))
-                    .mb(px(25.))
-                    .h(px(36.))
+                    .px(px(4.))
+                    .mb(px(14.))
+                    .h(px(32.))
                     .on_mouse_down(MouseButton::Left, |e, w, _| {
                         if e.click_count == 2 {
                             w.titlebar_double_click()
@@ -342,19 +365,20 @@ impl Render for Panel {
                             win::drag(win::hwnd(w))
                         }
                     })
-                    .child(img(state(cx).logo.clone()).size(px(31.)))
+                    .child(brand(p, 28., 16.))
                     .child(
                         col()
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(15.))
-                                    .line_height(px(20.))
+                                    .text_size(px(14.5))
+                                    .line_height(px(18.))
                                     .child("PinPix"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(px(10.))
+                                    .font_family("Cascadia Mono")
                                     .line_height(px(14.))
                                     .text_color(p.muted)
                                     .child(l.format("app.version_prefix", &[&pinpix::VERSION])),
@@ -362,7 +386,7 @@ impl Render for Panel {
                     ),
             );
         for (i, (key, symbol)) in PAGES.into_iter().enumerate() {
-            let fg = if active == i { p.accent } else { p.sub };
+            let fg = if active == i { p.text } else { p.sub };
             let label = t(cx, key);
             sidebar = sidebar.child(
                 row()
@@ -371,17 +395,22 @@ impl Render for Panel {
                     .aria_label(label.clone())
                     .cursor_pointer()
                     .tab_stop(true)
-                    .gap(px(11.))
-                    .h(px(42.))
-                    .px(px(13.))
-                    .rounded(px(12.))
+                    .gap(px(10.))
+                    .h(px(36.))
+                    .px(px(12.))
+                    .rounded_full()
+                    .text_size(px(13.))
                     .text_color(fg)
                     .when(active == i, |el| {
-                        el.bg(p.surface).font_weight(FontWeight::SEMIBOLD)
+                        el.bg(p.elevated).font_weight(FontWeight::SEMIBOLD)
                     })
                     .when(active != i, |el| el.hover(move |d| d.bg(p.hover)))
                     .focus_visible(move |e| e.border_1().border_color(p.accent))
-                    .child(icon(symbol, fg, 17.))
+                    .child(icon(
+                        symbol,
+                        if active == i { p.accent } else { p.muted },
+                        16.,
+                    ))
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.drag.cancel();
@@ -409,11 +438,13 @@ impl Render for Panel {
                 .aria_label(theme_label.clone())
                 .tab_stop(true)
                 .cursor_pointer()
-                .rounded(px(12.))
-                .gap(px(10.))
-                .px(px(13.))
-                .h(px(36.))
-                .text_color(p.sub)
+                .rounded_full()
+                .bg(p.surface)
+                .gap(px(9.))
+                .px(px(12.))
+                .h(px(34.))
+                .text_color(p.text)
+                .text_size(px(12.5))
                 .hover(move |el| el.bg(p.hover))
                 .child(icon(if p.dark { "sun" } else { "moon" }, p.sub, 15.))
                 .child(theme_label)
@@ -423,22 +454,23 @@ impl Render for Panel {
                 }),
         );
         let title = row()
-            .h(px(38.))
+            .absolute()
+            .top_0()
+            .right_0()
+            .h(px(30.))
             .w_full()
             .justify_end()
             .flex_shrink_0()
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .on_mouse_down(MouseButton::Left, |e, w, _| {
-                        if e.click_count == 2 {
-                            w.titlebar_double_click()
-                        } else {
-                            win::drag(win::hwnd(w))
-                        }
-                    }),
-            )
+            .child(div().flex_1().h(px(18.)).self_start().on_mouse_down(
+                MouseButton::Left,
+                |e, w, _| {
+                    if e.click_count == 2 {
+                        w.titlebar_double_click()
+                    } else {
+                        win::drag(win::hwnd(w))
+                    }
+                },
+            ))
             .child(
                 icon_button("min", "minus", l.pick("最小化", "Minimize"), p, false)
                     .on_click(|_, w, _| w.minimize_window()),
@@ -469,10 +501,20 @@ impl Render for Panel {
                     col()
                         .w_full()
                         .flex_shrink_0()
-                        .px(px(27.))
+                        .px(px(26.))
+                        .pt(px(18.))
                         .pb(px(28.))
                         .gap(px(18.))
-                        .child(self.motion.title(active, cx))
+                        .child(
+                            row()
+                                .justify_between()
+                                .h(px(29.))
+                                .px(px(4.))
+                                .child(self.motion.title(active, cx))
+                                .when(active == 2, |d| {
+                                    d.pr(px(78.)).child(self.reset_shortcuts(p, cx))
+                                }),
+                        )
                         .child(body),
                 )
                 .into_any()
@@ -487,14 +529,32 @@ impl Render for Panel {
             .capture_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers))
             .child(sidebar)
-            .child(col().flex_1().min_w_0().h_full().child(title).child(page))
+            .child(
+                col()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.motion.page(active, page))
+                    .child(title),
+            )
     }
 }
 
 fn heading(tab: usize, cx: &App) -> Div {
     div()
-        .text_size(px(25.))
-        .font_weight(FontWeight::BOLD)
+        .flex_1()
+        .h(px(29.))
+        .line_height(px(27.))
+        .text_size(px(20.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .on_mouse_down(MouseButton::Left, |e, w, _| {
+            if e.click_count == 2 {
+                w.titlebar_double_click()
+            } else {
+                win::drag(win::hwnd(w))
+            }
+        })
         .child(t(
             cx,
             match tab {

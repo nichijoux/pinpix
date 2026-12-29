@@ -240,6 +240,206 @@ fn menu_annotation_over_text_draws_once_and_done_leaves_selection_idle() {
     })
 }
 #[test]
+fn a_second_down_without_a_completed_click_cannot_close_the_pin() {
+    probe::run(async |cx| {
+        picture(cx).await;
+        let p = at(30., 30.);
+        visit(cx, |_, w, cx| {
+            press(w, cx, p, 1, false);
+            // An extra native mouse-down can advance GPUI's count before the first up.
+            press(w, cx, p, 2, false);
+            up(w, cx, p);
+        });
+        probe::tick(cx).await;
+        cx.update(|cx| {
+            assert_eq!(state(cx).pins.stats(), (1, 0));
+            close_all(cx);
+        });
+    })
+}
+#[test]
+fn only_a_completed_double_click_closes_the_pin() {
+    probe::run(async |cx| {
+        picture(cx).await;
+        let p = at(30., 30.);
+        visit(cx, |_, w, cx| {
+            press(w, cx, p, 1, false);
+            up(w, cx, p);
+            press(w, cx, p, 2, false);
+        });
+        probe::tick(cx).await;
+        cx.update(|cx| assert_eq!(state(cx).pins.stats(), (1, 0)));
+        visit(cx, |_, w, cx| up(w, cx, p));
+        probe::until(cx, |cx| state(cx).pins.stats().0 == 0).await;
+    })
+}
+#[test]
+fn short_drag_requests_a_move_without_a_second_mouse_down() {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    probe::run(async |cx| {
+        picture(cx).await;
+        visit(cx, |v, w, cx| {
+            press(w, cx, at(30., 30.), 1, false);
+            up(w, cx, at(30., 30.));
+            press(w, cx, at(30., 30.), 2, false);
+            moved(w, cx, at(32., 30.), true);
+            assert!(v.read(cx).drag_start.is_none());
+            let h = Some(win::hwnd(w));
+            let mut msg = MSG::default();
+            // Consume the request here so the private test desktop never enters a modal move.
+            unsafe {
+                assert!(
+                    !PeekMessageW(&mut msg, h, WM_NCLBUTTONDOWN, WM_NCLBUTTONDOWN, PM_REMOVE)
+                        .as_bool()
+                );
+                assert!(
+                    PeekMessageW(&mut msg, h, WM_SYSCOMMAND, WM_SYSCOMMAND, PM_REMOVE).as_bool()
+                );
+            }
+            assert_eq!(msg.wParam.0, (SC_MOVE | HTCAPTION) as usize);
+            up(w, cx, at(32., 30.));
+        });
+        probe::tick(cx).await;
+        cx.update(|cx| assert_eq!(state(cx).pins.stats(), (1, 0)));
+        cx.update(close_all)
+    })
+}
+#[test]
+#[cfg(feature = "render-test")]
+fn rounded_frame_stays_neutral_on_hover() {
+    use crate::desktop::render::readback;
+    probe::run(async |cx| {
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            open_card(
+                cx,
+                Payload::Image {
+                    base: Arc::new(RgbaImage::from_pixel(
+                        480,
+                        240,
+                        image::Rgba([128, 128, 128, 255]),
+                    )),
+                    original: None,
+                },
+            );
+        });
+        probe::until(cx, |cx| state(cx).pins.stats() == (1, 0)).await;
+        probe::tick(cx).await;
+        for theme in ["light", "dark"] {
+            cx.update(|cx| {
+                edit(cx).settings.theme = theme.into();
+                kit::apply_theme(cx);
+            });
+            visit(cx, |v, w, cx| {
+                moved(w, cx, at(-10., -10.), false);
+                let resting = readback(&format!("pin-{theme}"), w, cx);
+                assert!(!v.read(cx).hovered);
+                assert_eq!(resting.get_pixel(0, 0)[3], 0);
+                let edge = resting.get_pixel(0, 120).0;
+                assert_eq!(edge[0], edge[2]);
+                let expected = if theme == "light" { 112 } else { 144 };
+                assert!(edge[0].abs_diff(expected) <= 2, "{theme}: {edge:?}");
+                moved(w, cx, at(20., 20.), false);
+                let hover = readback(&format!("pin-{theme}-hover"), w, cx);
+                assert!(v.read(cx).hovered);
+                let highlighted = hover.get_pixel(0, 120).0;
+                assert_eq!(highlighted[0], highlighted[1]);
+                assert_eq!(highlighted[1], highlighted[2]);
+                assert!((20..=34).contains(&highlighted[0].abs_diff(128)));
+                assert_eq!(hover.get_pixel(240, 120).0, [128, 128, 128, 255]);
+            });
+        }
+        cx.update(close_all)
+    })
+}
+#[test]
+fn wheel_resizes_the_frame_without_a_followup_click() {
+    probe::run(async |cx| {
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            edit(cx).settings.theme = "light".into();
+        });
+        picture(cx).await;
+        for steps in [-1_i32, -3, 6, -2, -20, 20] {
+            visit(cx, |_, w, cx| {
+                for _ in 0..steps.unsigned_abs() {
+                    wheel(w, cx, steps.signum() as f32, false);
+                }
+            });
+            probe::tick(cx).await;
+            visit(cx, |v, w, cx| {
+                let r = win::client(win::hwnd(w)).unwrap();
+                assert_eq!(r, v.read(cx).bounds(w));
+                let viewport = w.viewport_size().to_device_pixels(w.scale_factor());
+                assert_eq!((viewport.width.0, viewport.height.0), (r.w(), r.h()));
+                #[cfg(feature = "render-test")]
+                {
+                    // Inspect the last scene without forcing a new draw or dispatching input.
+                    let frame = w.render_to_image().unwrap();
+                    let (width, height) = frame.dimensions();
+                    assert_eq!((width, height), (r.w() as u32, r.h() as u32));
+                    assert_eq!(frame.get_pixel(width / 2, height / 2).0, [255; 4]);
+                    for (x, y) in [
+                        (0, height / 2),
+                        (width - 1, height / 2),
+                        (width / 2, 0),
+                        (width / 2, height - 1),
+                    ] {
+                        let pixel = frame.get_pixel(x, y);
+                        assert!(
+                            pixel[0] < 255 && pixel[3] == 255,
+                            "{steps}: {x},{y} {pixel:?}"
+                        );
+                    }
+                }
+            });
+        }
+        cx.update(close_all)
+    })
+}
+#[test]
+fn compositor_shadow_keeps_pin_client_area_exact() {
+    use windows::Win32::Graphics::Dwm::*;
+    probe::run(async |cx| {
+        picture(cx).await;
+        visit(cx, |v, w, cx| {
+            let h = win::hwnd(w);
+            assert_eq!(win::outer(h).unwrap(), v.read(cx).bounds(w));
+            assert_eq!(win::client(h).unwrap(), v.read(cx).bounds(w));
+            let mut enabled = windows::core::BOOL::default();
+            unsafe {
+                DwmGetWindowAttribute(
+                    h,
+                    DWMWA_NCRENDERING_ENABLED,
+                    std::ptr::from_mut(&mut enabled).cast(),
+                    size_of_val(&enabled) as u32,
+                )
+                .unwrap();
+            }
+            assert!(enabled.as_bool());
+        });
+        cx.update(close_all)
+    })
+}
+#[test]
+fn pin_opens_without_a_badge_and_only_shows_it_during_adjustments() {
+    probe::run(async |cx| {
+        picture(cx).await;
+        let pin = visit(cx, |v, w, cx| {
+            assert!(v.read(cx).hud.is_none());
+            wheel(w, cx, 1., false);
+            assert_eq!(v.read(cx).hud.as_deref(), Some("108%"));
+            v
+        });
+        probe::until(cx, |cx| pin.read(cx).hud.is_none()).await;
+        drop(pin);
+        cx.update(|cx| {
+            assert_eq!(state(cx).pins.stats(), (1, 0));
+            close_all(cx)
+        });
+    })
+}
+#[test]
 fn keyboard_and_wheel_restore_pixels_and_display_parameters_separately() {
     probe::run(async |cx| {
         picture(cx).await;

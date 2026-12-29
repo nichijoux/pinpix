@@ -1,5 +1,13 @@
 use super::*;
 
+const RADIUS: Pixels = px(12.);
+
+// Match MyGo's duration/bounce spring with unit mass in GPUI.
+fn spring(seconds: f32, bounce: f32) -> SpringConfig {
+    let omega = std::f32::consts::TAU / seconds;
+    SpringConfig::new(omega * omega, 2. * (1. - bounce) * omega, 1.)
+}
+
 impl Pin {
     fn annotator(&self, p: Palette, cx: &Context<Self>) -> Div {
         let mut bar = row()
@@ -12,8 +20,10 @@ impl Pin {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .bg(p.surface)
-            .rounded(px(10.))
+            .bg(p.toolbar)
+            .border_1()
+            .border_color(p.toolbar_line)
+            .rounded(px(12.))
             .shadow_md();
         for (key, name, tool) in [
             ("pin.annotate_arrow", "move-up-right", Tool::Arrow),
@@ -59,7 +69,7 @@ impl Pin {
             .size_full()
             .bg(p.surface)
             .overflow_hidden()
-            .rounded(px(11.));
+            .rounded(RADIUS);
         if self.small {
             return fill
                 .justify_center()
@@ -67,12 +77,14 @@ impl Pin {
                 .child(match &self.card {
                     Payload::Image { .. } => img(self.texture.as_ref().unwrap().clone())
                         .size_full()
+                        .rounded(RADIUS)
                         .object_fit(ObjectFit::Contain)
                         .into_any_element(),
                     Payload::File(_) => icon("file", p.accent, 28.).into_any_element(),
                     Payload::Text(_) => icon("text-align-start", p.accent, 28.).into_any_element(),
                     Payload::Color([r, g, b]) => div()
                         .size_full()
+                        .rounded(RADIUS)
                         .bg(rgb(u32::from_be_bytes([0, *r, *g, *b])))
                         .into_any_element(),
                 });
@@ -86,6 +98,7 @@ impl Pin {
                         img(self.texture.as_ref().unwrap().clone())
                             .absolute()
                             .size_full()
+                            .rounded(RADIUS)
                             .object_fit(ObjectFit::Fill),
                     )
                     .child(self.draw_marks(w, p));
@@ -177,7 +190,45 @@ impl Pin {
 impl Render for Pin {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let card = self.card_view(w, p, cx);
+        let (edge, hover) = if p.dark {
+            (rgba(0xffffff21), rgba(0xffffff3d))
+        } else {
+            (rgba(0x0000001f), rgba(0x00000038))
+        };
+        let frame = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .rounded(RADIUS)
+            .border(px(1.5))
+            .with_spring(
+                "pin-hover",
+                SpringAnimation::new(spring(0.12, 0.)).to(self.hovered),
+                move |el, phase| el.border_color(phase.interpolate_clamped(edge, hover)),
+            );
+        // Keep selectable text and card controls at their final positions from the first frame.
+        let start_scale = if self.card.image().is_some() {
+            0.96
+        } else {
+            1.
+        };
+        let card = div()
+            .absolute()
+            .child(self.card_view(w, p, cx))
+            .child(frame)
+            .with_spring(
+                "pin-enter",
+                SpringAnimation::new(spring(0.2, 0.08)).to(true).from(false),
+                move |el, phase| {
+                    let scale = phase.interpolate_clamped(start_scale, 1.);
+                    let inset = relative((1. - scale) / 2.);
+                    el.size(relative(scale))
+                        .top(inset)
+                        .left(inset)
+                        .opacity(phase.interpolate_clamped(0.65, 1.))
+                },
+            );
         div()
             .id("pin")
             .track_focus(&self.focus)
@@ -215,10 +266,11 @@ impl Render for Pin {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::up))
             .on_hover(cx.listener(|this, over, _, cx| {
+                this.hovered = *over;
                 if !over && this.hover_word && this.selecting.is_none() {
                     this.hover_word = false;
-                    cx.notify()
                 }
+                cx.notify()
             }))
             .child(card)
             .when_some(
@@ -236,12 +288,30 @@ impl Render for Pin {
                             .right(px(8.))
                             .rounded_full()
                             .h(px(22.))
-                            .line_height(px(22.))
+                            .line_height(px(20.))
+                            .font_family("Cascadia Mono")
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(10.5))
-                            .bg(rgba(0x16171bd0))
-                            .text_color(rgb(0xffffff))
+                            .bg(if p.dark {
+                                rgba(0x1a1a1ef5)
+                            } else {
+                                rgba(0xfdfdfef5)
+                            })
+                            .border_1()
+                            .border_color(if p.dark {
+                                rgba(0xffffff1a)
+                            } else {
+                                rgba(0x00000017)
+                            })
+                            .text_color(p.text)
                             .px(px(8.))
-                            .child(text),
+                            .child(text)
+                            .with_animation(
+                                "pin-hud",
+                                Animation::new(Duration::from_millis(160))
+                                    .with_easing(|k| 1. - (1. - k).powi(3)),
+                                |el, k| el.opacity(k),
+                            ),
                     )
                 },
             )

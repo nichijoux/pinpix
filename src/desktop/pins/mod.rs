@@ -152,6 +152,9 @@ pub(super) fn show(cx: &mut App, card: Payload, mut transform: Transform) {
             log::warn!("pin placement: {e}");
         }
         let _ = win::opacity(hwnd, (transform.opacity * 255.).round() as _, false);
+        if let Err(e) = win::pin_shadow(hwnd) {
+            log::debug!("pin shadow unavailable: {e}");
+        }
         let handle = window.window_handle();
         edit(cx).pins.live.push(Live {
             window: handle,
@@ -166,10 +169,8 @@ pub(super) fn show(cx: &mut App, card: Payload, mut transform: Transform) {
                     && !bounds.empty()
                 {
                     this.transform.position = bounds.start();
-                    if this.card.image().is_some() && !this.resizing && bounds != this.bounds(w) {
-                        this.resizing = true;
-                        let _ = win::move_top(win::hwnd(w), this.bounds(w));
-                        this.resizing = false;
+                    if this.card.image().is_some() {
+                        this.resize(bounds, w, cx);
                     }
                     this.sync_bar(w, cx);
                 }
@@ -219,12 +220,14 @@ pub(super) fn show(cx: &mut App, card: Payload, mut transform: Transform) {
                 draft: None,
                 words: Words::default(),
                 selecting: None,
+                hovered: false,
                 hover_word: false,
                 hud: None,
                 hud_id: 0,
                 bar: None,
                 bar_opening: false,
                 drag_start: None,
+                clicked: false,
             }
         })
     })
@@ -248,12 +251,24 @@ struct Pin {
     draft: Option<Annotation>,
     words: Words,
     selecting: Option<Pos>,
+    hovered: bool,
     hover_word: bool,
     hud: Option<String>,
     hud_id: u64,
     bar: Option<AnyWindowHandle>,
     bar_opening: bool,
-    drag_start: Option<Point<Pixels>>,
+    drag_start: Option<PinPress>,
+    clicked: bool,
+}
+#[derive(Clone, Copy)]
+struct PinPress {
+    origin: Point<Pixels>,
+    second: bool,
+}
+impl PinPress {
+    fn moved(self, to: Point<Pixels>) -> bool {
+        (self.origin.x - to.x).abs() > px(1.) || (self.origin.y - to.y).abs() > px(1.)
+    }
 }
 fn size_of_view(w: &Window) -> Pos {
     let size = w.viewport_size();
@@ -272,12 +287,32 @@ impl Pin {
         self.card
             .bounds(self.transform, self.small, w.scale_factor())
     }
+    fn resize(&mut self, current: Rect, w: &mut Window, cx: &mut Context<Self>) {
+        let target = self.bounds(w);
+        if current == target || self.resizing {
+            return;
+        }
+        self.resizing = true;
+        let result = win::move_top(win::hwnd(w), target);
+        self.resizing = false;
+        if let Err(e) = result {
+            log::warn!("pin resize: {e}");
+            return;
+        }
+        // SetWindowPos sends WM_SIZE while this window is borrowed by GPUI.
+        // Re-read the latest platform size once the event handler has returned.
+        w.defer(cx, |w, cx| {
+            if w.viewport_size() != w.bounds().size {
+                w.bounds_changed(cx);
+            }
+        });
+    }
     fn apply(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let h = win::hwnd(w);
         if let Ok(r) = win::client(h) {
-            self.transform.position = r.start()
+            self.transform.position = r.start();
+            self.resize(r, w, cx);
         }
-        let _ = win::move_top(h, self.bounds(w));
         if win::opacity(
             h,
             (self.transform.opacity * 255.).round() as _,
@@ -303,6 +338,9 @@ impl Pin {
     }
     fn down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(w, cx);
+        // GPUI counts presses, including native non-client presses. Require a
+        // completed click on this pin before a second press can close it.
+        let clicked = std::mem::take(&mut self.clicked);
         self.drag_start = None;
         if matches!(self.card, Payload::Text(_))
             && !self.small
@@ -341,18 +379,16 @@ impl Pin {
             self.sync_bar(w, cx);
             cx.notify();
         }
-        if e.click_count >= 2 && !self.annotating {
-            w.remove_window();
-        } else {
-            self.drag_start = Some(e.position);
-        }
+        self.drag_start = Some(PinPress {
+            origin: e.position,
+            second: clicked && e.click_count >= 2,
+        });
     }
     fn motion(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
         let p = self.point(e.position, w);
         if e.pressed_button == Some(MouseButton::Left) {
-            if let Some(from) = self.drag_start {
-                if (from.x - e.position.x).abs() > px(1.) || (from.y - e.position.y).abs() > px(1.)
-                {
+            if let Some(press) = self.drag_start {
+                if press.moved(e.position) {
                     self.drag_start = None;
                     win::drag(win::hwnd(w))
                 }
@@ -378,7 +414,17 @@ impl Pin {
         }
     }
     fn up(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
-        self.drag_start = None;
+        if let Some(press) = self.drag_start.take()
+            && !press.moved(e.position)
+            && !self.annotating
+            && Bounds::new(Point::default(), w.viewport_size()).contains(&e.position)
+        {
+            if press.second {
+                w.remove_window();
+                return;
+            }
+            self.clicked = true;
+        }
         if let Some(from) = self.selecting.take() {
             self.words.select(from, self.point(e.position, w));
             self.sync_bar(w, cx);

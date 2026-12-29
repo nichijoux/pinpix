@@ -141,7 +141,7 @@ impl Overlay {
         } else {
             Rect::default()
         };
-        let scrim = rgba(0x0a0c0e66);
+        let scrim = rgba(if p.dark { 0x0607098f } else { 0x0a0c0e66 });
         let mut layer = div().absolute().size_full();
         if r.empty() {
             layer = layer.bg(scrim);
@@ -277,13 +277,28 @@ fn badge(x: f32, y: f32, text: String, p: Palette) -> Div {
         .absolute()
         .left(px(x))
         .top(px(y))
-        .bg(p.surface)
+        .bg(p.toolbar)
+        .border_1()
+        .border_color(p.toolbar_line)
         .text_color(p.text)
+        .font_family("Cascadia Mono")
         .text_size(px(12.))
         .px(px(9.))
         .py(px(3.))
         .rounded(px(6.))
         .child(text)
+}
+pub(super) fn canvas_cursor(e: &Editor, scale: f32) -> CursorStyle {
+    use editor::SelectionHandle::*;
+    match e.selection_handle(scale) {
+        Some(TopLeft | BottomRight) => CursorStyle::ResizeUpLeftDownRight,
+        Some(TopRight | BottomLeft) => CursorStyle::ResizeUpRightDownLeft,
+        Some(Left | Right) => CursorStyle::ResizeLeftRight,
+        Some(Top | Bottom) => CursorStyle::ResizeUpDown,
+        Some(Move) => CursorStyle::PointingHand,
+        None if e.selected && e.tool == Tool::None => CursorStyle::Arrow,
+        None => CursorStyle::Crosshair,
+    }
 }
 impl Render for Overlay {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -309,11 +324,7 @@ impl Render for Overlay {
                     .id("capture-canvas")
                     .absolute()
                     .size_full()
-                    .cursor(if e.selected && e.tool == Tool::None {
-                        CursorStyle::Arrow
-                    } else {
-                        CursorStyle::Crosshair
-                    })
+                    .cursor(canvas_cursor(e, scale))
                     .on_mouse_move(cx.listener(Self::motion))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::down))

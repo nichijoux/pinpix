@@ -233,40 +233,22 @@ impl Render for Trimmer {
         let title = row()
             .justify_between()
             .w_full()
-            .child(
-                row()
-                    .gap(px(9.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(15.))
-                    .child(icon("scissors", p.accent, 18.))
-                    .child(l.t("record.trim_heading")),
+            .child(tool_heading("scissors", l.t("record.trim_heading"), p))
+            .child(tool_badge(meta, p));
+        let stage = preview_stage(p).when_some(self.preview.clone(), |el, image| {
+            el.child(
+                img(image)
+                    .absolute()
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
             )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(p.sub)
-                    .bg(p.sidebar)
-                    .px(px(10.))
-                    .py(px(5.))
-                    .rounded_full()
-                    .child(meta),
-            );
-        let stage = div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_hidden()
-            .rounded(px(12.))
-            .bg(if p.dark { rgb(0x08080a) } else { rgb(0xe4e5ea) })
-            .when_some(self.preview.clone(), |el, image| {
-                el.child(img(image).size_full().object_fit(ObjectFit::Contain))
-            });
+        });
         let mut sliders = col()
             .w_full()
             .px(px(14.))
             .py(px(9.))
             .gap(px(5.))
-            .rounded(px(15.))
+            .rounded(px(18.))
             .bg(p.surface);
         for (i, key) in ["record.start_frame", "record.end_frame"]
             .iter()
@@ -310,8 +292,7 @@ impl Render for Trimmer {
             "record.export_save"
         });
         let footer = row().justify_between().gap(px(9.)).child(formats).child(
-            button("export-recording", label, p, true)
-                .child(icon("save", rgb(0xffffff), 15.))
+            labeled_button("export-recording", "save", label, p, true)
                 .when(self.busy, |v| v.opacity(0.6).cursor_default())
                 .on_click(cx.listener(|this, _, w, cx| this.save(w, cx))),
         );

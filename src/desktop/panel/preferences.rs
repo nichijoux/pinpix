@@ -1,7 +1,59 @@
 use super::*;
+use gpui_component::{
+    IndexPath,
+    select::{Select, SelectEvent, SelectState},
+};
 use pinpix::native::dialog::Dialog;
 #[cfg(test)]
 mod files;
+
+// Keep the dropdown in the panel's own focus and layout tree. Reusing the
+// picker across redraws also preserves its scroll position and opening motion.
+type Choices = Vec<SharedString>;
+pub(super) struct Picker {
+    labels: Choices,
+    state: Entity<SelectState<Choices>>,
+}
+impl Picker {
+    fn new(
+        labels: Vec<String>,
+        selected: Option<usize>,
+        w: &mut Window,
+        cx: &mut Context<Panel>,
+        confirm: impl Fn(&str, &mut App) + 'static,
+    ) -> Self {
+        let labels: Choices = labels.into_iter().map(SharedString::from).collect();
+        let index = selected.map(|i| IndexPath::default().row(i));
+        let state = cx.new(|cx| SelectState::new(labels.clone(), index, w, cx));
+        cx.subscribe(&state, move |_, _, event: &SelectEvent<Choices>, cx| {
+            if let SelectEvent::Confirm(Some(value)) = event {
+                confirm(value, cx);
+            }
+        })
+        .detach();
+        Self { labels, state }
+    }
+    fn matches(&self, labels: &[String]) -> bool {
+        self.labels
+            .iter()
+            .map(|s| s.as_ref())
+            .eq(labels.iter().map(String::as_str))
+    }
+    fn control(&self, selected: Option<usize>, w: &mut Window, cx: &mut App) -> Select<Choices> {
+        let current = self.state.read(cx).selected_value();
+        if current != selected.and_then(|i| self.labels.get(i)) {
+            let index = selected.map(|i| IndexPath::default().row(i));
+            self.state
+                .update(cx, |s, cx| s.set_selected_index(index, w, cx));
+        }
+        Select::new(&self.state)
+            .bg(palette(cx).subtle)
+            .rounded(px(12.))
+            .text_size(px(12.5))
+            .w(px(180.))
+            .menu_max_h(px(240.))
+    }
+}
 
 /// Query the actual field presentation, independent of the setting key.
 trait InputPrivacy {
@@ -15,19 +67,19 @@ impl InputPrivacy for InputState {
 
 fn section(label: String, p: Palette) -> Div {
     div()
-        .text_color(p.sub)
-        .text_size(px(13.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.muted)
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
         .px(px(6.))
         .child(label)
 }
 fn card(p: Palette) -> Div {
     col()
         .bg(p.surface)
-        .rounded(px(16.))
-        .px(px(17.))
-        .py(px(6.))
-        .mb(px(6.))
+        .rounded(px(18.))
+        .overflow_hidden()
+        .mb(px(10.))
 }
 fn setting(
     name: impl Into<String>,
@@ -38,19 +90,29 @@ fn setting(
     let detail = detail.into();
     row()
         .w_full()
-        .min_h(px(52.))
-        .py(px(8.))
-        .gap(px(12.))
+        .px(px(18.))
+        .py(px(14.))
+        .gap(px(16.))
+        .border_b_1()
+        .border_color(p.divider)
         .child(
             col()
                 .flex_1()
                 .min_w_0()
-                .gap(px(3.))
-                .child(div().text_size(px(14.)).child(name.into()))
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .child(name.into()),
+                )
                 .when(!detail.is_empty(), |el| {
                     el.child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(11.5))
+                            .line_height(px(15.))
                             .text_color(p.muted)
                             .truncate()
                             .child(detail),
@@ -168,6 +230,7 @@ impl Panel {
         }
         let s = state(cx).settings.clone();
         if self.input_profile != s.active_ai_profile_id || self.input_language != lang(cx) {
+            self.model_picker = None;
             self.discard_inputs(w, cx, true);
             self.input_profile = s.active_ai_profile_id.clone();
             self.input_language = lang(cx);
@@ -240,8 +303,19 @@ impl Panel {
     }
     fn field(&self, key: &'static str, cx: &App) -> Div {
         div()
-            .w(px(260.))
-            .child(Input::new(&self.inputs[key]).id(key).aria_label(t(cx, key)))
+            .w(px(224.))
+            .bg(palette(cx).subtle)
+            .rounded(px(12.))
+            .child(
+                Input::new(&self.inputs[key])
+                    .appearance(false)
+                    .bordered(false)
+                    .px(px(12.))
+                    .py(px(7.))
+                    .text_size(px(12.5))
+                    .id(key)
+                    .aria_label(t(cx, key)),
+            )
     }
     pub(super) fn general(&mut self, w: &mut Window, p: Palette, cx: &mut Context<Self>) -> Div {
         let l = lang(cx);
@@ -316,9 +390,9 @@ impl Panel {
         let quality = stepper("jpeg", format!("{}%", s.jpeg_quality), p, |i, cx| {
             change(cx, |s| s.jpeg_quality = (s.jpeg_quality + i).clamp(20, 100))
         });
-        let save_dir = button("save-dir", l.t("gen.browse"), p, false)
+        let save_dir = labeled_button("save-dir", "folder", l.t("gen.browse"), p, false)
             .on_click(cx.listener(|this, _, w, cx| this.pick(Pick::Folder, w, cx)));
-        let sync_dir = button("sync-dir", l.t("gen.browse"), p, false)
+        let sync_dir = labeled_button("sync-dir", "folder", l.t("gen.browse"), p, false)
             .on_click(cx.listener(|this, _, w, cx| this.pick(Pick::Sync, w, cx)));
         let transfer = row()
             .gap(px(8.))
@@ -353,7 +427,6 @@ impl Panel {
             .child(
                 card(p)
                     .child(setting(l.t("gen.default_format"), "", format, p))
-                    .child(setting(l.pick("JPEG 质量", "JPEG quality"), "", quality, p))
                     .child(setting(l.t("gen.corner_radius"), "", corner, p))
                     .child(setting(l.t("gen.shadow_size"), "", shadow, p))
                     .child(setting(
@@ -362,7 +435,8 @@ impl Panel {
                         save_dir,
                         p,
                     ))
-                    .child(setting(l.t("gen.watermark"), "", watermark, p)),
+                    .child(setting(l.t("gen.watermark"), "", watermark, p))
+                    .child(setting(l.pick("JPEG 质量", "JPEG quality"), "", quality, p)),
             )
             .child(section(l.t("gen.section_scroll_rec"), p))
             .child(
@@ -406,29 +480,30 @@ impl Panel {
         let l = lang(cx);
         self.mount_inputs(3, w, cx);
         let labels = s.labels();
-        let label = labels[s.active_index()].clone();
-        let choose = button("provider", label, p, false)
-            .max_w(px(225.))
-            .truncate()
-            .on_click(move |_, _, cx| {
-                let items = labels
-                    .iter()
-                    .enumerate()
-                    .map(|(i, name)| {
-                        menu::Item::new(name, "server", move |cx| {
-                            change(cx, |s| {
-                                if let Some(profile) = s.ai_profiles.get(i) {
-                                    s.active_ai_profile_id = profile.id.clone();
-                                    s.repair()
-                                }
-                            });
-                        })
-                    })
-                    .collect();
-                menu::show(cx, capture::cursor(), items)
-            });
+        let selected = Some(s.active_index());
+        if self
+            .provider_picker
+            .as_ref()
+            .is_none_or(|picker| !picker.matches(&labels))
+        {
+            self.provider_picker = Some(Picker::new(labels, selected, w, cx, |name, cx| {
+                change(cx, |s| {
+                    if let Some(i) = s.labels().iter().position(|label| label == name) {
+                        s.active_ai_profile_id = s.ai_profiles[i].id.clone();
+                        s.repair()
+                    }
+                });
+            }));
+        }
+        let choose = self
+            .provider_picker
+            .as_ref()
+            .unwrap()
+            .control(selected, w, cx)
+            .id("provider")
+            .accessibility_label(l.t("ai.active_profile"));
         let mut profile = row().gap(px(6.)).child(choose).child(
-            icon_button("add", "plus", l.t("ai.add_profile"), p, false).on_click(|_, _, cx| {
+            labeled_button("add", "plus", l.t("ai.add_profile"), p, false).on_click(|_, _, cx| {
                 let name = lang(cx).format(
                     "ai.new_profile_name",
                     &[&(state(cx).settings.ai_profiles.len() + 1)],
@@ -439,16 +514,20 @@ impl Panel {
         );
         if s.ai_profiles.len() > 1 {
             profile = profile.child(
-                icon_button("delete", "trash", l.t("ai.delete_profile"), p, false).on_click(
-                    |_, _, cx| {
+                labeled_button("delete", "trash", l.t("ai.delete_profile"), p, false)
+                    .text_color(p.danger)
+                    .bg(Rgba {
+                        a: 0.10,
+                        ..p.danger
+                    })
+                    .on_click(|_, _, cx| {
                         let id = state(cx).settings.active_ai_profile_id.clone();
                         edit(cx).models.forget(&id);
                         change(cx, |s| {
                             s.delete_profile(&s.active_ai_profile_id.clone());
                         });
                         toast::show(cx, t(cx, "toast.ai_profile_deleted"));
-                    },
-                ),
+                    }),
             );
         }
         let mut vision = card(p).child(setting(
@@ -466,7 +545,7 @@ impl Panel {
         ] {
             vision = vision.child(setting(l.t(key), "", self.field(key, cx), p));
             if key == "ai.model_name" {
-                vision = vision.child(self.remote_models(p, cx))
+                vision = vision.child(self.remote_models(w, p, cx))
             }
         }
         let keywords = self.field("ai.redact_keywords", cx);
@@ -487,13 +566,15 @@ impl Panel {
         let s = state(cx);
         let cfg = s.paths.root.display().to_string();
         let l = s.lang;
-        let copy = button("copy-path", l.t("about.copy_path"), p, false).on_click(|_, _, cx| {
-            copy_with_message(
-                cx,
-                &state(cx).paths.root.display().to_string(),
-                t(cx, "toast.path_copied"),
-            )
-        });
+        let copy = labeled_button("copy-path", "copy", l.t("about.copy_path"), p, false).on_click(
+            |_, _, cx| {
+                copy_with_message(
+                    cx,
+                    &state(cx).paths.root.display().to_string(),
+                    t(cx, "toast.path_copied"),
+                )
+            },
+        );
         col()
             .gap(px(10.))
             .child(
@@ -501,23 +582,25 @@ impl Panel {
                     .bg(p.surface)
                     .rounded(px(16.))
                     .gap(px(15.))
-                    .p(px(18.))
+                    .px(px(20.))
+                    .py(px(18.))
                     .mb(px(7.))
-                    .child(img(s.logo.clone()).size(px(42.)))
+                    .child(brand(p, 42., 24.))
                     .child(
                         col()
                             .flex_1()
                             .gap(px(5.))
                             .child(
                                 div()
-                                    .text_size(px(18.))
-                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(px(17.))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .child("PinPix"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
-                                    .text_color(p.sub)
+                                    .text_size(px(11.))
+                                    .font_family("Cascadia Mono")
+                                    .text_color(p.muted)
                                     .child(l.format("app.version_prefix", &[&pinpix::VERSION])),
                             ),
                     )
@@ -527,7 +610,8 @@ impl Panel {
                             .rounded_full()
                             .px(px(10.))
                             .py(px(4.))
-                            .text_size(px(12.))
+                            .text_size(px(10.5))
+                            .font_family("Cascadia Mono")
                             .text_color(p.sub)
                             .child("Windows · D3D11"),
                     ),
@@ -577,8 +661,14 @@ fn offline_settings(cx: &App, p: Palette) -> Div {
             .text_color(p.danger)
             .on_click(|_, _, cx| Local::uninstall(cx))
     } else {
-        button("download-engine", t(cx, "ai.download_engine"), p, true)
-            .on_click(|_, _, cx| Local::download(cx))
+        labeled_button(
+            "download-engine",
+            "download",
+            t(cx, "ai.download_engine"),
+            p,
+            true,
+        )
+        .on_click(|_, _, cx| Local::download(cx))
     };
     card(p)
         .child(setting(t(cx, "ai.ocr_engine"), "", options, p))
@@ -660,7 +750,7 @@ fn select_model(cx: &mut App, owner: &str, model: &str) {
     cx.refresh_windows()
 }
 impl Panel {
-    fn remote_models(&self, p: Palette, cx: &App) -> Div {
+    fn remote_models(&mut self, w: &mut Window, p: Palette, cx: &mut Context<Self>) -> Div {
         let s = state(cx);
         let profile = &s.settings.ai_profiles[s.settings.active_index()];
         let l = s.lang;
@@ -675,40 +765,35 @@ impl Panel {
         };
         let mut buttons = row().gap(px(8.));
         if let Some(v) = list.filter(|v| !v.models.is_empty()) {
-            let label = if v.models.contains(&profile.config.model) {
-                profile.config.model.clone()
-            } else {
-                l.t("ai.choose_model")
-            };
+            let selected = v
+                .models
+                .iter()
+                .position(|name| name == &profile.config.model);
+            if self
+                .model_picker
+                .as_ref()
+                .is_none_or(|picker| !picker.matches(&v.models))
+            {
+                let id = profile.id.clone();
+                let models = v.models.clone();
+                self.model_picker = Some(Picker::new(models, selected, w, cx, move |model, cx| {
+                    let id = id.clone();
+                    let model = model.to_owned();
+                    cx.defer(move |cx| select_model(cx, &id, &model));
+                }));
+            }
             buttons = buttons.child(
-                button("choose", label, p, false)
-                    .truncate()
-                    .max_w(px(165.))
-                    .on_click(|_, _, cx| {
-                        let s = state(cx);
-                        let profile = &s.settings.ai_profiles[s.settings.active_index()];
-                        if let Some(v) = s.models.get(profile) {
-                            let entries = v
-                                .models
-                                .iter()
-                                .map(|model| {
-                                    let id = profile.id.clone();
-                                    let value = model.clone();
-                                    menu::Item::new(
-                                        model,
-                                        if *model == profile.config.model {
-                                            "check"
-                                        } else {
-                                            "box"
-                                        },
-                                        move |cx| select_model(cx, &id, &value),
-                                    )
-                                })
-                                .collect();
-                            menu::show(cx, capture::cursor(), entries);
-                        }
-                    }),
+                self.model_picker
+                    .as_ref()
+                    .unwrap()
+                    .control(selected, w, cx)
+                    .id("choose")
+                    .menu_width(px(260.))
+                    .accessibility_label(l.t("ai.remote_models"))
+                    .placeholder(l.t("ai.choose_model")),
             )
+        } else {
+            self.model_picker = None;
         }
         let key = if busy {
             "ai.models_loading"
@@ -716,7 +801,7 @@ impl Panel {
             "ai.fetch_models"
         };
         buttons = buttons.child(
-            button("fetch", l.t(key), p, false)
+            labeled_button("fetch", "download", l.t(key), p, false)
                 .when(busy, |el| el.opacity(0.5))
                 .when(!busy, |el| el.on_click(|_, _, cx| fetch_models(cx))),
         );
@@ -730,22 +815,84 @@ mod model_tests {
     use std::prelude::v1::test;
     use vision::mock::{Server, reply};
     #[test]
+    fn provider_dropdown_reopens_in_place_and_accepts_keyboard_selection() {
+        probe::run(async |cx| {
+            cx.update(|cx| {
+                cx.set_reduce_motion(false);
+                show(cx, 3);
+            });
+            probe::until(cx, |cx| state(cx).panel.is_some()).await;
+            let h = cx.update(|cx| state(cx).panel.unwrap());
+            let panel = cx.update(|cx| probe::root::<Panel>(h, cx));
+            probe::until(cx, |cx| panel.read(cx).provider_picker.is_some()).await;
+            probe::tick(cx).await;
+            let key = |cx: &mut App, key: &'static str| {
+                h.update(cx, |_, w, cx| {
+                    w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                })
+                .unwrap();
+            };
+            for confirm in [false, true] {
+                cx.update(|cx| {
+                    h.update(cx, |_, w, cx| {
+                        let x =
+                            f32::from(w.viewport_size().width) - if confirm { 225. } else { 340. };
+                        probe::click(w, cx, x, 350.);
+                    })
+                    .unwrap();
+                });
+                probe::tick(cx).await;
+                probe::tick(cx).await;
+                cx.update(|cx| {
+                    assert_eq!(cx.windows(), vec![h]);
+                    #[cfg(feature = "render-test")]
+                    h.update(cx, |_, w, cx| {
+                        crate::desktop::render::readback("ai-provider-open", w, cx);
+                    })
+                    .unwrap();
+                    if confirm {
+                        key(cx, "down");
+                        key(cx, "enter");
+                    } else {
+                        key(cx, "escape");
+                    }
+                });
+                probe::until(cx, |cx| {
+                    let s = &state(cx).settings;
+                    s.active_index() == usize::from(confirm)
+                        && panel.read(cx).input_profile == s.active_ai_profile_id
+                })
+                .await;
+                // Finish the focus and layout transition before the next click,
+                // even when the private desktop isn't receiving compositor frames.
+                cx.update(|cx| {
+                    h.update(cx, |_, w, cx| {
+                        w.refresh();
+                        w.draw(cx).clear(cx);
+                    })
+                    .unwrap()
+                });
+            }
+        });
+    }
+    #[test]
     fn native_models_manual_refresh_and_selection() {
         probe::run(async |cx| {
             let server = Server::new(|i, r| {
                 assert!(r.head.starts_with("GET /v1/models HTTP/1.1") && r.body.is_empty());
                 if i == 0 {
-                    reply(200, r#"{"data":[{"id":"a"},{"id":"b"}]}"#)
+                    reply(
+                        200,
+                        r#"{"data":[{"id":"a"},{"id":"a2"},{"id":"a3"},{"id":"a4"},{"id":"a5"},{"id":"b"}]}"#,
+                    )
                 } else {
                     reply(401, "synthetic")
                 }
             });
-            let id = cx.update(|cx| {
+            cx.update(|cx| {
                 let s = &mut edit(cx).settings;
                 s.active_mut().config.base_url = format!("{}/v1", server.url());
-                let id = s.active_ai_profile_id.clone();
                 show(cx, 3);
-                id
             });
             probe::until(cx, |cx| state(cx).panel.is_some()).await;
             let (h, v) = cx.update(|cx| {
@@ -776,9 +923,41 @@ mod model_tests {
             })
             .await;
             assert_eq!(server.requests().len(), 1);
+            probe::until(cx, |cx| v.read(cx).model_picker.is_some()).await;
             cx.update(|cx| {
                 assert_eq!(state(cx).settings.ai.model, "custom-manual-model");
-                select_model(cx, &id, "b");
+                h.update(cx, |_, w, cx| {
+                    w.dispatch_event(
+                        PlatformInput::Scroll(ScrollEvent {
+                            position: point(px(355.), px(394.)),
+                            delta: ScrollDelta::Lines(point(0., -30.)),
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                })
+                .unwrap();
+            });
+            probe::tick(cx).await;
+            cx.update(|cx| {
+                let picker = v.read(cx).model_picker.as_ref().unwrap().state.clone();
+                h.update(cx, |_, w, cx| {
+                    picker.update(cx, |select, cx| select.focus(w, cx));
+                    w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+                })
+                .unwrap();
+            });
+            probe::tick(cx).await;
+            probe::tick(cx).await;
+            cx.update(|cx| {
+                assert_eq!(cx.windows(), vec![h]);
+                h.update(cx, |_, w, cx| {
+                    #[cfg(feature = "render-test")]
+                    crate::desktop::render::readback("ai-model-open", w, cx);
+                    w.dispatch_keystroke(Keystroke::parse("end").unwrap(), cx);
+                    w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+                })
+                .unwrap();
             });
             probe::until(cx, |cx| field.read(cx).value().as_ref() == "b").await;
             cx.update(|cx| {
@@ -811,7 +990,7 @@ mod model_tests {
                         .get(&state(cx).settings.ai_profiles[0])
                         .unwrap()
                         .models,
-                    ["a", "b"]
+                    ["a", "a2", "a3", "a4", "a5", "b"]
                 );
                 close(Some(h), cx);
             });

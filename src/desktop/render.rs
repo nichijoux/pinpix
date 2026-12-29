@@ -55,6 +55,7 @@ fn patterned() -> Arc<RgbaImage> {
 fn direct3d_bilingual_pages_and_history() {
     probe::run(async |cx| {
         cx.update(|cx| {
+            cx.set_reduce_motion(true);
             let img = patterned();
             let s = edit(cx);
             s.history
@@ -80,7 +81,7 @@ fn direct3d_bilingual_pages_and_history() {
                         let sidebar = if theme == "light" {
                             [239, 239, 242]
                         } else {
-                            [25, 25, 27]
+                            [23, 23, 26]
                         };
                         let accent = if theme == "light" {
                             [0, 113, 227]
@@ -115,6 +116,7 @@ fn direct3d_tool_windows_and_cards() {
     use pinpix::{pin::Payload, record::Cache};
     probe::run(async |cx| {
         cx.update(|cx| {
+            cx.set_reduce_motion(true);
             edit(cx).settings.theme = "light".into();
             kit::apply_theme(cx)
         });

@@ -56,6 +56,38 @@ fn moved(cx: &mut App, h: AnyWindowHandle, x: f32, y: f32) {
     .unwrap()
 }
 #[test]
+#[cfg(feature = "render-test")]
+fn options_have_transparent_rounded_corners_and_clickable_rows() {
+    probe::run(async |cx| {
+        let selected = Rc::new(Cell::new(false));
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            let selected = selected.clone();
+            show(
+                cx,
+                pt(200, 200),
+                vec![
+                    Item::new("默认接口", "server", move |_| selected.set(true)),
+                    Item::new("备用接口", "server", |_| panic!("wrong row")),
+                ],
+            );
+        });
+        let h = ready(cx).await;
+        cx.update(|cx| {
+            h.update(cx, |_, w, cx| {
+                let frame = crate::desktop::render::readback("ai-options", w, cx);
+                let inset = ((SHADOW_PAD + 1.) * w.scale_factor()).round() as u32;
+                assert!(frame.get_pixel(inset, inset)[3] < 128);
+                assert!(frame.get_pixel(frame.width() / 2, inset + 3)[3] >= 245);
+                probe::click(w, cx, SHADOW_PAD + 50., SHADOW_PAD + 20.);
+            })
+            .unwrap();
+        });
+        probe::until(cx, |cx| state(cx).menu.window.is_none()).await;
+        assert!(selected.get());
+    })
+}
+#[test]
 fn menu_focus_keyboard_pointer_and_dismiss_before_action() {
     probe::run(async |cx| {
         for trigger in ["enter", "space", "escape", "outside"] {

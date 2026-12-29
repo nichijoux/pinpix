@@ -15,7 +15,9 @@ impl Render for SelectionBar {
         let p = palette(cx);
         let handle = self.owner;
         let mut line = row()
-            .bg(p.surface)
+            .bg(p.toolbar)
+            .border_1()
+            .border_color(p.toolbar_line)
             .shadow_md()
             .h(px(30.))
             .rounded(px(12.))
@@ -31,6 +33,8 @@ impl Render for SelectionBar {
         {
             line = line.child(
                 button(key, t(cx, key), p, false)
+                    .bg(rgba(0))
+                    .rounded(px(8.))
                     .text_size(px(11.5))
                     .px(px(7.))
                     .h(px(22.))

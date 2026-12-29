@@ -96,7 +96,7 @@ fn hidden_host_close_saves_bounds_and_drains_before_unlock() {
     let done = Arc::new(AtomicBool::new(false));
     let flag = done.clone();
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::AllAssets)
+        .with_assets(crate::desktop::icons::Assets)
         .run(move |cx| {
             cx.on_app_quit(move |_| {
                 signal();

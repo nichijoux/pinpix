@@ -9,6 +9,7 @@ mod exit_check;
 #[cfg(test)]
 mod fullscreen_contract;
 mod hud;
+mod icons;
 mod idle;
 #[cfg(test)]
 mod intake;
@@ -76,7 +77,6 @@ struct Desktop {
     toast_hwnd: windows::Win32::Foundation::HWND,
     toast_id: u64,
     idle_id: u64,
-    logo: Arc<RenderImage>,
 }
 impl Global for Desktop {}
 fn state(cx: &App) -> &Desktop {
@@ -144,7 +144,7 @@ fn background<T: Send + 'static>(
 // A first capture should never have to wake up a cold renderer.
 pub fn application() -> Application {
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::AllAssets)
+        .with_assets(crate::desktop::icons::Assets)
         .with_windowing(WindowingRequest::Headless)
 }
 #[cfg(test)]
@@ -199,9 +199,6 @@ pub fn start_with_jobs(
         futures_lite::future::block_on(attach)?;
     }
     gpui_component::init(cx);
-    let logo = image::load_from_memory(include_bytes!("../../resources/icon.png"))?
-        .thumbnail(96, 96)
-        .into_rgba8();
     let lang = Language::resolve(&settings.language);
     cx.set_global(Desktop {
         menu: Default::default(),
@@ -227,7 +224,6 @@ pub fn start_with_jobs(
         toast_hwnd: Default::default(),
         toast_id: 0,
         idle_id: 0,
-        logo: kit::render_image(logo),
     });
     kit::apply_theme(cx);
     updates::schedule(cx);

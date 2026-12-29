@@ -6,6 +6,14 @@ pub(super) struct Palette {
     pub dark: bool,
     pub bg: Rgba,
     pub surface: Rgba,
+    pub elevated: Rgba,
+    pub subtle: Rgba,
+    pub divider: Rgba,
+    pub toolbar: Rgba,
+    pub toolbar_line: Rgba,
+    pub toolbar_hover: Rgba,
+    pub toolbar_active: Rgba,
+    pub toolbar_text: Rgba,
     pub sidebar: Rgba,
     pub text: Rgba,
     pub sub: Rgba,
@@ -50,15 +58,23 @@ fn palette_for(mode: &str, appearance: WindowAppearance) -> Palette {
     Palette {
         dark,
         bg: color(0xf5f5f7, 0x121214),
-        surface: color(0xffffff, 0x212124),
-        sidebar: color(0xefeff2, 0x19191b),
+        surface: color(0xffffff, 0x1e1e22),
+        elevated: color(0xffffff, 0x28282d),
+        subtle: color(0xf0f0f3, 0x25252a),
+        divider: rgba(if dark { 0xffffff0e } else { 0x0000000c }),
+        toolbar: rgba(if dark { 0x1e1e22f5 } else { 0xfdfdfef5 }),
+        toolbar_line: rgba(if dark { 0xffffff1a } else { 0x00000014 }),
+        toolbar_hover: rgba(if dark { 0xffffff16 } else { 0x0000000e }),
+        toolbar_active: rgba(if dark { 0x2997ff33 } else { 0x0071e321 }),
+        toolbar_text: color(0x0066cc, 0x5eb2ff),
+        sidebar: color(0xefeff2, 0x17171a),
         text: color(0x1d1d1f, 0xf5f5f7),
-        sub: color(0x58585e, 0xc4c4cb),
-        muted: color(0x77777f, 0x97979f),
+        sub: color(0x58585e, 0xa8a8b2),
+        muted: color(0x8e8e96, 0x73737c),
         accent: color(0x0071e3, 0x2997ff),
-        soft: color(0xe2f0ff, 0x173553),
+        soft: color(0xe3effc, 0x202f42),
         hover: color(0xe6e6ea, 0x343439),
-        danger: color(0xd13e45, 0xff7171),
+        danger: color(0xe0484d, 0xf26368),
         line: color(0xe4e4e8, 0x373739),
     }
 }
@@ -100,6 +116,11 @@ pub(super) fn icon_path(name: &str) -> SharedString {
         if let Some(path) = paths.get(name) {
             return path.clone();
         }
+        if super::icons::art(name).is_some() {
+            let path = SharedString::from(format!("pinpix/{name}"));
+            paths.insert(name.to_owned(), path.clone());
+            return path;
+        }
         let path = format!("icons/{name}.svg");
         #[cfg(all(test, feature = "render-test"))]
         assert!(
@@ -122,6 +143,86 @@ pub(super) fn icon(name: &str, color: Rgba, n: f32) -> Canvas<()> {
     .size(px(n))
     .flex_shrink_0()
 }
+// Animate a newly mounted surface once, respecting GPUI's reduced-motion preference.
+pub(super) fn popover(id: &'static str, surface: Div, offset: f32) -> impl IntoElement {
+    surface.relative().with_animation(
+        id,
+        Animation::new(Duration::from_millis(200)).with_easing(|k| 1. - (1. - k).powi(3)),
+        move |el, t| el.top(px(offset * (1. - t))).opacity(t),
+    )
+}
+pub(super) fn brand(p: Palette, n: f32, size: f32) -> Div {
+    row()
+        .size(px(n))
+        .rounded(px(n * 0.3))
+        .bg(p.accent)
+        .justify_center()
+        .child(icon("brand", rgb(0xffffff), size))
+}
+pub(super) fn well(p: Palette, name: &str, n: f32, active: bool) -> Div {
+    row()
+        .size(px(n))
+        .flex_shrink_0()
+        .rounded_full()
+        .justify_center()
+        .bg(if active { p.soft } else { p.subtle })
+        .child(icon(
+            name,
+            if active { p.accent } else { p.text },
+            if n < 36. { 14. } else { 16. },
+        ))
+}
+pub(super) fn tool_heading(name: &str, title: String, p: Palette) -> Div {
+    row()
+        .gap(px(9.))
+        .child(well(p, name, 28., false))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(15.))
+        .child(title)
+}
+pub(super) fn tool_badge(text: String, p: Palette) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .font_family("Cascadia Mono")
+        .text_size(px(10.5))
+        .text_color(p.text)
+        .bg(p.subtle)
+        .px(px(10.))
+        .py(px(5.))
+        .rounded_full()
+        .child(text)
+}
+pub(super) fn preview_stage(p: Palette) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_hidden()
+        .rounded(px(18.))
+        .bg(p.surface)
+}
+pub(super) fn keycaps(shortcut: &str, p: Palette, bg: Rgba) -> Div {
+    row().gap(px(4.)).flex_shrink_0().children(
+        shortcut
+            .split('+')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                row()
+                    .h(px(22.))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .bg(bg)
+                    .font_family("Cascadia Mono")
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.sub)
+                    .child(s.to_owned())
+            }),
+    )
+}
 pub(super) fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -139,17 +240,30 @@ pub(super) fn button(
         .px(px(13.))
         .h(px(32.))
         .gap(px(6.))
-        .rounded(px(10.))
-        .text_size(px(13.))
+        .rounded_full()
+        .text_size(px(12.5))
         .whitespace_nowrap()
         .flex_shrink_0()
         .font_weight(FontWeight::MEDIUM)
-        .bg(if primary { p.accent } else { p.sidebar })
+        .bg(if primary { p.accent } else { p.subtle })
         .text_color(if primary { rgb(0xffffff) } else { p.text })
         .hover(move |e| e.bg(if primary { rgb(0x0066cf) } else { p.hover }))
         .active(move |e| e.opacity(0.72))
         .focus_visible(move |e| e.border_1().border_color(p.accent))
         .child(label)
+}
+pub(super) fn labeled_button(
+    id: impl Into<ElementId>,
+    name: &str,
+    label: String,
+    p: Palette,
+    primary: bool,
+) -> Stateful<Div> {
+    button(id, label, p, primary).flex_row_reverse().child(icon(
+        name,
+        if primary { rgb(0xffffff) } else { p.sub },
+        14.,
+    ))
 }
 pub(super) fn icon_button(
     id: impl Into<ElementId>,
@@ -245,7 +359,7 @@ pub(super) fn segment(
     change: impl Fn(usize, &mut App) + 'static,
 ) -> Div {
     let change = std::rc::Rc::new(change);
-    let mut group = row().p(px(3.)).rounded(px(10.)).bg(p.sidebar);
+    let mut group = row().p(px(3.)).rounded_full().bg(p.subtle);
     for (i, value) in values.into_iter().enumerate() {
         let action = change.clone();
         group = group.child(
@@ -257,15 +371,15 @@ pub(super) fn segment(
                 .tab_stop(true)
                 .h(px(26.))
                 .px(px(11.))
-                .rounded(px(8.))
+                .rounded_full()
                 .text_size(px(12.))
                 .justify_center()
                 .whitespace_nowrap()
                 .hover(move |v| v.bg(p.hover))
                 .focus_visible(move |v| v.border_1().border_color(p.accent))
                 .when(i == active, |v| {
-                    v.bg(p.surface)
-                        .text_color(p.accent)
+                    v.bg(p.elevated)
+                        .text_color(p.text)
                         .font_weight(FontWeight::SEMIBOLD)
                 })
                 .child(value)
@@ -287,13 +401,19 @@ pub(super) fn toggle(
         .aria_label(label)
         .tab_stop(true)
         .cursor_pointer()
-        .h(px(24.))
-        .w(px(43.))
+        .h(px(22.))
+        .w(px(40.))
         .px(px(3.))
         .rounded_full()
-        .bg(if on { p.accent } else { p.muted })
+        .bg(if on {
+            p.accent
+        } else if p.dark {
+            rgba(0xffffff33)
+        } else {
+            rgba(0x0000001f)
+        })
         .when(on, |v| v.justify_end())
-        .child(div().size(px(18.)).bg(rgb(0xffffff)).rounded_full())
+        .child(div().size(px(16.)).bg(rgb(0xffffff)).rounded_full())
         .hover(|v| v.opacity(0.85))
         .focus_visible(move |v| v.border_1().border_color(p.accent))
         .on_click(move |_, _, cx| change(!on, cx))
@@ -308,8 +428,10 @@ pub(super) fn stepper(
     let down = change.clone();
     row()
         .gap(px(6.))
-        .bg(p.sidebar)
-        .rounded(px(10.))
+        .bg(p.subtle)
+        .rounded_full()
+        .font_family("Cascadia Mono")
+        .text_size(px(11.))
         .child(
             icon_button((id, 0usize), "minus", "−", p, false)
                 .on_click(move |_, _, cx| down(-1, cx)),

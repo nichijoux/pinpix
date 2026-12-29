@@ -151,10 +151,10 @@ impl Render for Preview {
         col()
             .size_full()
             .p(px(10.))
-            .bg(p.surface)
+            .bg(p.toolbar)
             .border_1()
-            .border_color(p.line)
-            .rounded(px(16.))
+            .border_color(p.toolbar_line)
+            .rounded(px(18.))
             .gap(px(8.))
             .child(
                 row()
@@ -174,7 +174,7 @@ impl Render for Preview {
                     .flex_1()
                     .min_h_0()
                     .rounded(px(7.))
-                    .bg(p.bg)
+                    .bg(p.subtle)
                     .overflow_hidden()
                     .when_some(session.texture.clone(), |el, v| {
                         el.child(img(v).size_full().object_fit(ObjectFit::Contain))
@@ -211,6 +211,7 @@ impl Render for Controls {
             bar = bar.child(
                 button(key, t(cx, key), p, active)
                     .px(px(6.))
+                    .rounded(px(8.))
                     .h(px(28.))
                     .text_size(px(11.5))
                     .on_click(move |_, _, cx| send(cx, cmd)),

@@ -19,6 +19,8 @@ use std::{path::PathBuf, time::Duration};
 #[path = "../src/desktop/control_probe.rs"]
 #[allow(dead_code)]
 mod control_probe;
+#[path = "../src/desktop/icons.rs"]
+mod icons;
 #[path = "../src/desktop/probe.rs"]
 #[allow(dead_code)]
 mod probe;

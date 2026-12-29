@@ -149,12 +149,12 @@ enum Kind {
     Pin(WindowId),
     Options,
 }
+const SHADOW_PAD: f32 = 14.;
 struct Menu {
     scroll: ScrollHandle,
     focus: FocusHandle,
     items: Vec<Item>,
     selected: Option<usize>,
-    pad: f32,
     row: f32,
 }
 fn next(items: &[Item], selected: Option<usize>, up: bool) -> Option<usize> {
@@ -210,30 +210,30 @@ fn place(cursor: Pt, work: Rect, scale: f32, w: f32, h: f32, pad: f32) -> Rect {
 fn present(cx: &mut App, pos: Pt, items: Vec<Item>, kind: Kind) {
     let Some(m) = capture::at(pos) else { return };
     let mut work = if m.work.empty() { m.bounds } else { m.work };
-    let (w, row, pad, owner) = match kind {
+    let (w, row, owner) = match kind {
         Kind::Tray => {
             let area = work.grow(-((8. * m.scale).round() as i32));
             if !area.empty() {
                 work = area;
             }
-            (228., 28, 14., None)
+            (228., 28, None)
         }
-        Kind::Pin(id) => (216., 28, 14., Some(id)),
-        Kind::Options => (260., 31, 0., None),
+        Kind::Pin(id) => (216., 28, Some(id)),
+        Kind::Options => (260., 31, None),
     };
     let h = items
         .iter()
         .map(|i| if i.action.is_none() { 9 } else { row })
         .sum::<i32>()
         + 12;
-    let r = place(pos, work, m.scale, w, h as f32, pad);
+    let r = place(pos, work, m.scale, w, h as f32, SHADOW_PAD);
     let popup = &mut edit(cx).menu;
     let last = popup.window.take();
     popup.owner = owner;
     popup.generation += 1;
     let generation = popup.generation;
     close(last, cx);
-    open(popup_opts(r, true, pad > 0.), cx, move |w, cx| {
+    open(popup_opts(r, true, true), cx, move |w, cx| {
         let live = cx.has_global::<Desktop>() && state(cx).menu.generation == generation;
         let h = win::hwnd(w);
         if live {
@@ -258,7 +258,6 @@ fn present(cx: &mut App, pos: Pt, items: Vec<Item>, kind: Kind) {
                 focus,
                 items,
                 row: row as f32,
-                pad,
                 selected: None,
             }
         })
@@ -271,11 +270,12 @@ impl Render for Menu {
             .id("menu")
             .track_focus(&self.focus)
             .size_full()
-            .bg(p.surface)
+            .bg(p.toolbar)
             .border_1()
-            .border_color(p.line)
+            .border_color(p.toolbar_line)
             .p(px(5.))
-            .when(self.pad > 0., |d| d.shadow_lg().rounded(px(13.)))
+            .shadow_lg()
+            .rounded(px(16.))
             .on_mouse_down_out(|_, w, _| w.remove_window())
             .text_color(p.text)
             .text_size(px(12.))
@@ -330,7 +330,7 @@ impl Render for Menu {
                     .gap(px(9.))
                     .h(px(self.row))
                     .flex_shrink_0()
-                    .when(self.selected == Some(i), |v| v.bg(p.hover))
+                    .when(self.selected == Some(i), |v| v.bg(p.toolbar_hover))
                     .when(item.enabled, |v| {
                         v.cursor_pointer()
                             .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
@@ -361,7 +361,11 @@ impl Render for Menu {
                     ),
             );
         }
-        div().size_full().p(px(self.pad)).child(root)
+        div().size_full().p(px(SHADOW_PAD)).child(popover(
+            "menu-enter",
+            div().size_full().child(root),
+            -4.,
+        ))
     }
 }
 #[cfg(test)]

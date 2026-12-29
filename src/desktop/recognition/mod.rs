@@ -31,14 +31,6 @@ fn surface(p: Palette) -> Div {
         .text_color(p.text)
         .text_size(px(14.))
 }
-fn heading(name: &'static str, title: String, p: Palette) -> Div {
-    row()
-        .gap(px(9.))
-        .child(icon(name, p.accent, 20.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(15.))
-        .child(title)
-}
 fn badge(text: String, p: Palette) -> Div {
     div()
         .px(px(9.))
@@ -55,20 +47,26 @@ fn actions(field: &Entity<TextareaState>, labels: [&'static str; 2], p: Palette,
         let input = field.clone();
         let enabled = !field.read(cx).value().is_empty();
         buttons = buttons.child(
-            button(label, t(cx, label), p, i == 1)
-                .when(!enabled, |v| v.opacity(0.45))
-                .when(enabled, |v| {
-                    v.on_click(move |_, _, cx| {
-                        let value = input.read(cx).value();
-                        if !value.is_empty() {
-                            if i == 0 {
-                                pins::open_card(cx, Payload::Text(value.to_string()))
-                            } else {
-                                copy_text(cx, &value)
-                            }
+            labeled_button(
+                label,
+                if i == 0 { "pin" } else { "copy" },
+                t(cx, label),
+                p,
+                i == 1,
+            )
+            .when(!enabled, |v| v.opacity(0.45))
+            .when(enabled, |v| {
+                v.on_click(move |_, _, cx| {
+                    let value = input.read(cx).value();
+                    if !value.is_empty() {
+                        if i == 0 {
+                            pins::open_card(cx, Payload::Text(value.to_string()))
+                        } else {
+                            copy_text(cx, &value)
                         }
-                    })
-                }),
+                    }
+                })
+            }),
         )
     }
     buttons
@@ -148,7 +146,7 @@ impl Render for Results {
             .flex_1()
             .h_full()
             .min_w_0()
-            .rounded(px(12.))
+            .rounded(px(18.))
             .bg(p.surface);
         let right = if self.busy || !self.error.is_empty() {
             right
@@ -183,7 +181,7 @@ impl Render for Results {
             .child(
                 row()
                     .justify_between()
-                    .child(heading("scan-text", t(cx, "ocr.heading"), p))
+                    .child(tool_heading("scan-text", t(cx, "ocr.heading"), p))
                     .child(badge(t(cx, "ocr.privacy_badge"), p)),
             )
             .child(
@@ -195,7 +193,7 @@ impl Render for Results {
                         div()
                             .w(px(210.))
                             .h_full()
-                            .rounded(px(12.))
+                            .rounded(px(18.))
                             .overflow_hidden()
                             .p(px(6.))
                             .bg(p.surface)
@@ -211,11 +209,16 @@ impl Render for Results {
                 row()
                     .justify_between()
                     .child(
-                        button("translate", t(cx, "ov.ai_translate"), p, false)
-                            .child(icon("languages", p.accent, 15.))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                vision::show(cx, this.img.clone(), pinpix::ai::Vision::Translate)
-                            })),
+                        labeled_button(
+                            "translate",
+                            "languages",
+                            t(cx, "ov.ai_translate"),
+                            p,
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            vision::show(cx, this.img.clone(), pinpix::ai::Vision::Translate)
+                        })),
                     )
                     .child(actions(
                         &self.input,

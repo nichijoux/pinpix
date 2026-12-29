@@ -116,6 +116,36 @@ pub fn popup(h: HWND, r: Rect, interactive: bool, exclude: bool) -> Result<()> {
     }
     Ok(())
 }
+/// Let the desktop compositor draw the original frameless pin's shadow
+/// outside the screenshot. Keep the entire client area available for pixels.
+pub fn pin_shadow(h: HWND) -> Result<()> {
+    use windows::Win32::{Graphics::Dwm::*, UI::Controls::MARGINS};
+    unsafe {
+        let policy = DWMNCRP_ENABLED;
+        DwmSetWindowAttribute(
+            h,
+            DWMWA_NCRENDERING_POLICY,
+            std::ptr::from_ref(&policy).cast(),
+            size_of_val(&policy) as u32,
+        )?;
+        // Rounded DWM shadows are optional on versions before Windows 11.
+        let corner = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            h,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            std::ptr::from_ref(&corner).cast(),
+            size_of_val(&corner) as u32,
+        );
+        DwmExtendFrameIntoClientArea(
+            h,
+            &MARGINS {
+                cyTopHeight: 1,
+                ..Default::default()
+            },
+        )?;
+    }
+    Ok(())
+}
 pub fn opacity(h: HWND, alpha: u8, passthrough: bool) -> Result<()> {
     unsafe {
         let mut ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
@@ -143,6 +173,8 @@ pub fn trim() {
 /// GPUI's default Windows PlatformWindow has no start_window_move override.
 /// Post to the window pump to avoid running DefWindowProc's modal drag loop
 /// inside an event callback that still borrows the GPUI app.
+/// Send the move command directly. GPUI counts WM_NCLBUTTONDOWN as another
+/// click, which can turn the first few pixels of a drag into a double-click.
 pub fn drag(h: HWND) {
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     let p = super::capture::cursor();
@@ -151,8 +183,8 @@ pub fn drag(h: HWND) {
         let _ = ReleaseCapture();
         let _ = PostMessageW(
             Some(h),
-            WM_NCLBUTTONDOWN,
-            WPARAM(HTCAPTION as usize),
+            WM_SYSCOMMAND,
+            WPARAM((SC_MOVE | HTCAPTION) as usize),
             LPARAM(packed as isize),
         );
     }

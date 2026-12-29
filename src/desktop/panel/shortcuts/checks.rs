@@ -62,7 +62,7 @@ fn cancel_preview_release_clear_and_rebind_restore_pin() {
             cx.update(|cx| {
                 h.update(cx, |_, w, cx| {
                     assert!(panel.read(cx).recorder.is_none());
-                    probe::click(w, cx, 719., 239.);
+                    probe::click(w, cx, 719., 210.);
                     assert_eq!(panel.read(cx).recorder.as_ref().unwrap().index, 2);
                 })
                 .unwrap()
@@ -129,7 +129,7 @@ fn cancel_preview_release_clear_and_rebind_restore_pin() {
         start(cx);
         cx.update(|cx| {
             h.update(cx, |_, w, cx| {
-                probe::click(w, cx, 84., 157.);
+                probe::click(w, cx, 84., 124.);
             })
             .unwrap()
         });

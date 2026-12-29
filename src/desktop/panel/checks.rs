@@ -31,7 +31,7 @@ fn pages_inputs_and_recording() {
         probe::tick(cx).await;
         for i in [1, 2, 3, 4, 0, 2] {
             with_panel(cx, |_, w, cx| {
-                probe::click(w, cx, 84., 110. + i as f32 * 47.)
+                probe::click(w, cx, 84., 84. + i as f32 * 40.)
             });
             probe::until(cx, |cx| state(cx).tab == i).await;
             probe::tick(cx).await;
@@ -47,7 +47,7 @@ fn pages_inputs_and_recording() {
                 }
             });
         }
-        with_panel(cx, |_, w, cx| probe::click(w, cx, 719., 123.));
+        with_panel(cx, |_, w, cx| probe::click(w, cx, 719., 94.));
         probe::tick(cx).await;
         with_panel(cx, |p, w, cx| {
             assert!(p.read(cx).recorder.is_some());
@@ -60,7 +60,7 @@ fn pages_inputs_and_recording() {
             assert_eq!(s.ai.model, "test-model");
             assert_eq!(s.watermark_text, "联调 PinPix");
             assert!(panel.read(cx).recorder.is_none());
-            probe::click(w, cx, 719., 123.);
+            probe::click(w, cx, 719., 94.);
             edit(cx).settings.language = "en".into();
             edit(cx).settings.theme = "dark".into();
             apply_settings(cx);

@@ -81,7 +81,7 @@ fn isolated_windows() {
     settings.auto_check_updates = false;
     let (tx, rx) = async_channel::unbounded();
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::AllAssets)
+        .with_assets(crate::desktop::icons::Assets)
         .run(move |cx| {
             start(cx, paths, settings, rx, false).unwrap();
             assert!(cx.windows().is_empty());

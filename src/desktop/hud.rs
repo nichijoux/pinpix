@@ -127,9 +127,9 @@ pub(super) fn bar(p: Palette) -> Div {
         .px(px(8.))
         .gap(px(3.))
         .rounded(px(16.))
-        .bg(p.surface)
+        .bg(p.toolbar)
         .border_1()
-        .border_color(p.line)
+        .border_color(p.toolbar_line)
         .text_color(p.text)
         .text_size(px(12.))
 }

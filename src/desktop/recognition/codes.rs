@@ -136,7 +136,7 @@ impl Render for Codes {
         let view = surface(p).child(
             row()
                 .justify_between()
-                .child(heading("qr-code", t(cx, "barcode.heading"), p))
+                .child(tool_heading("qr-code", t(cx, "barcode.heading"), p))
                 .child(options),
         );
         if !self.generated {
@@ -189,11 +189,11 @@ impl Render for Codes {
                 .justify_center()
                 .gap(px(8.))
                 .child(
-                    button("pin", t(cx, "barcode.pin_image"), p, false)
+                    labeled_button("pin", "pin", t(cx, "barcode.pin_image"), p, false)
                         .on_click(cx.listener(|this, _, _, cx| this.use_image(true, cx))),
                 )
                 .child(
-                    button("copy", t(cx, "barcode.copy_qrcode"), p, true)
+                    labeled_button("copy", "copy", t(cx, "barcode.copy_qrcode"), p, true)
                         .on_click(cx.listener(|this, _, _, cx| this.use_image(false, cx))),
                 ),
         )
