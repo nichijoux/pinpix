@@ -2,6 +2,7 @@
 //! results. Native broadcasts and subsequent launches enter via queues.
 mod kit;
 mod menu;
+mod overlay;
 mod panel;
 #[cfg(test)]
 mod probe;
@@ -26,6 +27,7 @@ use pinpix::{
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 struct Desktop {
+    capture: overlay::Group,
     paths: Paths,
     settings: Settings,
     lang: Language,
@@ -109,13 +111,14 @@ pub fn start(
             log::error!("tray: {e}");
             tray_error = true;
         }
-        host.bind(&settings.hotkeys, &[5]);
+        host.bind(&settings.hotkeys, &[0, 5, 6]);
     }
     let logo = image::load_from_memory(include_bytes!("../../resources/icon.png"))?
         .thumbnail(96, 96)
         .into_rgba8();
     let lang = Language::resolve(&settings.language);
     cx.set_global(Desktop {
+        capture: Default::default(),
         paths,
         settings,
         lang,
@@ -140,7 +143,9 @@ pub fn start(
                 match event {
                     Signal::Open => panel::show(cx, 0),
                     Signal::Menu => menu::tray(cx),
+                    Signal::Shortcut(0) => overlay::start(cx),
                     Signal::Shortcut(5) => fullscreen(cx),
+                    Signal::Shortcut(6) => overlay::countdown(cx),
                     Signal::Recreate if state(cx).system_integration => {
                         if edit(cx).host.attach_tray().is_err() {
                             log::warn!("could not recreate tray icon")
@@ -167,6 +172,7 @@ pub fn start(
         if !cx.has_global::<Desktop>() {
             return;
         }
+        overlay::closed(cx, id);
         let s = edit(cx);
         if s.panel.is_some_and(|h| h.window_id() == id) {
             s.panel = None;
@@ -272,7 +278,7 @@ fn explore(path: &std::path::Path) {
 fn rebind(cx: &mut App) {
     let s = edit(cx);
     if s.system_integration {
-        s.host.bind(&s.settings.hotkeys, &[5]);
+        s.host.bind(&s.settings.hotkeys, &[0, 5, 6]);
     }
 }
 fn save(cx: &mut App) -> bool {

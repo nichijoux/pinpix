@@ -1,0 +1,410 @@
+#[cfg(test)]
+mod checks;
+mod delay;
+mod toolbar;
+mod view;
+use super::{kit::*, *};
+pub(super) use delay::start as countdown;
+use gpui_component::{
+    Root,
+    input::{Input, InputEvent, InputState},
+};
+use pinpix::{
+    canvas::{self as paint, Style, Tool},
+    editor::{self, Editor, Reply, Shape},
+    geometry::{Pt, Rect, pt},
+    native::{capture::Monitor, snapshot},
+    snap::Node,
+};
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Default)]
+pub(super) struct Group {
+    generation: u64,
+    active: bool,
+    windows: Vec<AnyWindowHandle>,
+    pub delay: Option<AnyWindowHandle>,
+    delay_id: u64,
+}
+impl Group {
+    fn begin(&mut self) -> Option<u64> {
+        if self.active {
+            return None;
+        }
+        self.active = true;
+        self.generation += 1;
+        Some(self.generation)
+    }
+    fn matches(&self, id: u64) -> bool {
+        self.active && self.generation == id
+    }
+}
+fn dismiss(cx: &mut App) {
+    let group = &mut edit(cx).capture;
+    group.active = false;
+    let windows = std::mem::take(&mut group.windows);
+    cx.defer(move |cx| {
+        for handle in windows {
+            close(Some(handle), cx)
+        }
+    });
+}
+pub(super) fn closed(cx: &mut App, id: WindowId) {
+    let group = &mut edit(cx).capture;
+    if group.delay.is_some_and(|w| w.window_id() == id) {
+        group.delay = None;
+        group.delay_id += 1;
+    }
+    if group.windows.iter().any(|h| h.window_id() == id) {
+        dismiss(cx)
+    }
+}
+
+struct Frozen {
+    monitor: Monitor,
+    rgba: Arc<RgbaImage>,
+    image: Arc<RenderImage>,
+}
+impl Frozen {
+    fn new(monitor: Monitor, rgba: RgbaImage) -> Self {
+        let image = render_image(rgba.clone());
+        Self {
+            monitor,
+            rgba: Arc::new(rgba),
+            image,
+        }
+    }
+}
+fn freeze() -> anyhow::Result<Vec<Frozen>> {
+    let monitors = capture::monitors();
+    anyhow::ensure!(!monitors.is_empty(), "no displays");
+    monitors
+        .into_iter()
+        .map(|m| {
+            let image = capture::capture_monitor(&m)?;
+            Ok(Frozen::new(m, image))
+        })
+        .collect()
+}
+pub(super) fn start(cx: &mut App) {
+    if !state(cx).system_integration {
+        return;
+    }
+    let Some(id) = edit(cx).capture.begin() else {
+        return;
+    };
+    let cursor = capture::cursor();
+    let nodes = snapshot::snapshot(cursor);
+    let frames = cx.background_spawn(async { freeze() });
+    cx.spawn(async move |cx| {
+        let result = frames.await;
+        cx.update(move |cx| {
+            if !cx.has_global::<Desktop>() || !state(cx).capture.matches(id) {
+                return;
+            }
+            match result {
+                Ok(frames) => present(cx, id, frames, nodes, cursor),
+                Err(e) => failed(cx, id, e),
+            }
+        });
+    })
+    .detach();
+}
+fn failed(cx: &mut App, id: u64, e: anyhow::Error) {
+    if !cx.has_global::<Desktop>() || !state(cx).capture.matches(id) {
+        return;
+    }
+    dismiss(cx);
+    log::warn!("capture window: {e}");
+    toast::show(cx, t(cx, "toast.capture_failed"));
+}
+struct Focus {
+    active: Cell<usize>,
+    locked: Cell<bool>,
+}
+fn preferred(frames: &[Frozen], cursor: Pt) -> usize {
+    frames
+        .iter()
+        .position(|f| f.monitor.bounds.contains(cursor))
+        .or_else(|| frames.iter().position(|f| f.monitor.primary))
+        .unwrap_or_default()
+}
+fn present(cx: &mut App, id: u64, mut frames: Vec<Frozen>, nodes: Vec<Node>, cursor: Pt) {
+    let index = preferred(&frames, cursor);
+    let desk = Rc::new(Focus {
+        active: Cell::new(index),
+        locked: Cell::new(false),
+    });
+    let nodes = Rc::new(nodes);
+    // Open the active capture last so the other monitors never steal focus.
+    let mut frames = frames.drain(..).enumerate().collect::<Vec<_>>();
+    frames.sort_by_key(|(i, _)| *i == index);
+    for (i, frame) in frames {
+        let r = frame.monitor.bounds;
+        let (desk, nodes) = (desk.clone(), nodes.clone());
+        let task = cx.open_window(popup_opts(r, i == index, false), move |w, cx| {
+            let mut editor = Editor::new(r);
+            editor.snap_at(&nodes, cursor - r.start());
+            let hwnd = win::hwnd(w);
+            if !state(cx).capture.matches(id) {
+                w.remove_window()
+            } else if let Err(e) = win::popup(hwnd, r, true, true).and_then(|_| {
+                anyhow::ensure!(win::client(hwnd)? == r, "incorrect client placement");
+                Ok(())
+            }) {
+                w.remove_window();
+                failed(cx, id, e);
+            } else {
+                edit(cx).capture.windows.push(w.window_handle());
+                if i == index {
+                    win::foreground(hwnd);
+                }
+            }
+            let view = cx.new(|cx| {
+                let focus = cx.focus_handle();
+                focus.focus(w, cx);
+                cx.on_release(|this: &mut Overlay, cx| {
+                    cx.drop_image(this.frame.image.clone(), None);
+                    if let Some((_, image)) = this.preview.take() {
+                        cx.drop_image(image, None);
+                    }
+                })
+                .detach();
+                Overlay {
+                    id,
+                    i,
+                    frame,
+                    desk,
+                    nodes,
+                    editor,
+                    focus,
+                    text: None,
+                    more: false,
+                    preview: None,
+                    rendering: false,
+                    rendered: 0,
+                }
+            });
+            cx.new(|cx| Root::new(view, w, cx))
+        });
+        cx.spawn(async move |cx| {
+            if let Err(e) = task.await {
+                cx.update(|cx| failed(cx, id, e));
+            }
+        })
+        .detach();
+    }
+}
+
+struct Overlay {
+    id: u64,
+    i: usize,
+    desk: Rc<Focus>,
+    frame: Frozen,
+    nodes: Rc<Vec<Node>>,
+    editor: Editor,
+    focus: FocusHandle,
+    text: Option<Entity<InputState>>,
+    more: bool,
+    preview: Option<(Rect, Arc<RenderImage>)>,
+    rendering: bool,
+    rendered: u64,
+}
+impl Overlay {
+    fn active(&self) -> bool {
+        self.desk.active.get() == self.i
+    }
+    fn activate(&self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !state(cx).capture.matches(self.id) {
+            return false;
+        }
+        if self.active() {
+            return true;
+        }
+        if self.desk.locked.get() {
+            return false;
+        }
+        self.desk.active.set(self.i);
+        self.focus.focus(w, cx);
+        win::foreground(win::hwnd(w));
+        cx.refresh_windows();
+        true
+    }
+    fn at(&self, p: Point<Pixels>, w: &Window) -> Pt {
+        Pt::from_dip(p.x.into(), p.y.into(), w.scale_factor())
+    }
+    fn color(&self) -> String {
+        paint::color_forms(editor::pixel(&self.frame.rgba, self.editor.cursor))
+            [self.editor.color_mode]
+            .clone()
+    }
+    fn commit_text(&mut self, accept: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.text.take() {
+            let value = input.read(cx).value();
+            self.editor
+                .commit_text(if accept { value.as_ref() } else { "" });
+            self.focus.focus(w, cx);
+            cx.notify();
+        }
+    }
+    fn respond(&mut self, reply: Reply, w: &mut Window, cx: &mut Context<Self>) {
+        self.desk.locked.set(self.editor.locked());
+        match reply {
+            Reply::Copy => self.copy(cx),
+            Reply::Cancel => dismiss(cx),
+            Reply::Color => {
+                let color = self.color();
+                dismiss(cx);
+                if state(cx).system_integration
+                    && let Err(e) = clipboard::write_text(state(cx).host.hwnd, &color)
+                {
+                    toast::show(cx, e.to_string());
+                } else {
+                    let msg = lang(cx).format("toast.copied_color", &[&color]);
+                    toast::show(cx, msg);
+                }
+            }
+            Reply::Text => {
+                let input = cx.new(|cx| InputState::new(w, cx));
+                cx.subscribe_in(&input, w, |this, _, e: &InputEvent, w, cx| {
+                    if matches!(e, InputEvent::PressEnter { .. }) {
+                        this.commit_text(true, w, cx)
+                    }
+                })
+                .detach();
+                input.update(cx, |field, cx| field.focus(w, cx));
+                self.text = Some(input);
+            }
+            Reply::Selected | Reply::Stay => (),
+        }
+        cx.notify();
+    }
+    fn finished(&self, cx: &App) -> RgbaImage {
+        let base = self.editor.pixels(&self.frame.rgba);
+        let s = &state(cx).settings;
+        let style = Style {
+            corner_radius: s.corner_radius,
+            shadow_size: s.shadow_size,
+            ..Default::default()
+        };
+        if self.editor.annotations.is_empty() && style.plain() {
+            return base;
+        }
+        paint::render(&base, &self.editor.annotations, &style)
+    }
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        if !state(cx).capture.matches(self.id) {
+            return;
+        }
+        let image = self.finished(cx);
+        let title = t(cx, "home.capture_rect");
+        dismiss(cx);
+        copy_image(cx, Arc::new(image), Some(title));
+    }
+    fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.active() || !state(cx).capture.matches(self.id) {
+            return;
+        }
+        let k = e.keystroke.key.as_str();
+        if self.text.is_some() {
+            if k == "escape" {
+                self.commit_text(false, w, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let m = e.keystroke.modifiers;
+        if m.alt || m.platform {
+            return;
+        }
+        let reply = self.editor.key(&self.nodes, k, m.control, m.shift);
+        self.respond(reply, w, cx);
+        cx.stop_propagation();
+        w.prevent_default();
+    }
+    fn down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.activate(w, cx) {
+            return;
+        }
+        let p = self.at(e.position, w);
+        self.more = false;
+        let left = e.button == MouseButton::Left;
+        self.commit_text(left, w, cx);
+        self.focus.focus(w, cx);
+        let reply = if left {
+            self.editor
+                .press(&self.nodes, p, e.click_count >= 2, w.scale_factor())
+        } else {
+            self.editor.right(&self.nodes, p)
+        };
+        self.respond(reply, w, cx)
+    }
+    fn motion(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.activate(w, cx) {
+            return;
+        }
+        let p = self.at(e.position, w);
+        if self.editor.dragging() && e.pressed_button.is_none() {
+            self.editor.release(p, true);
+            self.desk.locked.set(self.editor.locked());
+        }
+        self.editor.motion(&self.nodes, p);
+        if !self.editor.selected || self.editor.dragging() || self.editor.current.is_some() {
+            cx.notify()
+        }
+    }
+    fn up(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.active() || !self.editor.dragging() {
+            return;
+        }
+        let reply = self.editor.release(self.at(e.position, w), false);
+        self.respond(reply, w, cx)
+    }
+    // At most one compositor job per screen. New motion invalidates a
+    // revision rather than queueing another full-frame allocation.
+    fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+        let rev = self.editor.revision;
+        if self.rendered == rev || self.rendering {
+            return;
+        }
+        let mut marks = self.editor.annotations.clone();
+        if let Some(current) = &self.editor.current
+            && current.kind != Tool::Ruler
+        {
+            let mut a = current.clone();
+            if a.kind == Tool::Polyline {
+                a.points
+                    .push((self.editor.cursor - self.editor.region.start()).into());
+            }
+            marks.push(a)
+        }
+        if marks.is_empty() || !self.editor.selected {
+            self.rendered = rev;
+            if let Some((_, old)) = self.preview.take() {
+                cx.drop_image(old, None)
+            }
+            return;
+        }
+        let area = self.editor.region;
+        let frozen = self.frame.rgba.clone();
+        self.rendering = true;
+        let task = cx.background_spawn(async move {
+            let base = paint::crop(&frozen, area);
+            render_image(paint::render(&base, &marks, &Style::default()))
+        });
+        cx.spawn(async move |this, cx| {
+            let image = task.await;
+            let _ = this.update(cx, |view, cx| {
+                view.rendering = false;
+                if area == view.editor.region && view.editor.selected {
+                    if let Some((_, old)) = view.preview.replace((area, image)) {
+                        cx.drop_image(old, None);
+                    }
+                }
+                view.rendered = rev;
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+}

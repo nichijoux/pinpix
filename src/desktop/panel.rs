@@ -201,34 +201,48 @@ impl Panel {
     fn home(&mut self, p: Palette, cx: &mut Context<Self>) -> Div {
         let s = state(cx);
         let history = s.history.entries().clone();
-        let capture = row()
-            .id("fullscreen")
-            .role(Role::Button)
-            .tab_stop(true)
-            .aria_label(t(cx, "home.fullscreen"))
-            .cursor_pointer()
-            .bg(p.surface)
-            .rounded(px(18.))
-            .p(px(22.))
-            .gap(px(15.))
-            .hover(move |e| e.bg(p.soft))
-            .child(icon("monitor", p.accent, 26.))
-            .child(
-                div()
-                    .flex_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(t(cx, "home.fullscreen")),
-            )
-            .child(
-                div()
-                    .text_color(p.muted)
-                    .text_size(px(12.))
-                    .child(s.settings.hotkeys.fullscreen.clone()),
-            )
-            .on_click(|_, w, cx| {
-                w.remove_window();
-                fullscreen(cx)
-            });
+        let l = lang(cx);
+        let mut capture = col().gap(px(12.));
+        for (i, ico, title) in [
+            (0, "scan", l.t("home.capture_rect")),
+            (5, "monitor", l.t("home.fullscreen")),
+            (
+                6,
+                "timer",
+                l.format("home.delay_capture", &[&s.settings.delay_seconds]),
+            ),
+        ] {
+            let shortcut = s.settings.hotkeys.entries()[i].to_string();
+            capture = capture.child(
+                row()
+                    .id(("capture", i))
+                    .role(Role::Button)
+                    .tab_stop(true)
+                    .aria_label(title.clone())
+                    .cursor_pointer()
+                    .bg(p.surface)
+                    .rounded(px(18.))
+                    .p(px(22.))
+                    .gap(px(15.))
+                    .hover(move |e| e.bg(p.soft))
+                    .child(icon(ico, p.accent, 24.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(div().text_color(p.muted).text_size(px(12.)).child(shortcut))
+                    .on_click(move |_, w, cx| {
+                        w.remove_window();
+                        after(cx, 120, move |cx| match i {
+                            0 => overlay::start(cx),
+                            5 => fullscreen(cx),
+                            _ => overlay::countdown(cx),
+                        });
+                    }),
+            );
+        }
         self.thumbs
             .retain(|id, _| history.iter().any(|e| e.id == *id));
         let mut list = col().gap(px(12.)).child(capture).child(

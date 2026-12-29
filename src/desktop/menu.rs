@@ -52,8 +52,15 @@ impl Item {
 pub(super) fn tray(cx: &mut App) {
     let s = state(cx);
     let items = vec![
+        Item::new(t(cx, "tray.capture"), "scan", overlay::start).hint(&s.settings.hotkeys.capture),
         Item::new(t(cx, "tray.fullscreen"), "monitor", fullscreen)
             .hint(&s.settings.hotkeys.fullscreen),
+        Item::new(
+            lang(cx).format("tray.delay", &[&s.settings.delay_seconds]),
+            "timer",
+            overlay::countdown,
+        )
+        .hint(&s.settings.hotkeys.delay_capture),
         Item::line(),
         Item::new(t(cx, "tray.open_panel"), "layout-grid", |cx| {
             panel::show(cx, 0)
