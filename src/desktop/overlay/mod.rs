@@ -6,6 +6,8 @@ mod displays;
 #[cfg(all(test, feature = "performance-test"))]
 mod timing;
 mod toolbar;
+#[cfg(test)]
+mod typing;
 mod view;
 use super::{kit::*, *};
 pub(super) use delay::start as countdown;
@@ -248,13 +250,14 @@ fn present(cx: &mut App, id: u64, mut frames: Vec<Frozen>, nodes: Vec<Node>, cur
             let view = cx.new(|cx| {
                 let focus = cx.focus_handle();
                 focus.focus(w, cx);
-                let mut visible_controls = (false, false, false, Tool::None);
+                let mut visible_controls = (false, false, false, Tool::None, None);
                 cx.observe_in(&cx.entity(), w, move |this: &mut Overlay, _, w, cx| {
                     let controls = (
                         this.editor.selected,
                         this.more,
                         this.ai_open,
                         this.editor.tool,
+                        this.text.as_ref().map(Entity::entity_id),
                     );
                     if controls != visible_controls {
                         visible_controls = controls;
@@ -351,6 +354,9 @@ impl Overlay {
             self.editor
                 .commit_text(if accept { value.as_ref() } else { "" });
             self.focus.focus(w, cx);
+            // The field disappears before it can render a blur. Querying
+            // the component registry evicts the stale strong reference.
+            let _ = gpui_component::WindowExt::focused_input(w, cx);
             cx.notify();
         }
     }
@@ -375,6 +381,9 @@ impl Overlay {
                 }
             }
             Reply::Text => {
+                // The parent tracks focus for capture shortcuts. Suppress
+                // its default mouse-down focus transfer after this handler.
+                w.prevent_default();
                 let input = cx.new(|cx| InputState::new(w, cx));
                 cx.subscribe_in(&input, w, |this, _, e: &InputEvent, w, cx| {
                     if matches!(e, InputEvent::PressEnter { .. }) {
