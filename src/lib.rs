@@ -3,6 +3,7 @@ pub mod ai;
 pub mod barcode;
 pub mod canvas;
 pub mod diagnostics;
+pub mod documents;
 pub mod editor;
 pub mod export;
 pub mod geometry;
