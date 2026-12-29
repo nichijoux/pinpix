@@ -110,6 +110,26 @@ pub fn tone_pixel(channels: [u16; 3], white: f64) -> [u8; 4] {
     });
     [r, g, b, 255]
 }
+fn tone_rows<'a>(
+    width: u32,
+    height: u32,
+    white: f64,
+    mut rows: impl Iterator<Item = &'a [u16]>,
+) -> Result<RgbaImage> {
+    ensure!(width > 0 && height > 0, "empty HDR frame");
+    let mut img = RgbaImage::new(width, height);
+    for row in img.rows_mut() {
+        let words = rows
+            .next()
+            .and_then(|s| s.get(..width as usize * 4))
+            .ok_or_else(|| anyhow!("short HDR frame"))?;
+        for (pixel, p) in row.zip(words.chunks_exact(4)) {
+            *pixel = Rgba(tone_pixel([p[0], p[1], p[2]], white));
+        }
+    }
+    Ok(img)
+}
+
 struct Frame<'a>(&'a IDXGIOutputDuplication);
 impl Drop for Frame<'_> {
     fn drop(&mut self) {
@@ -184,18 +204,23 @@ fn duplicate(
         context.Map(&stage, 0, D3D11_MAP_READ, 0, Some(&mut data))?;
         let _map = Mapping(&context, &stage);
         ensure!(
-            data.RowPitch >= w * 8 && !data.pData.is_null(),
+            data.RowPitch as usize >= w as usize * 8
+                && !data.pData.is_null()
+                && data.pData.cast::<u16>().is_aligned()
+                && data.RowPitch.is_multiple_of(2),
             "invalid HDR row"
         );
-        let mut img = RgbaImage::new(w, h);
-        for (y, row) in img.rows_mut().enumerate() {
-            let src = data.pData.cast::<u8>().add(y * data.RowPitch as usize);
-            let words = std::slice::from_raw_parts(src.cast::<u16>(), w as usize * 4);
-            for (pixel, p) in row.zip(words.chunks_exact(4)) {
-                *pixel = Rgba(tone_pixel([p[0], p[1], p[2]], white));
-            }
-        }
-        Ok(img)
+        // The mapped texture stays pinned until tone_rows returns. Never
+        // include driver padding (which need not be initialized) in a slice.
+        tone_rows(
+            w,
+            h,
+            white,
+            (0..h as usize).map(|y| {
+                let src = data.pData.cast::<u8>().add(y * data.RowPitch as usize);
+                std::slice::from_raw_parts(src.cast::<u16>(), w as usize * 4)
+            }),
+        )
     }
 }
 fn acquire(m: &Monitor, white: f64) -> Result<RgbaImage> {
@@ -227,6 +252,8 @@ pub(super) fn frame(m: &Monitor) -> Option<RgbaImage> {
         }
     }
 }
+#[cfg(test)]
+mod contract;
 #[cfg(test)]
 mod tests {
     use super::*;

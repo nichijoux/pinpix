@@ -175,7 +175,7 @@ P173	internal/updater/updater_test.go	TestDownloadAssetUsesSelectedDirectory	upd
 P174	internal/updater/updater_test.go	TestDownloadAssetRejectsPathTraversal	update::checks::invalid_names_and_interrupted_transfer	本地HTTP	文件名不得越界
 P175	internal/updater/updater_test.go	TestDownloadAssetCleansInterruptedTransfer	update::checks::invalid_names_and_interrupted_transfer	本地HTTP	移除未完成下载
 P176	internal/winapi/capture_behavior_test.go	TestSnapLeafPaneAndNativeMinimum	snap::tests::occlusion_child_order_and_leaf_panes	逻辑	原生与无句柄节点命中
-P177	internal/winapi/capture_behavior_test.go	TestHDRWhiteLevelAndHighlightRollOff	native::hdr::tests::fp16_white_point_and_rolloff	像素	FP16合成通道和白点回退
+P177	internal/winapi/capture_behavior_test.go	TestHDRWhiteLevelAndHighlightRollOff	native::hdr::tests::fp16_white_point_and_rolloff,native::hdr::contract::exact_white_level_boundaries_channels_pitch_and_short_rows	像素	FP16通道、白点、行距与截断输入
 P178	internal/winapi/grabber_windows_test.go	TestGDIGrabberCopiesSyntheticDIBAndCloses	native::capture::tests::gdi_copy_memory_dc_and_reuse	GDI	内存DC、BGRA方向和复用
 P179	internal/winapi/media_behavior_windows_test.go	TestWindowsOCRPreparationAndSpacing	ocr::system::legacy_sizes_and_ink,ocr::system::tests::priority_and_padding,windows_ocr_both_polarities	WinRT	背景、缩放、补边和中英文本
 P180	internal/winapi/media_behavior_windows_test.go	TestMP4InputChecksBeforeOpeningOutput	record::mp4::checks::mp4_validation_precedes_output	MF	输入验证在创建输出前
