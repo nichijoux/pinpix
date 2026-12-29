@@ -89,6 +89,16 @@ impl Clip {
             return Ok(Vec::new());
         }
         let mut bytes = Vec::new();
+        if format == Format::WebP
+            && let Some(first) = self.borrowed(0)
+        {
+            if self.len() == 1 {
+                return webp::still(first);
+            }
+            // Most captures are opaque. Reserve for the initial frame and
+            // small replacement frames without retaining the full sequence.
+            bytes.reserve((first.len() / 4 * 3 + 2048).min(16 << 20));
+        }
         if let Some(n) = self.write(&mut bytes, format)? {
             bytes[4..8].copy_from_slice(&n.to_le_bytes());
         }

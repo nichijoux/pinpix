@@ -134,14 +134,24 @@ impl Canvas {
             data: &self.data[top * self.stride..],
         }
     }
-    fn resize(&mut self, dir: Direction, size: usize) {
+    fn resize(&mut self, dir: Direction, size: usize, previous: &mut Option<RgbaImage>) {
+        // Initially the canvas also serves as the previous viewport. On
+        // the first growth keep its allocation for the next accepted frame.
+        let old_size = (self.width as u32, self.height as u32);
+        let mut saved = None;
         match dir {
             Direction::Vertical => {
                 let cap = self.data.capacity() / self.stride;
                 let needed = size * self.stride;
                 if size > cap {
                     let reserve = size.max(cap * 2).min(LIMIT) * self.stride;
-                    self.data.reserve_exact(reserve - self.data.len());
+                    if previous.is_none() {
+                        let mut next = Vec::with_capacity(reserve);
+                        next.extend_from_slice(&self.data);
+                        saved = Some(std::mem::replace(&mut self.data, next));
+                    } else {
+                        self.data.reserve_exact(reserve - self.data.len());
+                    }
                 }
                 self.data.resize(needed, 0);
                 if size < cap / 3 {
@@ -166,10 +176,16 @@ impl Canvas {
                         dst[..copy].copy_from_slice(&src[..copy]);
                     }
                     self.stride = new;
-                    self.data = out;
+                    let old = std::mem::replace(&mut self.data, out);
+                    if previous.is_none() {
+                        saved = Some(old);
+                    }
                 }
                 self.width = size;
             }
+        }
+        if let Some(bytes) = saved {
+            *previous = RgbaImage::from_raw(old_size.0, old_size.1, bytes);
         }
     }
 }
@@ -263,7 +279,7 @@ impl Stitcher {
             };
             let size = axis.saturating_sub(delta.unsigned_abs() as usize).max(min);
             if self.auto_crop && size < axis {
-                canvas.resize(dir, size);
+                canvas.resize(dir, size, &mut self.previous);
                 change.auto_cropped = true;
                 change.delta_px = delta;
             } else if dir == Direction::Horizontal {
@@ -280,7 +296,7 @@ impl Stitcher {
                     if height > LIMIT {
                         return change;
                     }
-                    canvas.resize(dir, height);
+                    canvas.resize(dir, height, &mut self.previous);
                     let strip = View {
                         height: h - from,
                         data: &cur.data[from * cur.stride..],
@@ -293,7 +309,7 @@ impl Stitcher {
                     if x + shift > LIMIT {
                         return change;
                     }
-                    canvas.resize(dir, x + shift);
+                    canvas.resize(dir, x + shift, &mut self.previous);
                     for (y, row) in canvas.data.chunks_exact_mut(canvas.stride).enumerate() {
                         row[x * 4..(x + shift) * 4].copy_from_slice(&cur.row(y)[(w - shift) * 4..])
                     }

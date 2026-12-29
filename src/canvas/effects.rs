@@ -210,8 +210,7 @@ pub fn erase(img: &mut RgbaImage, a: &Annotation) {
         return;
     }
     let average = total.map(|v| v as f64 / count as f64);
-    let mut grid = Vec::new();
-    for y in 0..h {
+    let band = |spans: &[Span], y: usize| {
         let (above, cur, below) = (
             spans[y.saturating_sub(1)],
             spans[y],
@@ -219,8 +218,14 @@ pub fn erase(img: &mut RgbaImage, a: &Annotation) {
         );
         let left = cur.left.saturating_sub(1).min(above.left).min(below.left);
         let right = (cur.right + 1).max(above.right).max(below.right).min(w);
-        spans[y].offset = grid.len().wrapping_sub(left);
-        for x in left..right {
+        left..right
+    };
+    let slots = (0..h).map(|y| band(&spans, y).len()).sum();
+    let mut grid = Vec::with_capacity(slots);
+    for y in 0..h {
+        let range = band(&spans, y);
+        spans[y].offset = grid.len().wrapping_sub(range.start);
+        for x in range {
             let p = base + y * stride + x * 4;
             grid.push(if mask[y * w + x] {
                 average

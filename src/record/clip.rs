@@ -96,6 +96,12 @@ impl Clip {
         Reader::default().read(self, i, &mut img)?;
         Ok(img)
     }
+    pub(super) fn borrowed(&self, i: usize) -> Option<&RgbaImage> {
+        match self.blocks.get(i)? {
+            Block::Raw(pixels) => Some(pixels),
+            _ => None,
+        }
+    }
     pub fn close(&mut self) {
         self.blocks = Vec::new()
     }

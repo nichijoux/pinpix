@@ -180,6 +180,10 @@ pub(super) fn write(c: &Clip, out: &mut Stream) -> Result<()> {
     let mut last = RgbaImage::new(0, 0);
     let mut reader = Reader::default();
     if c.len() == 1 {
+        if let Some(img) = c.borrowed(0) {
+            out.put(&still(img)?)?;
+            return Ok(());
+        }
         reader.read(c, 0, &mut current)?;
         out.put(&still(&current)?)?;
         return Ok(());
@@ -196,9 +200,18 @@ pub(super) fn write(c: &Clip, out: &mut Stream) -> Result<()> {
     out.put(&header)?;
     let fps = if c.fps() == 0 { 12 } else { c.fps() };
     let mut encoded = Vec::new();
+    let mut original = None;
     for i in 0..c.len() {
         let rect = if c.repeated(i) {
             Crop::DOT
+        } else if let Some(pixels) = c.borrowed(i) {
+            ensure!(
+                pixels.dimensions() == c.dimensions(),
+                "record: invalid frame {i}"
+            );
+            let rect = original.map_or(canvas, |prev| changes(prev, pixels));
+            original = Some(pixels);
+            rect
         } else {
             reader.read(c, i, &mut current)?;
             let rect = if i == 0 {
@@ -210,7 +223,7 @@ pub(super) fn write(c: &Clip, out: &mut Stream) -> Result<()> {
             rect
         };
         encoded.clear();
-        lossless(&mut encoded, &last, rect);
+        lossless(&mut encoded, original.unwrap_or(&last), rect);
         let len = encoded.len() as u32;
         let size = 24 + len + (len & 1);
         ensure!(
