@@ -15,6 +15,7 @@ mod scroll;
 #[cfg(test)]
 mod tests;
 mod toast;
+mod updates;
 mod vision;
 
 use gpui::{prelude::*, *};
@@ -34,6 +35,7 @@ use pinpix::{
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 struct Desktop {
+    updates: updates::State,
     recording: Option<recording::Session>,
     scroll: Option<scroll::Session>,
     models: pinpix::ai::Catalog,
@@ -130,6 +132,7 @@ pub fn start(
         .into_rgba8();
     let lang = Language::resolve(&settings.language);
     cx.set_global(Desktop {
+        updates: Default::default(),
         recording: None,
         scroll: None,
         models: Default::default(),
@@ -151,6 +154,7 @@ pub fn start(
         logo: kit::render_image(logo),
     });
     kit::apply_theme(cx);
+    updates::schedule(cx);
     cx.spawn(async move |cx| {
         while let Ok(event) = rx.recv().await {
             cx.update(|cx| {

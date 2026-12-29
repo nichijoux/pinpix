@@ -463,13 +463,17 @@ impl Panel {
                     ),
             )
             .child(section(l.t("about.section_update"), p))
-            .child(card(p).child(switch(
-                "about.auto_check",
-                s.settings.auto_check_updates,
-                p,
-                cx,
-                |s, b| s.auto_check_updates = b,
-            )))
+            .child(
+                card(p)
+                    .child(switch(
+                        "about.auto_check",
+                        s.settings.auto_check_updates,
+                        p,
+                        cx,
+                        |s, b| s.auto_check_updates = b,
+                    ))
+                    .child(updates::status(cx, p)),
+            )
             .child(section(l.t("about.section_data"), p))
             .child(card(p).child(setting(l.t("about.config_dir"), cfg, copy, p)))
     }

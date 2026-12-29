@@ -98,6 +98,15 @@ pub(super) fn tray(cx: &mut App) {
         Item::new(t(cx, "tray.preferences"), "settings", |cx| {
             panel::show(cx, 1)
         }),
+        Item::new(
+            s.updates.tray_label(s.lang),
+            if s.updates.newer {
+                "download"
+            } else {
+                "refresh-cw"
+            },
+            updates::from_tray,
+        ),
         Item::line(),
         Item::new(t(cx, "tray.quit"), "power", |cx| cx.quit()).danger(),
     ]);
