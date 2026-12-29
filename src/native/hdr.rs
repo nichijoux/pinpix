@@ -144,65 +144,77 @@ impl Drop for Mapping<'_> {
         unsafe { self.0.Unmap(self.1, 0) }
     }
 }
-fn duplicate(
-    adapter: IDXGIAdapter,
-    output: IDXGIOutput5,
-    m: &Monitor,
-    white: f64,
-) -> Result<RgbaImage> {
-    unsafe {
+const HDR_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+
+/// One staging texture per capture. The duplication frame is released
+/// immediately after CopyResource. Only the final copy needs a CPU map.
+struct Readback {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    size: (u32, u32),
+    staging: Option<ID3D11Texture2D>,
+}
+impl Readback {
+    fn new(adapter: &IDXGIAdapter, size: (u32, u32)) -> Result<Self> {
         let (mut device, mut immediate) = (None, None);
-        D3D11CreateDevice(
-            &adapter,
-            D3D_DRIVER_TYPE_UNKNOWN,
-            Default::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            None,
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut immediate),
-        )?;
-        let device = device.ok_or_else(|| anyhow!("D3D11 device"))?;
-        let context = immediate.ok_or_else(|| anyhow!("D3D11 context"))?;
-        let format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        let dup = output.DuplicateOutput1(&device, 0, &[format])?;
-        let mut staging: Option<ID3D11Texture2D> = None;
-        let (w, h) = (m.bounds.w() as u32, m.bounds.h() as u32);
-        for timeout in [80, 25, 25] {
-            let mut res = None;
-            match dup.AcquireNextFrame(timeout, &mut Default::default(), &mut res) {
-                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT && staging.is_none() => continue,
-                Err(_) if staging.is_some() => break,
-                Err(e) => return Err(e.into()),
-                Ok(()) => (),
-            }
-            let _frame = Frame(&dup);
-            let tex: ID3D11Texture2D = res.ok_or_else(|| anyhow!("no desktop resource"))?.cast()?;
-            let mut desc = D3D11_TEXTURE2D_DESC::default();
-            tex.GetDesc(&mut desc);
-            ensure!(
-                desc.Format == format && (desc.Width, desc.Height) == (w, h),
-                "unexpected HDR surface"
-            );
-            if staging.is_none() {
-                desc.BindFlags = 0;
-                desc.MiscFlags = 0;
-                desc.Usage = D3D11_USAGE_STAGING;
-                desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-                device.CreateTexture2D(&desc, None, Some(&mut staging))?;
-            }
-            context.CopyResource(
-                staging
-                    .as_ref()
-                    .ok_or_else(|| anyhow!("no staging surface"))?,
-                &tex,
-            );
+        unsafe {
+            D3D11CreateDevice(
+                adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                Default::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut immediate),
+            )?;
         }
-        let stage = staging.ok_or_else(|| anyhow!("HDR capture timed out"))?;
+        Ok(Self {
+            device: device.ok_or_else(|| anyhow!("D3D11 device"))?,
+            context: immediate.ok_or_else(|| anyhow!("D3D11 context"))?,
+            size,
+            staging: None,
+        })
+    }
+
+    fn copy(&mut self, texture: &ID3D11Texture2D) -> Result<()> {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { texture.GetDesc(&mut desc) };
+        ensure!(
+            desc.Format == HDR_FORMAT && (desc.Width, desc.Height) == self.size,
+            "unexpected HDR surface"
+        );
+        if self.staging.is_none() {
+            desc.BindFlags = 0;
+            desc.MiscFlags = 0;
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            unsafe {
+                self.device
+                    .CreateTexture2D(&desc, None, Some(&mut self.staging))?
+            };
+        }
+        let stage = self
+            .staging
+            .as_ref()
+            .ok_or_else(|| anyhow!("no staging surface"))?;
+        unsafe { self.context.CopyResource(stage, texture) };
+        Ok(())
+    }
+
+    fn image(&self, white: f64) -> Result<RgbaImage> {
+        let stage = self
+            .staging
+            .as_ref()
+            .ok_or_else(|| anyhow!("HDR capture timed out"))?;
         let mut data = D3D11_MAPPED_SUBRESOURCE::default();
-        context.Map(&stage, 0, D3D11_MAP_READ, 0, Some(&mut data))?;
-        let _map = Mapping(&context, &stage);
+        unsafe {
+            self.context
+                .Map(stage, 0, D3D11_MAP_READ, 0, Some(&mut data))?
+        };
+        let _map = Mapping(&self.context, stage);
+        let (w, h) = self.size;
         ensure!(
             data.RowPitch as usize >= w as usize * 8
                 && !data.pData.is_null()
@@ -216,13 +228,40 @@ fn duplicate(
             w,
             h,
             white,
-            (0..h as usize).map(|y| {
+            (0..h as usize).map(|y| unsafe {
                 let src = data.pData.cast::<u8>().add(y * data.RowPitch as usize);
                 std::slice::from_raw_parts(src.cast::<u16>(), w as usize * 4)
             }),
         )
     }
 }
+
+fn duplicate(
+    adapter: IDXGIAdapter,
+    output: IDXGIOutput5,
+    m: &Monitor,
+    white: f64,
+) -> Result<RgbaImage> {
+    let mut readback = Readback::new(&adapter, (m.bounds.w() as u32, m.bounds.h() as u32))?;
+    let dup = unsafe { output.DuplicateOutput1(&readback.device, 0, &[HDR_FORMAT])? };
+    for timeout in [80, 25, 25] {
+        let mut res = None;
+        match unsafe { dup.AcquireNextFrame(timeout, &mut Default::default(), &mut res) } {
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT && readback.staging.is_none() => continue,
+            Err(_) if readback.staging.is_some() => break,
+            Err(e) => return Err(e.into()),
+            Ok(()) => (),
+        }
+        let _frame = Frame(&dup);
+        let tex: ID3D11Texture2D = res.ok_or_else(|| anyhow!("no desktop resource"))?.cast()?;
+        readback.copy(&tex)?;
+    }
+    readback.image(white)
+}
+
+#[cfg(test)]
+mod textures;
+
 fn acquire(m: &Monitor, white: f64) -> Result<RgbaImage> {
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
