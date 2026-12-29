@@ -329,7 +329,7 @@ impl Overlay {
         let keywords = state(cx).settings.redact_keywords.clone();
         let stop = pinpix::task::Cancel::default();
         self.mosaic = Some(stop.clone());
-        let job = cx.background_spawn(async move {
+        let job = background(cx, Some(stop.clone()), async move {
             service
                 .recognize(engine, &source, &stop)
                 .map(|got| pinpix::redact::regions(&got.words, &keywords))

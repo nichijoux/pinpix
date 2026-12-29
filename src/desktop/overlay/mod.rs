@@ -35,6 +35,9 @@ pub(super) struct Group {
     delay_id: u64,
 }
 impl Group {
+    pub(super) fn busy(&self) -> bool {
+        self.active || self.delay.is_some()
+    }
     fn begin(&mut self) -> Option<u64> {
         if self.active {
             return None;
@@ -107,7 +110,7 @@ pub(super) fn select(cx: &mut App, mode: Mode) {
     edit(cx).capture.mode = mode;
     let cursor = capture::cursor();
     let nodes = snapshot::snapshot(cursor);
-    let frames = cx.background_spawn(async { freeze() });
+    let frames = background(cx, None, async { freeze() });
     cx.spawn(async move |cx| {
         let result = frames.await;
         cx.update(move |cx| {
@@ -446,7 +449,7 @@ impl Overlay {
         let area = self.editor.region;
         let frozen = self.frame.rgba.clone();
         self.rendering = true;
-        let task = cx.background_spawn(async move {
+        let task = background(cx, None, async move {
             let base = paint::crop(&frozen, area);
             render_image(paint::render(&base, &marks, &Style::default()))
         });

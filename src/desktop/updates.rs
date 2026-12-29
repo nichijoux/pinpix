@@ -111,7 +111,7 @@ fn check_with(
     let cancel = s.cancel.clone();
     cx.refresh_windows();
     log::info!("checking for updates, silent={silent}");
-    let worker = cx.background_spawn(async move { request(&cancel) });
+    let worker = background(cx, Some(cancel.clone()), async move { request(&cancel) });
     cx.spawn(async move |cx| {
         let res = worker.await;
         cx.update(move |cx| {
@@ -167,7 +167,7 @@ fn install_with(
     let cancel = s.cancel.clone();
     cx.refresh_windows();
     let (tx, rx) = async_channel::bounded(1);
-    let worker = cx.background_spawn(async move {
+    let worker = background(cx, Some(cancel.clone()), async move {
         let mut forward = |p| {
             let _ = tx.force_send(p);
         };
@@ -223,9 +223,11 @@ fn install_with(
             return;
         };
         let opened = cx
-            .background_spawn(async move {
-                token.check()?;
-                launch(&path)
+            .update(move |cx| {
+                background(cx, Some(token.clone()), async move {
+                    token.check()?;
+                    launch(&path)
+                })
             })
             .await;
         cx.update(move |cx| {

@@ -82,8 +82,9 @@ impl Analysis {
             self.stop.clone(),
         );
         let handle = self.handle;
-        let work =
-            cx.background_spawn(async move { ai::vision(&cfg, &img, task, &target, &token) });
+        let work = background(cx, Some(token.clone()), async move {
+            ai::vision(&cfg, &img, task, &target, &token)
+        });
         cx.spawn(async move |weak, cx| {
             let answer = work.await;
             // Preserve the baseline's completion order for overlapping vision
@@ -181,7 +182,7 @@ impl Analysis {
         if text.is_empty() {
             return;
         }
-        let job = cx.background_spawn(async move { kind.encode(&text) });
+        let job = background(cx, None, async move { kind.encode(&text) });
         cx.spawn_in(w, async move |_, cx| {
             let result = job.await;
             let _ = cx.update(|w, cx| {

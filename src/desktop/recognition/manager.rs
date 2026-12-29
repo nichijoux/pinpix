@@ -76,7 +76,7 @@ impl Local {
         local.cancel = Some(stop.clone());
         cx.refresh_windows();
         let (tx, rx) = async_channel::unbounded();
-        let task = cx.background_spawn(async move {
+        let task = background(cx, Some(stop.clone()), async move {
             models::install(&dir, &stop, |update| {
                 let _ = tx.try_send(update);
             })
@@ -125,7 +125,7 @@ impl Local {
         local.removing = true;
         let service = local.service.clone();
         cx.refresh_windows();
-        let task = cx.background_spawn(async move { service.uninstall() });
+        let task = background(cx, None, async move { service.uninstall() });
         cx.spawn(async move |cx| {
             let result = task.await;
             cx.update(|cx| {

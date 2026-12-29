@@ -304,7 +304,7 @@ pub(super) fn save_bytes(
     data: Arc<[u8]>,
     close_after: Option<AnyWindowHandle>,
 ) {
-    let task = cx.background_spawn(async move {
+    let task = background(cx, None, async move {
         let result = pinpix::storage::save(&path, &data);
         (path, data.len(), result)
     });

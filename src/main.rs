@@ -35,15 +35,27 @@ fn run() -> anyhow::Result<()> {
         env::home_dir().as_deref(),
     );
     let launches = instance.launches.clone();
+    let stop = instance.stop_signal();
+    let jobs = pinpix::task::Jobs::default();
+    let active = jobs.clone();
     gpui_platform::application()
         .with_assets(gpui_kit_assets::AllAssets)
         .run(move |cx| {
-            if let Err(error) = desktop::start(cx, paths, settings, launches, true) {
+            cx.on_app_quit(move |_| {
+                stop();
+                async {}
+            })
+            .detach();
+            if let Err(error) =
+                desktop::start_with_jobs(cx, paths, settings, launches, true, active)
+            {
                 log::error!("native host failed: {error}");
                 cx.quit();
             }
         });
     instance.stop_accepting();
+    jobs.close();
+    jobs.wait();
     log::info!("application stopped");
     log::logger().flush();
     Ok(())

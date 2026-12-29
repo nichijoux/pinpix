@@ -91,7 +91,9 @@ pub(super) fn ocr(cx: &mut App, img: Arc<RgbaImage>) {
             let stop = Cancel::default();
             let token = stop.clone();
             let source = img.clone();
-            let job = cx.background_spawn(async move { service.recognize(kind, &source, &token) });
+            let job = background(cx, Some(token.clone()), async move {
+                service.recognize(kind, &source, &token)
+            });
             cx.spawn_in(w, async move |weak, cx| {
                 let result = job.await;
                 let _ = cx.update(|w, cx| {

@@ -31,10 +31,12 @@ use pinpix::{
     },
     settings::Settings,
     storage::Paths,
+    task::{Cancel, Jobs},
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 struct Desktop {
+    jobs: Jobs,
     updates: updates::State,
     recording: Option<recording::Session>,
     scroll: Option<scroll::Session>,
@@ -105,12 +107,42 @@ fn open<V: Render + 'static>(
     .detach()
 }
 
+fn background<T: Send + 'static>(
+    cx: &App,
+    cancel: Option<Cancel>,
+    work: impl Future<Output = T> + Send + 'static,
+) -> Task<T> {
+    let lease = state(cx).jobs.start(cancel.unwrap_or_default());
+    cx.background_spawn(async move {
+        let _lease = lease;
+        work.await
+    })
+}
+
+#[cfg(test)]
 pub fn start(
+    cx: &mut App,
+    paths: Paths,
+    settings: Settings,
+    launches: async_channel::Receiver<Launch>,
+    system_integration: bool,
+) -> anyhow::Result<()> {
+    start_with_jobs(
+        cx,
+        paths,
+        settings,
+        launches,
+        system_integration,
+        Jobs::default(),
+    )
+}
+pub fn start_with_jobs(
     cx: &mut App,
     paths: Paths,
     mut settings: Settings,
     launches: async_channel::Receiver<Launch>,
     system_integration: bool,
+    jobs: Jobs,
 ) -> anyhow::Result<()> {
     cx.set_quit_mode(QuitMode::Explicit);
     gpui_component::init(cx);
@@ -132,6 +164,7 @@ pub fn start(
         .into_rgba8();
     let lang = Language::resolve(&settings.language);
     cx.set_global(Desktop {
+        jobs,
         updates: Default::default(),
         recording: None,
         scroll: None,
@@ -211,7 +244,15 @@ pub fn start(
         let generation = s.idle_id;
         if cx.windows().is_empty() {
             after(cx, 4000, move |cx| {
-                if state(cx).idle_id == generation && cx.windows().is_empty() {
+                let s = state(cx);
+                if s.idle_id == generation
+                    && cx.windows().is_empty()
+                    && s.recording.is_none()
+                    && s.scroll.is_none()
+                    && s.pins.stats().0 == 0
+                    && !s.capture.busy()
+                    && s.jobs.idle()
+                {
                     win::trim()
                 }
             });
@@ -220,6 +261,8 @@ pub fn start(
     .detach();
     cx.on_app_quit(|cx| {
         if cx.has_global::<Desktop>() {
+            state(cx).jobs.close();
+            panel::save_placement(cx);
             cx.remove_global::<Desktop>();
         }
         async {}
@@ -233,14 +276,19 @@ pub fn start(
 
 fn fullscreen(cx: &mut App) {
     after(cx, 120, |cx| {
-        let frame = cx.background_spawn(async { capture::primary() });
+        let frame = background(cx, None, async { capture::primary() });
         cx.spawn(async move |cx| {
             let img = frame.await;
-            cx.update(|cx| match img {
-                Ok(img) => copy_image(cx, Arc::new(img), Some(t(cx, "home.fullscreen"))),
-                Err(e) => {
-                    log::warn!("primary capture: {e}");
-                    toast::show(cx, t(cx, "toast.fullscreen_failed"))
+            cx.update(|cx| {
+                if !cx.has_global::<Desktop>() {
+                    return;
+                }
+                match img {
+                    Ok(img) => copy_image(cx, Arc::new(img), Some(t(cx, "home.fullscreen"))),
+                    Err(e) => {
+                        log::warn!("primary capture: {e}");
+                        toast::show(cx, t(cx, "toast.fullscreen_failed"))
+                    }
                 }
             });
         })
@@ -249,7 +297,7 @@ fn fullscreen(cx: &mut App) {
 }
 
 fn copy_image(cx: &mut App, img: Arc<RgbaImage>, title: Option<String>) {
-    let worker = cx.background_spawn(async move {
+    let worker = background(cx, None, async move {
         let bytes = history::encode(&img);
         (img, bytes)
     });

@@ -541,7 +541,7 @@ fn fetch_models(cx: &mut App) {
         return;
     };
     cx.refresh_windows();
-    let task = cx.background_spawn(async move {
+    let task = background(cx, None, async move {
         let result = request.execute();
         (request, result)
     });

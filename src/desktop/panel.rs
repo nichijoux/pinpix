@@ -114,6 +114,21 @@ impl Placement {
     }
 }
 
+pub(super) fn save_placement(cx: &mut App) {
+    if let Some(h) = state(cx).panel {
+        let _ = h.update(cx, |root, w, cx| {
+            let Ok(root) = root.downcast::<Root>() else {
+                return;
+            };
+            let Ok(panel) = root.read(cx).view().clone().downcast::<Panel>() else {
+                return;
+            };
+            let mut pos = panel.read(cx).placement;
+            pos.record(w);
+            pos.save(cx);
+        });
+    }
+}
 pub(super) fn show(cx: &mut App, tab: usize) {
     edit(cx).tab = tab;
     if let Some(h) = state(cx).panel

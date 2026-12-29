@@ -11,7 +11,7 @@ pub(in crate::desktop) fn generator(cx: &mut App) {
 }
 pub(in crate::desktop) fn scan(cx: &mut App, pixels: Arc<RgbaImage>) {
     toast::show(cx, t(cx, "barcode.scanning"));
-    let job = cx.background_spawn(async move { barcode::decode(&pixels) });
+    let job = background(cx, None, async move { barcode::decode(&pixels) });
     cx.spawn(async move |cx| {
         let result = job.await;
         cx.update(|cx| {

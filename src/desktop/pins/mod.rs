@@ -396,7 +396,7 @@ impl Pin {
 fn listen(cx: &mut Context<Pin>, source: &Arc<RgbaImage>, stop: pinpix::task::Cancel) {
     let source = Arc::downgrade(source);
     let (service, engine) = recognition::selected(cx);
-    let worker = cx.background_spawn(async move {
+    let worker = background(cx, Some(stop.clone()), async move {
         let img = source.upgrade()?;
         let result = service.for_pin(engine, &img, &stop).ok()?;
         (!stop.stopped()).then(|| pinpix::pin::characters(&result.words))

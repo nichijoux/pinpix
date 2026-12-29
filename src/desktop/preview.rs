@@ -143,7 +143,7 @@ impl ExportView {
     fn copy(&self, cx: &mut App) {
         let source = self.source.clone();
         let style = self.request.style.clone();
-        let task = cx.background_spawn(async move { source.render(&style) });
+        let task = background(cx, None, async move { source.render(&style) });
         cx.spawn(async move |cx| {
             let img = task.await;
             cx.update(|cx| {

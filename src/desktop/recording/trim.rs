@@ -59,6 +59,7 @@ impl Trimmer {
         // displayed texture. Never let a decoder write to a visible buffer.
         let (seek, requests) = async_channel::bounded(1);
         let mut frames = clip.clone();
+        let reader_jobs = state(cx).jobs.clone();
         cx.spawn(async move |weak, cx| {
             let mut reader = Reader::default();
             let mut spare = RgbaImage::new(0, 0);
@@ -68,8 +69,10 @@ impl Trimmer {
                 }
                 let result;
                 let pending = requests.clone();
+                let lease = reader_jobs.start(Cancel::default());
                 (reader, frames, spare, result) = cx
                     .background_spawn(async move {
+                        let _lease = lease;
                         let decoded = reader.read(&frames, index, &mut spare);
                         // Reuse the decode allocation if the scrubber moved
                         // while reading. Only a visible frame transfers to GPUI.
@@ -168,6 +171,7 @@ impl Trimmer {
             .clip
             .trim(self.range[0] as isize, self.range[1] as isize);
         let format = self.format;
+        let exports = state(cx).jobs.clone();
         self.busy = true;
         self.message = String::new();
         cx.notify();
@@ -179,9 +183,12 @@ impl Trimmer {
                 });
                 return;
             };
+            let stop = Cancel::default();
+            let lease = exports.start(stop.clone());
             let (path, result) = cx
                 .background_spawn(async move {
-                    let result = clip.export(&path, format);
+                    let _lease = lease;
+                    let result = clip.export_with_cancel(&path, format, &stop);
                     (path, result)
                 })
                 .await;

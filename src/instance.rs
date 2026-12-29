@@ -153,7 +153,9 @@ impl Instance {
                         .into_iter::<Launch>()
                         .next()
                     {
-                        let _ = tx.try_send(msg);
+                        if !quit.load(Ordering::Acquire) {
+                            let _ = tx.try_send(msg);
+                        }
                     }
                     let _ = stream.shutdown(Shutdown::Both);
                     if quit.load(Ordering::Acquire) {
@@ -169,11 +171,21 @@ impl Instance {
             launches,
         })
     }
+    /// Signal from the GPUI quit callback. The owner joins the listener
+    /// later and keeps the OS lock alive through background cleanup.
+    pub fn stop_signal(&self) -> impl Fn() + Send + 'static + use<> {
+        let stop = self.stop.clone();
+        let path = self.path.clone();
+        move || {
+            if !stop.swap(true, Ordering::AcqRel) {
+                let _ = UnixStream::connect(&path);
+            }
+        }
+    }
     pub fn stop_accepting(&mut self) {
         if let Some(worker) = self.listener.take() {
-            self.stop.store(true, Ordering::Release);
             // Wake accept without a permanent polling timer in a tray-only app.
-            let _ = UnixStream::connect(&self.path);
+            self.stop_signal()();
             let _ = worker.join();
             let _ = fs::remove_file(&self.path);
         }
