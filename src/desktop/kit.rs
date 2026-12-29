@@ -149,3 +149,120 @@ pub(super) fn popup_opts(r: Rect, focus: bool, transparent: bool) -> WindowOptio
         ..Default::default()
     }
 }
+
+pub(super) fn dialog(
+    w: &Window,
+    cx: &App,
+    request: pinpix::native::dialog::Dialog,
+    on_accept: impl FnOnce(PathBuf, &mut App) + 'static,
+) {
+    if !state(cx).system_integration {
+        return;
+    }
+    let result = request.show(win::hwnd(w));
+    cx.spawn(async move |cx| {
+        let Ok(value) = result.recv().await else {
+            return;
+        };
+        cx.update(move |cx| {
+            if !cx.has_global::<Desktop>() {
+                return;
+            }
+            match value {
+                Ok(Some(path)) => on_accept(path, cx),
+                Ok(None) => (),
+                Err(e) => toast::show(cx, e.to_string()),
+            }
+        })
+    })
+    .detach()
+}
+pub(super) fn segment(
+    id: &'static str,
+    values: Vec<String>,
+    active: usize,
+    p: Palette,
+    change: impl Fn(usize, &mut App) + 'static,
+) -> Div {
+    let change = std::rc::Rc::new(change);
+    let mut group = row().p(px(3.)).rounded(px(10.)).bg(p.sidebar);
+    for (i, value) in values.into_iter().enumerate() {
+        let action = change.clone();
+        group = group.child(
+            row()
+                .id((id, i))
+                .role(Role::Button)
+                .aria_label(value.clone())
+                .cursor_pointer()
+                .tab_stop(true)
+                .h(px(26.))
+                .px(px(11.))
+                .rounded(px(8.))
+                .text_size(px(12.))
+                .justify_center()
+                .whitespace_nowrap()
+                .hover(move |v| v.bg(p.hover))
+                .focus_visible(move |v| v.border_1().border_color(p.accent))
+                .when(i == active, |v| {
+                    v.bg(p.surface)
+                        .text_color(p.accent)
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .child(value)
+                .on_click(move |_, _, cx| action(i, cx)),
+        )
+    }
+    group
+}
+pub(super) fn toggle(
+    id: &'static str,
+    label: String,
+    on: bool,
+    p: Palette,
+    change: impl Fn(bool, &mut App) + 'static,
+) -> Stateful<Div> {
+    row()
+        .id(id)
+        .role(Role::Switch)
+        .aria_label(label)
+        .tab_stop(true)
+        .cursor_pointer()
+        .h(px(24.))
+        .w(px(43.))
+        .px(px(3.))
+        .rounded_full()
+        .bg(if on { p.accent } else { p.muted })
+        .when(on, |v| v.justify_end())
+        .child(div().size(px(18.)).bg(rgb(0xffffff)).rounded_full())
+        .hover(|v| v.opacity(0.85))
+        .focus_visible(move |v| v.border_1().border_color(p.accent))
+        .on_click(move |_, _, cx| change(!on, cx))
+}
+pub(super) fn stepper(
+    id: &'static str,
+    shown: String,
+    p: Palette,
+    change: impl Fn(i32, &mut App) + 'static,
+) -> Div {
+    let change = std::rc::Rc::new(change);
+    let down = change.clone();
+    row()
+        .gap(px(6.))
+        .bg(p.sidebar)
+        .rounded(px(10.))
+        .child(
+            icon_button((id, 0usize), "minus", "−", p, false)
+                .on_click(move |_, _, cx| down(-1, cx)),
+        )
+        .child(
+            div()
+                .w(px(60.))
+                .text_center()
+                .text_size(px(13.))
+                .child(shown),
+        )
+        .child(
+            icon_button((id, 1usize), "plus", "+", p, false)
+                .on_click(move |_, _, cx| change(1, cx)),
+        )
+}

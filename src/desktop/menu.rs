@@ -58,6 +58,9 @@ pub(super) fn tray(cx: &mut App) {
         Item::new(t(cx, "tray.open_panel"), "layout-grid", |cx| {
             panel::show(cx, 0)
         }),
+        Item::new(t(cx, "tray.preferences"), "settings", |cx| {
+            panel::show(cx, 1)
+        }),
         Item::line(),
         Item::new(t(cx, "tray.quit"), "power", |cx| cx.quit()).danger(),
     ];

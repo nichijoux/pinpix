@@ -4,6 +4,8 @@ mod kit;
 mod menu;
 mod panel;
 #[cfg(test)]
+mod probe;
+#[cfg(test)]
 mod tests;
 mod toast;
 
@@ -265,4 +267,26 @@ fn explore(path: &std::path::Path) {
         cmd.arg(parent);
     }
     let _ = cmd.spawn();
+}
+
+fn rebind(cx: &mut App) {
+    let s = edit(cx);
+    if s.system_integration {
+        s.host.bind(&s.settings.hotkeys, &[5]);
+    }
+}
+fn save(cx: &mut App) -> bool {
+    let s = edit(cx);
+    let result = s.settings.save(&s.paths.settings());
+    if let Err(e) = result {
+        log::warn!("settings persistence: {:?}", e.kind());
+        toast::show(cx, e.to_string());
+        return false;
+    }
+    true
+}
+fn apply_settings(cx: &mut App) {
+    edit(cx).lang = Language::resolve(&state(cx).settings.language);
+    kit::apply_theme(cx);
+    save(cx);
 }

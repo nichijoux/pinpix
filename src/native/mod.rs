@@ -3,6 +3,7 @@
 pub mod autorun;
 pub mod capture;
 pub mod clipboard;
+pub mod dialog;
 pub mod host;
 pub mod window;
 

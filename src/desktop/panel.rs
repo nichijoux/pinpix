@@ -1,5 +1,12 @@
 use super::{kit::*, *};
-use gpui_component::Root;
+use gpui_component::{
+    Root,
+    input::{Input, InputState},
+};
+#[cfg(test)]
+mod checks;
+mod preferences;
+mod shortcuts;
 use pinpix::geometry::Rect;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs};
@@ -149,6 +156,13 @@ pub(super) fn show(cx: &mut App, tab: usize) {
             cx.on_release(|this: &mut Panel, cx| {
                 if cx.has_global::<Desktop>() {
                     this.placement.save(cx);
+                    this.stop_recording(cx);
+                }
+            })
+            .detach();
+            cx.observe_window_appearance(w, |_, _, cx| {
+                if state(cx).settings.theme == "system" {
+                    apply_theme(cx)
                 }
             })
             .detach();
@@ -157,6 +171,11 @@ pub(super) fn show(cx: &mut App, tab: usize) {
             Panel {
                 placement,
                 thumbs: HashMap::new(),
+                inputs: HashMap::new(),
+                input_profile: String::new(),
+                tab: state(cx).tab,
+                recorder: None,
+                focus: cx.focus_handle(),
             }
         });
         if saved.full_screen {
@@ -171,6 +190,11 @@ pub(super) fn show(cx: &mut App, tab: usize) {
 
 struct Panel {
     placement: Placement,
+    inputs: HashMap<&'static str, Entity<InputState>>,
+    input_profile: String,
+    tab: usize,
+    recorder: Option<shortcuts::Recording>,
+    focus: FocusHandle,
     thumbs: HashMap<u64, Arc<RenderImage>>,
 }
 impl Panel {
@@ -267,65 +291,104 @@ impl Panel {
         list
     }
 }
+
+const PAGES: [(&str, &str); 5] = [
+    ("nav.quick_start", "layout-grid"),
+    ("nav.general", "settings"),
+    ("nav.hotkeys", "keyboard"),
+    ("nav.ai", "scan-text"),
+    ("nav.about", "info"),
+];
 impl Render for Panel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let sidebar = col()
-            .w(px(196.))
+        let active = state(cx).tab;
+        if self.tab != active {
+            self.stop_recording(cx);
+            self.tab = active;
+        }
+        let l = lang(cx);
+        let mut sidebar = col()
+            .w(px(183.))
             .flex_shrink_0()
             .h_full()
             .bg(p.sidebar)
-            .p(px(16.))
-            .gap(px(12.))
+            .p(px(14.))
+            .gap(px(5.))
             .child(
                 row()
                     .gap(px(10.))
-                    .mb(px(20.))
-                    .child(img(state(cx).logo.clone()).size(px(34.)))
+                    .px(px(8.))
+                    .mt(px(10.))
+                    .mb(px(25.))
+                    .child(img(state(cx).logo.clone()).size(px(36.)))
                     .child(
                         div()
                             .font_weight(FontWeight::BOLD)
                             .text_size(px(21.))
                             .child("PinPix"),
                     ),
-            )
-            .child(
-                row()
-                    .rounded(px(12.))
-                    .bg(p.surface)
-                    .text_color(p.accent)
-                    .gap(px(10.))
-                    .p(px(12.))
-                    .child(icon("layout-grid", p.accent, 16.))
-                    .child(t(cx, "nav.quick_start")),
-            )
-            .child(div().flex_1())
-            .child(
-                row()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_color(p.muted)
-                            .child(format!("v{}", pinpix::VERSION)),
-                    )
-                    .child(
-                        icon_button(
-                            "theme",
-                            if p.dark { "sun" } else { "moon" },
-                            "Theme",
-                            p,
-                            false,
-                        )
-                        .on_click(move |_, _, cx| {
-                            let s = edit(cx);
-                            s.settings.theme = if p.dark { "light" } else { "dark" }.into();
-                            if let Err(e) = s.settings.save(&s.paths.settings()) {
-                                toast::show(cx, e.to_string());
-                            }
-                            apply_theme(cx);
-                        }),
-                    ),
             );
+        for (i, (key, symbol)) in PAGES.into_iter().enumerate() {
+            let fg = if active == i { p.accent } else { p.sub };
+            let label = t(cx, key);
+            sidebar = sidebar.child(
+                row()
+                    .id(("page", i))
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .cursor_pointer()
+                    .tab_stop(true)
+                    .gap(px(11.))
+                    .h(px(42.))
+                    .px(px(13.))
+                    .rounded(px(12.))
+                    .text_color(fg)
+                    .when(active == i, |el| {
+                        el.bg(p.surface).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(active != i, |el| el.hover(move |d| d.bg(p.hover)))
+                    .focus_visible(move |e| e.border_1().border_color(p.accent))
+                    .child(icon(symbol, fg, 17.))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.stop_recording(cx);
+                        edit(cx).tab = i;
+                        cx.notify();
+                    })),
+            );
+        }
+        let sidebar = sidebar.child(div().flex_1()).child(
+            row()
+                .justify_between()
+                .px(px(7.))
+                .child(
+                    div()
+                        .text_color(p.muted)
+                        .text_size(px(12.))
+                        .child(format!("v{}", pinpix::VERSION)),
+                )
+                .child(
+                    icon_button(
+                        "theme",
+                        if p.dark { "sun" } else { "moon" },
+                        t(
+                            cx,
+                            if p.dark {
+                                "theme.switch_light"
+                            } else {
+                                "theme.switch_dark"
+                            },
+                        ),
+                        p,
+                        false,
+                    )
+                    .on_click(move |_, _, cx| {
+                        edit(cx).settings.theme = if p.dark { "light" } else { "dark" }.into();
+                        apply_settings(cx);
+                    }),
+                ),
+        );
         let title = row()
             .h(px(38.))
             .w_full()
@@ -344,37 +407,54 @@ impl Render for Panel {
                     }),
             )
             .child(
-                icon_button("min", "minus", "Minimize", p, false)
+                icon_button("min", "minus", l.pick("最小化", "Minimize"), p, false)
                     .on_click(|_, w, _| w.minimize_window()),
             )
             .child(
-                icon_button("zoom", "square", "Maximize", p, false)
+                icon_button("zoom", "square", l.pick("最大化", "Maximize"), p, false)
                     .on_click(|_, w, _| w.zoom_window()),
             )
             .child(
-                icon_button("close", "x", "Close", p, false).on_click(|_, w, _| w.remove_window()),
+                icon_button("close", "x", l.pick("关闭", "Close"), p, false)
+                    .on_click(|_, w, _| w.remove_window()),
             );
+        let page = match active {
+            1 => self.general(w, p, cx),
+            2 => self.shortcuts(p, cx),
+            3 => self.ai(w, p, cx),
+            4 => self.about(p, cx),
+            _ => self.home(p, cx),
+        };
+        let heading = div()
+            .text_size(px(25.))
+            .font_weight(FontWeight::BOLD)
+            .child(t(cx, PAGES[active].0));
         row()
+            .track_focus(&self.focus)
             .size_full()
             .text_size(px(14.))
             .text_color(p.text)
             .bg(p.bg)
+            .capture_key_down(cx.listener(Self::key_down))
+            .on_modifiers_changed(cx.listener(Self::modifiers))
             .child(sidebar)
             .child(
                 col().flex_1().min_w_0().h_full().child(title).child(
                     col()
-                        .id("scroll")
+                        .id(("page-scroll", active))
+                        .flex_1()
+                        .min_h_0()
                         .overflow_y_scroll()
-                        .px(px(30.))
-                        .pb(px(26.))
-                        .gap(px(20.))
                         .child(
-                            div()
-                                .text_size(px(25.))
-                                .font_weight(FontWeight::BOLD)
-                                .child(t(cx, "nav.quick_start")),
-                        )
-                        .child(self.home(p, cx)),
+                            col()
+                                .w_full()
+                                .flex_shrink_0()
+                                .px(px(27.))
+                                .pb(px(28.))
+                                .gap(px(18.))
+                                .child(heading)
+                                .child(page),
+                        ),
                 ),
             )
     }

@@ -1,0 +1,444 @@
+use super::*;
+use pinpix::native::dialog::Dialog;
+
+fn section(label: String, p: Palette) -> Div {
+    div()
+        .text_color(p.sub)
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .px(px(6.))
+        .child(label)
+}
+fn card(p: Palette) -> Div {
+    col()
+        .bg(p.surface)
+        .rounded(px(16.))
+        .px(px(17.))
+        .py(px(6.))
+        .mb(px(6.))
+}
+fn setting(
+    name: impl Into<String>,
+    detail: impl Into<String>,
+    control: impl IntoElement,
+    p: Palette,
+) -> Div {
+    let detail = detail.into();
+    row()
+        .w_full()
+        .min_h(px(52.))
+        .py(px(8.))
+        .gap(px(12.))
+        .child(
+            col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(3.))
+                .child(div().text_size(px(14.)).child(name.into()))
+                .when(!detail.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.muted)
+                            .truncate()
+                            .child(detail),
+                    )
+                }),
+        )
+        .child(control)
+}
+fn change(cx: &mut App, f: impl FnOnce(&mut Settings)) {
+    f(&mut edit(cx).settings);
+    save(cx);
+    cx.refresh_windows();
+}
+fn switch(id: &'static str, flag: bool, p: Palette, cx: &App, set: fn(&mut Settings, bool)) -> Div {
+    setting(
+        t(cx, id),
+        "",
+        toggle(id, t(cx, id), flag, p, move |on, cx| {
+            change(cx, |s| set(s, on))
+        }),
+        p,
+    )
+}
+enum Pick {
+    Folder,
+    Sync,
+    Import,
+    Export,
+}
+impl Panel {
+    fn pick(&mut self, kind: Pick, w: &mut Window, cx: &mut Context<Self>) {
+        let s = &state(cx).settings;
+        let req = match kind {
+            Pick::Folder => Dialog::folder(t(cx, "gen.choose_save_dir"), s.save_dir.clone()),
+            Pick::Sync => Dialog::folder(t(cx, "gen.choose_sync_dir"), PathBuf::from(&s.sync_path)),
+            Pick::Export => Dialog::save(
+                t(cx, "gen.export_cfg_title"),
+                PathBuf::new(),
+                "pinpix-settings.json".into(),
+                "json",
+            ),
+            Pick::Import => Dialog::open(t(cx, "gen.import_cfg_title"), PathBuf::new(), "json"),
+        };
+        let weak = cx.weak_entity();
+        dialog(w, cx, req, move |path, cx| {
+            let msg = match kind {
+                Pick::Folder => {
+                    edit(cx).settings.save_dir = path.clone();
+                    "toast.save_dir_updated"
+                }
+                Pick::Sync => {
+                    edit(cx).settings.sync_path = path.display().to_string();
+                    "toast.sync_path_updated"
+                }
+                Pick::Import => {
+                    let loaded = Settings::load(
+                        &path,
+                        state(cx).paths.captures(),
+                        std::env::home_dir().as_deref(),
+                    );
+                    edit(cx).settings = loaded;
+                    let _ = weak.update(cx, |panel, cx| {
+                        panel.inputs.clear();
+                        panel.stop_recording(cx);
+                        cx.notify();
+                    });
+                    apply_settings(cx);
+                    rebind(cx);
+                    toast::show(cx, t(cx, "toast.config_imported"));
+                    return;
+                }
+                Pick::Export => {
+                    match edit(cx).settings.save(&path) {
+                        Ok(()) => toast::saved(cx, t(cx, "toast.config_exported"), path),
+                        Err(e) => toast::show(cx, e.to_string()),
+                    }
+                    return;
+                }
+            };
+            if save(cx) {
+                toast::saved(cx, t(cx, msg), path)
+            }
+            cx.refresh_windows();
+        })
+    }
+    fn field(
+        &mut self,
+        key: &'static str,
+        initial: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let field = self.inputs.entry(key).or_insert_with(|| {
+            let input = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(initial.to_string())
+                    .masked(key == "ai.api_key")
+            });
+            let owner = state(cx).settings.active_ai_profile_id.clone();
+            // A selection from the model list can replace a value without
+            // emitting a text-edit event. Observe the value, ignoring focus
+            // and caret notifications, so both paths use the same persistence.
+            let mut previous = initial.to_string();
+            cx.observe(&input, move |_, input, cx| {
+                let value = input.read(cx).value();
+                if value.as_ref() == previous {
+                    return;
+                }
+                previous = value.to_string();
+                let value = previous.clone();
+                let s = &mut edit(cx).settings;
+                match key {
+                    "gen.watermark" => s.watermark_text = value,
+                    "ai.redact_keywords" => s.redact_keywords = value,
+                    "ai.target_lang" => s.target_lang = value,
+                    _ if owner != s.active_ai_profile_id => return,
+                    "ai.profile_name" => s.active_mut().name = value,
+                    "ai.base_url" => s.active_mut().config.base_url = value,
+                    "ai.api_key" => s.active_mut().config.api_key = value,
+                    "ai.model_name" => s.active_mut().config.model = value,
+                    _ => return,
+                }
+                save(cx);
+                cx.notify();
+            })
+            .detach();
+            input
+        });
+        div().w(px(260.)).child(Input::new(field).id(key))
+    }
+    pub(super) fn general(&mut self, w: &mut Window, p: Palette, cx: &mut Context<Self>) -> Div {
+        let l = lang(cx);
+        let s = state(cx).settings.clone();
+        let tr = |a: [&str; 3]| a.iter().map(|k| l.t(k)).collect::<Vec<_>>();
+        let launch = toggle(
+            "startup",
+            l.t("gen.launch_at_startup"),
+            s.launch_at_startup,
+            p,
+            |on, cx| {
+                if state(cx).system_integration
+                    && let Err(e) = autorun::update(on)
+                {
+                    toast::show(cx, e.to_string());
+                    return;
+                }
+                change(cx, |s| s.launch_at_startup = on);
+            },
+        );
+        let theme = segment(
+            "theme-mode",
+            tr(["gen.theme_auto", "gen.theme_light", "gen.theme_dark"]),
+            ["system", "light", "dark"]
+                .iter()
+                .position(|v| *v == s.theme)
+                .unwrap_or(0),
+            p,
+            |i, cx| {
+                edit(cx).settings.theme = ["system", "light", "dark"][i].into();
+                apply_settings(cx)
+            },
+        );
+        let language = segment(
+            "language",
+            tr(["gen.lang_auto", "gen.lang_zh", "gen.lang_en"]),
+            ["auto", "zh-CN", "en"]
+                .iter()
+                .position(|v| *v == s.language)
+                .unwrap_or(0),
+            p,
+            |i, cx| {
+                edit(cx).settings.language = ["auto", "zh-CN", "en"][i].into();
+                apply_settings(cx)
+            },
+        );
+        let formats = ["PNG", "JPG", "WebP", "PDF"];
+        let format = segment(
+            "format",
+            formats.map(String::from).into(),
+            formats
+                .iter()
+                .position(|v| s.default_format.eq_ignore_ascii_case(v))
+                .unwrap_or(0),
+            p,
+            move |i, cx| change(cx, |s| s.default_format = formats[i].to_ascii_lowercase()),
+        );
+        let corner = stepper("radius", format!("{} px", s.corner_radius), p, |i, cx| {
+            change(cx, |s| {
+                s.corner_radius = (s.corner_radius.saturating_add(i * 4)).clamp(0, 32)
+            })
+        });
+        let shadow = stepper("shadow", format!("{} px", s.shadow_size), p, |i, cx| {
+            change(cx, |s| {
+                s.shadow_size = (s.shadow_size.saturating_add(i * 4)).clamp(0, 36)
+            })
+        });
+        let delay = stepper("delay", format!("{} s", s.delay_seconds), p, |i, cx| {
+            change(cx, |s| s.delay_seconds = (s.delay_seconds + i).clamp(1, 15))
+        });
+        let quality = stepper("jpeg", format!("{}%", s.jpeg_quality), p, |i, cx| {
+            change(cx, |s| s.jpeg_quality = (s.jpeg_quality + i).clamp(20, 100))
+        });
+        let save_dir = button("save-dir", l.t("gen.browse"), p, false)
+            .on_click(cx.listener(|this, _, w, cx| this.pick(Pick::Folder, w, cx)));
+        let sync_dir = button("sync-dir", l.t("gen.browse"), p, false)
+            .on_click(cx.listener(|this, _, w, cx| this.pick(Pick::Sync, w, cx)));
+        let transfer = row()
+            .gap(px(8.))
+            .child(
+                button("write-settings", l.t("gen.export_cfg"), p, false)
+                    .on_click(cx.listener(|this, _, w, cx| this.pick(Pick::Export, w, cx))),
+            )
+            .child(
+                button("read-settings", l.t("gen.import_cfg"), p, false)
+                    .on_click(cx.listener(|this, _, w, cx| this.pick(Pick::Import, w, cx))),
+            );
+        let fps = [10, 15, 24, 30];
+        let rate = segment(
+            "fps",
+            fps.map(|f| f.to_string()).into(),
+            fps.iter().position(|&v| v == s.record_fps).unwrap_or(1),
+            p,
+            move |i, cx| change(cx, |s| s.record_fps = fps[i]),
+        );
+        let watermark = self.field("gen.watermark", &s.watermark_text, w, cx);
+        col()
+            .gap(px(9.))
+            .child(section(l.t("gen.section_startup"), p))
+            .child(
+                card(p)
+                    .child(setting(l.t("gen.launch_at_startup"), "", launch, p))
+                    .child(setting(l.t("gen.theme"), "", theme, p))
+                    .child(setting(l.t("gen.language"), "", language, p)),
+            )
+            .child(section(l.t("gen.section_export"), p))
+            .child(
+                card(p)
+                    .child(setting(l.t("gen.default_format"), "", format, p))
+                    .child(setting(l.pick("JPEG 质量", "JPEG quality"), "", quality, p))
+                    .child(setting(l.t("gen.corner_radius"), "", corner, p))
+                    .child(setting(l.t("gen.shadow_size"), "", shadow, p))
+                    .child(setting(
+                        l.t("gen.save_dir"),
+                        s.save_dir.display().to_string(),
+                        save_dir,
+                        p,
+                    ))
+                    .child(setting(l.t("gen.watermark"), "", watermark, p)),
+            )
+            .child(section(l.t("gen.section_scroll_rec"), p))
+            .child(
+                card(p)
+                    .child(setting(l.t("hk.delay"), "", delay, p))
+                    .child(switch(
+                        "gen.auto_crop_scroll",
+                        s.auto_crop_scroll,
+                        p,
+                        cx,
+                        |s, b| s.auto_crop_scroll = b,
+                    ))
+                    .child(switch(
+                        "gen.record_inputs",
+                        s.record_inputs,
+                        p,
+                        cx,
+                        |s, b| s.record_inputs = b,
+                    ))
+                    .child(setting(l.t("gen.record_fps"), "", rate, p)),
+            )
+            .child(section(l.t("gen.section_sync"), p))
+            .child(
+                card(p)
+                    .child(setting(
+                        l.t("gen.sync_path"),
+                        if s.sync_path.is_empty() {
+                            l.t("gen.sync_path_empty")
+                        } else {
+                            s.sync_path
+                        },
+                        sync_dir,
+                        p,
+                    ))
+                    .child(setting(l.t("gen.import_export"), "", transfer, p)),
+            )
+    }
+
+    pub(super) fn ai(&mut self, w: &mut Window, p: Palette, cx: &mut Context<Self>) -> Div {
+        let s = state(cx).settings.clone();
+        let l = lang(cx);
+        if self.input_profile != s.active_ai_profile_id {
+            self.inputs.clear();
+            self.input_profile = s.active_ai_profile_id.clone();
+        }
+        let labels = s.labels();
+        let label = labels[s.active_index()].clone();
+        let active = s.ai_profiles[s.active_index()].clone();
+        let choose = button("provider", label, p, false)
+            .max_w(px(225.))
+            .truncate()
+            .on_click(move |_, _, cx| {
+                let items = labels
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        menu::Item::new(name, "server", move |cx| {
+                            change(cx, |s| {
+                                if let Some(profile) = s.ai_profiles.get(i) {
+                                    s.active_ai_profile_id = profile.id.clone();
+                                    s.repair()
+                                }
+                            });
+                        })
+                    })
+                    .collect();
+                menu::show(cx, capture::cursor(), items)
+            });
+        let mut profile = row().gap(px(6.)).child(choose).child(
+            icon_button("add", "plus", l.t("ai.add_profile"), p, false).on_click(|_, _, cx| {
+                let name = lang(cx).format(
+                    "ai.new_profile_name",
+                    &[&(state(cx).settings.ai_profiles.len() + 1)],
+                );
+                change(cx, |s| s.add_profile(&name));
+                toast::show(cx, t(cx, "toast.ai_profile_added"));
+            }),
+        );
+        if s.ai_profiles.len() > 1 {
+            profile = profile.child(
+                icon_button("delete", "trash-2", l.t("ai.delete_profile"), p, false).on_click(
+                    |_, _, cx| {
+                        change(cx, |s| {
+                            s.delete_profile(&s.active_ai_profile_id.clone());
+                        });
+                        toast::show(cx, t(cx, "toast.ai_profile_deleted"));
+                    },
+                ),
+            );
+        }
+        let mut vision = card(p).child(setting(
+            l.t("ai.active_profile"),
+            l.format("ai.profile_count", &[&s.ai_profiles.len()]),
+            profile,
+            p,
+        ));
+        for (key, val) in [
+            ("ai.profile_name", active.name),
+            ("ai.base_url", active.config.base_url),
+            ("ai.api_key", active.config.api_key),
+            ("ai.model_name", active.config.model),
+            ("ai.target_lang", s.target_lang),
+        ] {
+            vision = vision.child(setting(l.t(key), "", self.field(key, &val, w, cx), p))
+        }
+        let keywords = self.field("ai.redact_keywords", &s.redact_keywords, w, cx);
+        col()
+            .gap(px(9.))
+            .child(section(l.t("ai.section_ocr"), p))
+            .child(card(p).child(setting(l.t("ai.redact_keywords"), "", keywords, p)))
+            .child(section(l.t("ai.section_vision"), p))
+            .child(vision)
+    }
+
+    pub(super) fn about(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let s = state(cx);
+        let cfg = s.paths.root.display().to_string();
+        let l = s.lang;
+        let copy = button("copy-path", l.t("about.copy_path"), p, false)
+            .on_click(|_, _, cx| copy_text(cx, &state(cx).paths.root.display().to_string()));
+        col()
+            .gap(px(10.))
+            .child(
+                row()
+                    .gap(px(15.))
+                    .my(px(14.))
+                    .child(img(s.logo.clone()).size(px(66.)))
+                    .child(
+                        col()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .text_size(px(24.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("PinPix"),
+                            )
+                            .child(div().text_size(px(13.)).text_color(p.sub).child(format!(
+                                "v{}  ·  Windows {}",
+                                pinpix::VERSION,
+                                std::env::consts::ARCH
+                            ))),
+                    ),
+            )
+            .child(section(l.t("about.section_update"), p))
+            .child(card(p).child(switch(
+                "about.auto_check",
+                s.settings.auto_check_updates,
+                p,
+                cx,
+                |s, b| s.auto_check_updates = b,
+            )))
+            .child(section(l.t("about.section_data"), p))
+            .child(card(p).child(setting(l.t("about.config_dir"), cfg, copy, p)))
+    }
+}
