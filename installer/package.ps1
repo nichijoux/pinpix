@@ -12,7 +12,8 @@ try {
     $meta = cargo metadata --no-deps --format-version=1 --locked | ConvertFrom-Json
     if ($LASTEXITCODE) { throw 'cargo metadata failed' }
     $version = ($meta.packages | Where-Object name -EQ pinpix).version
-    if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Unexpected PinPix version $version" }
+    if ($version -cnotmatch '^(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?$') { throw "Unexpected PinPix version $version" }
+    $numeric = $Matches[1]
     $nsis = (Get-Command $MakeNsis -CommandType Application).Source
     $out = (New-Item -ItemType Directory -Force -Path (Join-Path $root 'dist')).FullName
     $outputs = @()
@@ -49,7 +50,7 @@ try {
             $outputs += $copy
         }
         $setup = Join-Path $out "pinpix-setup-$version-$arch.exe"
-        & $nsis '/V3' '/INPUTCHARSET' 'UTF8' "/DPRODUCT_VERSION=$version" "/DBINARY=$exe" "/DICON=$($icon.FullName)" "/DOUTPUT=$setup" (Join-Path $PSScriptRoot 'pinpix.nsi')
+        & $nsis '/V3' '/INPUTCHARSET' 'UTF8' "/DPRODUCT_VERSION=$version" "/DNUMERIC_VERSION=$numeric" "/DBINARY=$exe" "/DICON=$($icon.FullName)" "/DOUTPUT=$setup" (Join-Path $PSScriptRoot 'pinpix.nsi')
         if ($LASTEXITCODE -or !(Test-Path -LiteralPath $setup)) { throw "NSIS failed for $arch" }
         $outputs += $setup
     }
