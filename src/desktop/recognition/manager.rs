@@ -60,8 +60,18 @@ impl Local {
         cx.refresh_windows();
     }
     pub fn download(cx: &mut App) {
+        if state(cx).system_integration {
+            Self::download_with(cx, |dir, stop, report| models::install(dir, stop, report));
+        }
+    }
+    fn download_with(
+        cx: &mut App,
+        install: impl FnOnce(&std::path::Path, &Cancel, &mut dyn FnMut(Progress)) -> anyhow::Result<()>
+        + Send
+        + 'static,
+    ) {
         let s = state(cx);
-        if !s.system_integration || s.local.cancel.is_some() || s.local.removing {
+        if s.local.cancel.is_some() || s.local.removing {
             return;
         }
         let dir = s.local.service.path().to_owned();
@@ -77,7 +87,7 @@ impl Local {
         cx.refresh_windows();
         let (tx, rx) = async_channel::unbounded();
         let task = background(cx, Some(stop.clone()), async move {
-            models::install(&dir, &stop, |update| {
+            install(&dir, &stop, &mut |update| {
                 let _ = tx.try_send(update);
             })
         });
@@ -100,10 +110,14 @@ impl Local {
                 local.progress = None;
                 let stopped = local.cancel.take().is_some_and(|stop| stop.stopped());
                 match result {
-                    Ok(()) => {
-                        Self::choose(cx, Engine::Paddle);
+                    Ok(()) if local.installed() => {
+                        // A successful transfer must not queue another download
+                        // if a model disappears between completion and display.
+                        edit(cx).settings.ocr_engine = Engine::Paddle.id().into();
+                        save(cx);
                         toast::show(cx, l.t("toast.ppocr_ready"));
                     }
+                    Ok(()) => local.error = l.t("ai.ppocr_not_ready"),
                     Err(e) => {
                         local.error = if stopped {
                             l.t("ai.ppocr_canceled")
@@ -147,3 +161,6 @@ impl Local {
         .detach()
     }
 }
+
+#[cfg(test)]
+mod checks;

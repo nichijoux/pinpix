@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod accessibility;
 #[cfg(test)]
+mod control_probe;
+#[cfg(test)]
 mod exit_check;
 #[cfg(test)]
 mod fullscreen_contract;
