@@ -57,6 +57,17 @@ pub(super) fn magnify(img: &mut RgbaImage, src: &RgbaImage, a: &Annotation) {
     }
 }
 
+// For a window of n pixels the sum is at most 255*n. Rounding 2^20/n
+// upwards adds less than 255*n/2^20 to the quotient. Since 255*49^2
+// is below 2^20, this error is smaller than 1/n, the smallest distance
+// to the next integer. The shift gives exactly the original floor, even
+// at the brightest value. Precompute once for both passes.
+fn box_average(span: usize) -> impl Fn(u16) -> u8 {
+    debug_assert!((5..=49).contains(&span));
+    let multiplier = (1u32 << 20).div_ceil(span as u32);
+    move |sum| ((u32::from(sum) * multiplier) >> 20) as u8
+}
+
 /// Two separable box passes with edge replication and truncation after each
 /// pass. Only keep the horizontal rows needed by the vertical running sum.
 pub fn blur(img: &mut RgbaImage, region: Rect, radius: i32) {
@@ -70,6 +81,7 @@ pub fn blur(img: &mut RgbaImage, region: Rect, radius: i32) {
         radius.min(24) as usize
     };
     let span = radius * 2 + 1;
+    let average = box_average(span);
     let (width, height) = (r.w() as usize, r.h() as usize);
     let stride = img.width() as usize * 4;
     let rows = height.min(span);
@@ -90,7 +102,7 @@ pub fn blur(img: &mut RgbaImage, region: Rect, radius: i32) {
             let add = 4 * (x + radius + 1).min(width - 1);
             let sub = 4 * x.saturating_sub(radius);
             for i in 0..3 {
-                dst[i] = (acc[i] / span as u16) as u8;
+                dst[i] = average(acc[i]);
                 acc[i] = acc[i] + row[add + i] as u16 - row[sub + i] as u16;
             }
         }
@@ -111,7 +123,7 @@ pub fn blur(img: &mut RgbaImage, region: Rect, radius: i32) {
         let dst = &mut img.as_mut()[from..from + 4 * width];
         for (pixel, sum) in dst.as_chunks_mut::<4>().0.iter_mut().zip(&sums) {
             for i in 0..3 {
-                pixel[i] = (sum[i] / span as u16) as u8
+                pixel[i] = average(sum[i])
             }
         }
         if y == height - 1 {
@@ -132,6 +144,22 @@ pub fn blur(img: &mut RgbaImage, region: Rect, radius: i32) {
             for i in 0..3 {
                 sum[i] += p[i] as u16
             }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn box_average_matches_division_for_every_reachable_sum() {
+    for radius in 2..=24 {
+        let span = 2 * radius + 1;
+        let average = box_average(span);
+        for sum in 0..=255 * span as u16 {
+            assert_eq!(
+                average(sum),
+                (sum / span as u16) as u8,
+                "span={span}, sum={sum}"
+            );
         }
     }
 }
