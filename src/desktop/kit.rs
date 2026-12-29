@@ -17,11 +17,15 @@ pub(super) struct Palette {
     pub line: Rgba,
 }
 pub(super) fn palette(cx: &App) -> Palette {
-    let dark = match state(cx).settings.theme.as_str() {
+    palette_for(&state(cx).settings.theme, cx.window_appearance())
+}
+
+fn palette_for(mode: &str, appearance: WindowAppearance) -> Palette {
+    let dark = match mode {
         "dark" => true,
         "light" => false,
         _ => matches!(
-            cx.window_appearance(),
+            appearance,
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         ),
     };
@@ -341,4 +345,22 @@ pub(super) fn sync_targets(w: &Window, cx: &mut App) {
             w.refresh();
         }
     })
+}
+
+#[cfg(test)]
+#[std::prelude::v1::test]
+fn system_following_and_forced_themes_match_the_legacy_accent() {
+    use WindowAppearance::*;
+    for (mode, appearance, dark) in [
+        ("system", Light, false),
+        ("system", Dark, true),
+        ("system", VibrantLight, false),
+        ("system", VibrantDark, true),
+        ("light", Dark, false),
+        ("dark", Light, true),
+    ] {
+        let colors = palette_for(mode, appearance);
+        assert_eq!(colors.dark, dark);
+        assert_eq!(colors.accent, rgb(if dark { 0x2997ff } else { 0x0071e3 }));
+    }
 }

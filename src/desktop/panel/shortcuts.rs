@@ -6,6 +6,20 @@ pub(super) struct Recording {
     hint: String,
     invalid: bool,
 }
+impl Recording {
+    fn preview(&mut self, m: Modifiers) {
+        let keys = modifiers(m);
+        if keys.is_empty() && self.invalid {
+            return;
+        }
+        self.invalid = false;
+        self.hint = if keys.is_empty() {
+            String::new()
+        } else {
+            format!("{} + …", keys.join(" + "))
+        };
+    }
+}
 fn modifiers(m: Modifiers) -> Vec<&'static str> {
     [
         (m.control, "Ctrl"),
@@ -55,17 +69,21 @@ impl Panel {
         cx: &mut Context<Self>,
     ) {
         if let Some(record) = &mut self.recorder {
-            let keys = modifiers(e.modifiers);
-            if keys.is_empty() && record.invalid {
-                return;
-            }
-            record.invalid = false;
-            record.hint = if keys.is_empty() {
-                String::new()
-            } else {
-                format!("{} + …", keys.join(" + "))
-            };
+            record.preview(e.modifiers);
             cx.notify();
+        }
+    }
+    pub(super) fn key_up(&mut self, e: &KeyUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(record) = &mut self.recorder {
+            if modifiers(e.keystroke.modifiers).is_empty()
+                && !record.hint.is_empty()
+                && !record.invalid
+            {
+                record.hint.clear();
+                cx.notify();
+            }
+            cx.stop_propagation();
+            w.prevent_default();
         }
     }
     pub(super) fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -88,7 +106,7 @@ impl Panel {
                     record.hint = t(cx, "hk.need_mod_hint");
                     record.invalid = true
                 }
-                Edit::Preview => (),
+                Edit::Preview => record.preview(e.keystroke.modifiers),
             }
             cx.stop_propagation();
             w.prevent_default();
@@ -224,3 +242,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod checks;

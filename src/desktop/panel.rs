@@ -392,6 +392,7 @@ impl Render for Panel {
             .text_color(p.text)
             .bg(p.bg)
             .capture_key_down(cx.listener(Self::key_down))
+            .capture_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers))
             .child(sidebar)
             .child(col().flex_1().min_w_0().h_full().child(title).child(page))
