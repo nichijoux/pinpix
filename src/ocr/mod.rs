@@ -1,5 +1,9 @@
 //! Both recognizers return boxes in the coordinate space of the input pixels.
 pub mod models;
+mod ort;
+mod paddle;
+mod service;
+pub use service::{Engine, Service};
 mod system;
 use crate::pin::Word;
 pub use system::{NoLanguage, system};

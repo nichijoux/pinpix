@@ -52,7 +52,7 @@ fn preferred() -> Option<OcrEngine> {
     OcrEngine::TryCreateFromLanguage(&best?).ok()
 }
 const PAD: u32 = 24;
-fn edge(img: &RgbaImage) -> [u8; 3] {
+pub(super) fn edge(img: &RgbaImage, samples: u32) -> [u8; 3] {
     let (w, h) = img.dimensions();
     let mut sum = [0u32; 3];
     let mut n = 0u32;
@@ -62,11 +62,11 @@ fn edge(img: &RgbaImage) -> [u8; 3] {
         }
         n += 1;
     };
-    for x in (0..w).step_by((w / 24).max(1) as usize) {
+    for x in (0..w).step_by((w / samples).max(1) as usize) {
         add(img[(x, 0)]);
         add(img[(x, h - 1)])
     }
-    for y in (0..h).step_by((h / 24).max(1) as usize) {
+    for y in (0..h).step_by((h / samples).max(1) as usize) {
         add(img[(0, y)]);
         add(img[(w - 1, y)])
     }
@@ -77,7 +77,7 @@ fn edge(img: &RgbaImage) -> [u8; 3] {
 fn prepare(src: &RgbaImage, max: u32) -> (RgbaImage, f64) {
     let max = if max < 256 { 4096 } else { max };
     let (w, h) = src.dimensions();
-    let [r, g, b] = edge(src);
+    let [r, g, b] = edge(src, 24);
     let dark = 0.2126 * r as f64 + 0.7152 * g as f64 + 0.0722 * (b as f64) < 115.;
     let invert = |v: u8| if dark { 255 - v } else { v };
     let scale = f64::min(
