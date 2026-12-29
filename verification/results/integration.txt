@@ -1,0 +1,35 @@
+[mygo-peer.ps1]
+test packaged_socket_key_priority_and_utf8_limit ... ok
+test cold_start_has_one_owner_and_restart_waits_for_unlock ... ok
+paired with MyGo v0.10.0 in both directions
+test unicode_launch_before_storage_and_compatible_peer ... ok
+
+[settings-roundtrip.ps1]
+PINPIX_SETTINGS_OK,defaults,Go-Rust-Go,Rust-Go-Rust
+PINPIX_SETTINGS_OK,legacy,Go-Rust-Go,Rust-Go-Rust
+PINPIX_SETTINGS_OK,mixed,Go-Rust-Go,Rust-Go-Rust
+PINPIX_SETTINGS_OK,bounds,Go-Rust-Go,Rust-Go-Rust
+PINPIX_SETTINGS_OK,invalid,Go-Rust-Go,Rust-Go-Rust
+PINPIX_SETTINGS_OK,sparse,Go-Rust-Go,Rust-Go-Rust
+PINPIX_SETTINGS_OK,corrupt,Go-Rust-Go,Rust-Go-Rust
+
+[mutations.ps1]
+PINPIX_FAULT_REJECTED,shift-rect,reference_pixels
+PINPIX_CONTROL_PASSED,shift-rect
+PINPIX_FAULT_REJECTED,missing-frame,record::clip::checks::spill_seek_and_independent_trims
+PINPIX_CONTROL_PASSED,missing-frame
+PINPIX_FAULT_REJECTED,retained-handle,record::clip::checks::spill_seek_and_independent_trims
+PINPIX_CONTROL_PASSED,retained-handle
+
+[tests on D3D11, OLE and channel sums]
+test canvas::effects::box_average_matches_division_for_every_reachable_sum ... ok
+test native::drag::consumer::shell_reads_delayed_file_and_retries_after_blocked_or_missing_destination ... ok
+test native::drag::tests::lazy_ole_formats_outlive_history ... ok
+test native::hdr::contract::exact_white_level_boundaries_channels_pitch_and_short_rows ... ok
+test native::hdr::tests::fp16_white_point_and_rolloff ... ok
+test native::hdr::textures::staged_fp16_rows_reuse_the_same_texture_and_unmap_between_frames ... ok
+test blur_matches_direct_sum ... ok
+
+[OLE and Shell, Unicode temp path]
+test native::drag::tests::lazy_ole_formats_outlive_history ... ok
+test native::drag::consumer::shell_reads_delayed_file_and_retries_after_blocked_or_missing_destination ... ok

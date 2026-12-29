@@ -2,7 +2,7 @@ source,mapped_lines,hit_lines,percent
 src/ai/mod.rs,134,132,98.51
 src/ai/models.rs,57,57,100.00
 src/barcode.rs,53,51,96.23
-src/canvas/effects.rs,203,193,95.07
+src/canvas/effects.rs,209,199,95.22
 src/canvas/mod.rs,166,147,88.55
 src/canvas/paint.rs,271,261,96.31
 src/desktop/hud.rs,98,86,87.76
@@ -17,8 +17,8 @@ src/desktop/overlay/view.rs,295,250,84.75
 src/desktop/panel/home/command.rs,101,101,100.00
 src/desktop/panel/home/drag.rs,44,41,93.18
 src/desktop/panel/home.rs,283,225,79.51
-src/desktop/panel/preferences.rs,620,485,78.23
-src/desktop/panel/shortcuts.rs,172,152,88.37
+src/desktop/panel/preferences.rs,620,486,78.39
+src/desktop/panel/shortcuts.rs,172,143,83.14
 src/desktop/panel.rs,404,368,91.09
 src/desktop/pins/actions.rs,170,120,70.59
 src/desktop/pins/mod.rs,346,301,86.99
@@ -26,7 +26,7 @@ src/desktop/pins/selection.rs,156,112,71.79
 src/desktop/pins/view.rs,219,205,93.61
 src/desktop/preview.rs,215,184,85.58
 src/desktop/recognition/codes.rs,162,151,93.21
-src/desktop/recognition/manager.rs,131,119,90.84
+src/desktop/recognition/manager.rs,131,120,91.60
 src/desktop/recognition/mod.rs,182,168,92.31
 src/desktop/recording/trim.rs,275,255,92.73
 src/desktop/recording.rs,159,124,77.99
@@ -48,8 +48,9 @@ src/native/autorun.rs,30,21,70.00
 src/native/capture.rs,161,136,84.47
 src/native/clipboard.rs,174,124,71.26
 src/native/dialog.rs,126,81,64.29
-src/native/drag.rs,118,66,55.93
-src/native/hdr.rs,191,36,18.85
+src/native/drag/shell.rs,25,18,72.00
+src/native/drag.rs,126,88,69.84
+src/native/hdr.rs,206,101,49.03
 src/native/host.rs,180,141,78.33
 src/native/input.rs,92,45,48.91
 src/native/mod.rs,23,12,52.17
@@ -82,4 +83,4 @@ src/stitch/mod.rs,243,234,96.30
 src/storage.rs,185,174,94.05
 src/task.rs,65,64,98.46
 src/update.rs,183,175,95.63
-TOTAL,14315,12455,87.01
+TOTAL,14369,12559,87.40

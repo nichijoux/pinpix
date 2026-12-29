@@ -1,0 +1,8 @@
+[Named station, first attempt]
+called `Result::unwrap()` on an `Err` value: Error { code: HRESULT(0x80070005), message: "拒绝访问。" }
+
+[Exclusive station with system-assigned fallback]
+isolated window station unavailable, refusing clipboard and hotkey access: Error { code: HRESULT(0x800700B7), message: "当文件已存在时，无法创建该文件。" }
+test isolated_wndproc_tray_broadcast_and_seven_hotkey_routes ... FAILED
+test private_clipboard_unicode_png_dib_fallback_and_file_priority ... FAILED
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
