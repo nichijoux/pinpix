@@ -1,0 +1,127 @@
+use crate::geometry::{Pt, Rect};
+use anyhow::{Result, ensure};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
+
+pub fn hwnd(window: &gpui::Window) -> HWND {
+    let RawWindowHandle::Win32(win) = HasWindowHandle::window_handle(window)
+        .expect("live GPUI window")
+        .as_raw()
+    else {
+        unreachable!()
+    };
+    HWND(win.hwnd.get() as *mut _)
+}
+pub fn client(h: HWND) -> Result<Rect> {
+    let mut r = RECT::default();
+    let mut origin = POINT::default();
+    unsafe {
+        GetClientRect(h, &mut r)?;
+        ClientToScreen(h, &mut origin).ok()?;
+    }
+    Ok(Rect::from(r).shift(origin.into()))
+}
+pub fn outer(h: HWND) -> Result<Rect> {
+    let mut r = RECT::default();
+    unsafe {
+        GetWindowRect(h, &mut r)?;
+    }
+    Ok(r.into())
+}
+pub fn foreground(h: HWND) {
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h);
+    }
+}
+pub fn move_top(h: HWND, r: Rect) -> Result<()> {
+    ensure!(!r.empty(), "empty window rectangle");
+    unsafe {
+        SetWindowPos(
+            h,
+            Some(HWND_TOPMOST),
+            r.l,
+            r.t,
+            r.w(),
+            r.h(),
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        )?;
+    }
+    Ok(())
+}
+pub fn position(h: HWND, p: Pt) {
+    unsafe {
+        let _ = SetWindowPos(
+            h,
+            None,
+            p.x,
+            p.y,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+        );
+    }
+}
+pub fn popup(h: HWND, r: Rect, interactive: bool, exclude: bool) -> Result<()> {
+    unsafe {
+        // GPUI creates a topmost tool window. Strip the remaining non-client
+        // frame before placing it in physical pixels, independent of its DPI.
+        let style = GetWindowLongW(h, GWL_STYLE) as u32;
+        let mask = WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME;
+        SetWindowLongW(h, GWL_STYLE, ((style & !mask.0) | WS_POPUP.0) as i32);
+        if !interactive {
+            let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            SetWindowLongW(h, GWL_EXSTYLE, (style | WS_EX_NOACTIVATE.0) as i32);
+        }
+        if exclude && SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE).is_err() {
+            log::warn!("capture exclusion unavailable")
+        }
+        SetWindowPos(
+            h,
+            Some(HWND_TOPMOST),
+            r.l,
+            r.t,
+            r.w(),
+            r.h(),
+            SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
+        )?;
+        // Mixed DPI transitions can change the frame on the first WM_DPICHANGED.
+        let actual = client(h)?;
+        if actual != r {
+            let bounds = outer(h)?;
+            let adjusted = Rect::xywh(
+                bounds.l + r.l - actual.l,
+                bounds.t + r.t - actual.t,
+                bounds.w() + r.w() - actual.w(),
+                bounds.h() + r.h() - actual.h(),
+            );
+            move_top(h, adjusted)?;
+        }
+    }
+    Ok(())
+}
+pub fn opacity(h: HWND, alpha: u8, passthrough: bool) -> Result<()> {
+    unsafe {
+        let mut ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        ex &= !(WS_EX_TRANSPARENT | WS_EX_LAYERED).0;
+        if passthrough {
+            ex |= WS_EX_TRANSPARENT.0;
+        }
+        if passthrough || alpha < 255 {
+            ex |= WS_EX_LAYERED.0;
+        }
+        SetWindowLongW(h, GWL_EXSTYLE, ex as i32);
+        if ex & WS_EX_LAYERED.0 != 0 {
+            SetLayeredWindowAttributes(h, COLORREF(0), alpha, LWA_ALPHA)?;
+        }
+    }
+    Ok(())
+}
+pub fn trim() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}

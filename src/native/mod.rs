@@ -1,7 +1,10 @@
 //! Thin, thread-affine Win32 adapters. Raw window handles are never moved to
 //! worker threads. Window events reenter the app only via the command queue.
+pub mod autorun;
 pub mod capture;
 pub mod clipboard;
+pub mod host;
+pub mod window;
 
 use crate::geometry::{Pt, Rect, pt, rect};
 use windows::Win32::Foundation::{POINT, RECT};

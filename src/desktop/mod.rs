@@ -1,0 +1,268 @@
+//! GPUI owns every view and this state. Worker threads only return owned
+//! results. Native broadcasts and subsequent launches enter via queues.
+mod kit;
+mod menu;
+mod panel;
+#[cfg(test)]
+mod tests;
+mod toast;
+
+use gpui::{prelude::*, *};
+use image::RgbaImage;
+use pinpix::{
+    history::{self, History},
+    instance::Launch,
+    locale::Language,
+    native::{
+        autorun, capture, clipboard,
+        host::{Host, Signal},
+        window as win,
+    },
+    settings::Settings,
+    storage::Paths,
+};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+struct Desktop {
+    paths: Paths,
+    settings: Settings,
+    lang: Language,
+    history: History,
+    host: Host,
+    system_integration: bool,
+    panel: Option<AnyWindowHandle>,
+    opening: bool,
+    tab: usize,
+    toast: Option<AnyWindowHandle>,
+    toast_id: u64,
+    idle_id: u64,
+    logo: Arc<RenderImage>,
+}
+impl Global for Desktop {}
+fn state(cx: &App) -> &Desktop {
+    cx.global::<Desktop>()
+}
+fn edit(cx: &mut App) -> &mut Desktop {
+    cx.global_mut::<Desktop>()
+}
+fn lang(cx: &App) -> Language {
+    state(cx).lang
+}
+fn t(cx: &App, key: &str) -> String {
+    lang(cx).t(key)
+}
+fn after(cx: &App, ms: u64, f: impl FnOnce(&mut App) + 'static) {
+    let timer = cx.background_executor().timer(Duration::from_millis(ms));
+    cx.spawn(async move |cx| {
+        timer.await;
+        cx.update(|cx| {
+            if cx.has_global::<Desktop>() {
+                f(cx)
+            }
+        });
+    })
+    .detach();
+}
+fn close(handle: Option<AnyWindowHandle>, cx: &mut App) {
+    if let Some(w) = handle {
+        let _ = w.update(cx, |_, w, _| w.remove_window());
+    }
+}
+fn open<V: Render + 'static>(
+    opts: WindowOptions,
+    cx: &mut App,
+    view: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) {
+    let task = cx.open_window(opts, view);
+    cx.spawn(async move |cx| {
+        if let Err(e) = task.await {
+            log::error!("open window: {e}");
+            cx.update(|cx| {
+                if cx.has_global::<Desktop>() {
+                    edit(cx).opening = false
+                }
+            });
+        }
+    })
+    .detach()
+}
+
+pub fn start(
+    cx: &mut App,
+    paths: Paths,
+    mut settings: Settings,
+    launches: async_channel::Receiver<Launch>,
+    system_integration: bool,
+) -> anyhow::Result<()> {
+    cx.set_quit_mode(QuitMode::Explicit);
+    gpui_component::init(cx);
+    let (tx, rx) = async_channel::unbounded();
+    let mut host = Host::new(tx)?;
+    let mut tray_error = false;
+    if system_integration {
+        if let Ok(enabled) = autorun::enabled() {
+            settings.launch_at_startup = enabled;
+        }
+        if let Err(e) = host.attach_tray() {
+            log::error!("tray: {e}");
+            tray_error = true;
+        }
+        host.bind(&settings.hotkeys, &[5]);
+    }
+    let logo = image::load_from_memory(include_bytes!("../../resources/icon.png"))?
+        .thumbnail(96, 96)
+        .into_rgba8();
+    let lang = Language::resolve(&settings.language);
+    cx.set_global(Desktop {
+        paths,
+        settings,
+        lang,
+        host,
+        history: History::default(),
+        system_integration,
+        opening: false,
+        panel: None,
+        tab: 0,
+        toast: None,
+        toast_id: 0,
+        idle_id: 0,
+        logo: kit::render_image(logo),
+    });
+    kit::apply_theme(cx);
+    cx.spawn(async move |cx| {
+        while let Ok(event) = rx.recv().await {
+            cx.update(|cx| {
+                if !cx.has_global::<Desktop>() {
+                    return;
+                }
+                match event {
+                    Signal::Open => panel::show(cx, 0),
+                    Signal::Menu => menu::tray(cx),
+                    Signal::Shortcut(5) => fullscreen(cx),
+                    Signal::Recreate if state(cx).system_integration => {
+                        if edit(cx).host.attach_tray().is_err() {
+                            log::warn!("could not recreate tray icon")
+                        }
+                    }
+                    Signal::Quit => cx.quit(),
+                    _ => {}
+                }
+            });
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        while launches.recv().await.is_ok() {
+            cx.update(|cx| {
+                if cx.has_global::<Desktop>() {
+                    panel::show(cx, 0)
+                }
+            });
+        }
+    })
+    .detach();
+    cx.on_window_closed(|cx, id| {
+        if !cx.has_global::<Desktop>() {
+            return;
+        }
+        let s = edit(cx);
+        if s.panel.is_some_and(|h| h.window_id() == id) {
+            s.panel = None;
+        }
+        if s.toast.is_some_and(|h| h.window_id() == id) {
+            s.toast = None;
+        }
+        s.idle_id += 1;
+        let generation = s.idle_id;
+        if cx.windows().is_empty() {
+            after(cx, 4000, move |cx| {
+                if state(cx).idle_id == generation && cx.windows().is_empty() {
+                    win::trim()
+                }
+            });
+        }
+    })
+    .detach();
+    cx.on_app_quit(|cx| {
+        if cx.has_global::<Desktop>() {
+            cx.remove_global::<Desktop>();
+        }
+        async {}
+    })
+    .detach();
+    if tray_error {
+        panel::show(cx, 0);
+    }
+    Ok(())
+}
+
+fn fullscreen(cx: &mut App) {
+    after(cx, 120, |cx| {
+        let frame = cx.background_spawn(async { capture::primary() });
+        cx.spawn(async move |cx| {
+            let img = frame.await;
+            cx.update(|cx| match img {
+                Ok(img) => copy_image(cx, Arc::new(img), Some(t(cx, "home.fullscreen"))),
+                Err(e) => {
+                    log::warn!("primary capture: {e}");
+                    toast::show(cx, t(cx, "toast.fullscreen_failed"))
+                }
+            });
+        })
+        .detach()
+    });
+}
+
+fn copy_image(cx: &mut App, img: Arc<RgbaImage>, title: Option<String>) {
+    let worker = cx.background_spawn(async move {
+        let bytes = history::encode(&img);
+        (img, bytes)
+    });
+    cx.spawn(async move |cx| {
+        let (img, bytes) = worker.await;
+        cx.update(move |cx| {
+            if !cx.has_global::<Desktop>() {
+                return;
+            }
+            let s = edit(cx);
+            let result = bytes.map_err(anyhow::Error::from).and_then(|bytes| {
+                if s.system_integration {
+                    clipboard::write_image(s.host.hwnd, &img, &bytes)?;
+                }
+                if let Some(title) = title {
+                    s.history.record(&img, bytes, title);
+                }
+                Ok(())
+            });
+            match result {
+                Ok(()) => {
+                    toast::show(cx, t(cx, "toast.copied"));
+                    cx.refresh_windows();
+                }
+                Err(e) => toast::show(cx, lang(cx).format("toast.copy_failed", &[&e])),
+            }
+        });
+    })
+    .detach()
+}
+fn copy_text(cx: &mut App, text: &str) {
+    let s = state(cx);
+    if s.system_integration
+        && let Err(e) = clipboard::write_text(s.host.hwnd, text)
+    {
+        toast::show(cx, s.lang.format("toast.copy_failed", &[&e]));
+        return;
+    }
+    toast::show(cx, t(cx, "toast.copied_text"));
+}
+fn explore(path: &std::path::Path) {
+    let mut cmd = std::process::Command::new("explorer.exe");
+    if path.is_file() {
+        cmd.arg(format!("/select,{}", path.display()));
+    } else if path.exists() {
+        cmd.arg(path);
+    } else if let Some(parent) = path.parent() {
+        cmd.arg(parent);
+    }
+    let _ = cmd.spawn();
+}

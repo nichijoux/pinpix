@@ -7,7 +7,12 @@ version = "1.1.1"
 edition = "2024"
 rust-version = "1.101"
 publish = false
+default-run = "PinPix"
 autobins = false
+
+[[bin]]
+name = "PinPix"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
