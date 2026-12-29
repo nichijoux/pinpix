@@ -74,7 +74,7 @@ pub(super) fn restore(cx: &mut App) {
     match edit(cx).pins.restore.pop() {
         Ok(Some((item, transform))) => show(cx, item, transform),
         Ok(None) => toast::show(cx, t(cx, "toast.no_closed_pin")),
-        Err(e) => toast::show(cx, e.to_string()),
+        Err(_) => log::warn!("discarded unreadable restore snapshot"),
     }
 }
 pub(super) fn open_card(cx: &mut App, item: Payload) {

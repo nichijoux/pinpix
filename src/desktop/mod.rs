@@ -304,25 +304,25 @@ fn fullscreen(cx: &mut App) {
 }
 
 fn copy_image(cx: &mut App, img: Arc<RgbaImage>, title: Option<String>) {
-    let worker = background(cx, None, async move {
-        let bytes = history::encode(&img);
-        (img, bytes)
-    });
+    let worker = background(
+        cx,
+        None,
+        async move { history::PreparedCopy::new(img, title) },
+    );
     cx.spawn(async move |cx| {
-        let (img, bytes) = worker.await;
+        let prepared = worker.await;
         cx.update(move |cx| {
             if !cx.has_global::<Desktop>() {
                 return;
             }
             let s = edit(cx);
-            let result = bytes.map_err(anyhow::Error::from).and_then(|bytes| {
-                if s.system_integration {
-                    clipboard::write_image(s.host.hwnd, &img, &bytes)?;
-                }
-                if let Some(title) = title {
-                    s.history.record(&img, bytes, title);
-                }
-                Ok(())
+            let result = prepared.map_err(anyhow::Error::from).and_then(|copy| {
+                copy.publish(&mut s.history, |img, bytes| {
+                    if s.system_integration {
+                        clipboard::write_image(s.host.hwnd, img, bytes)?;
+                    }
+                    Ok(())
+                })
             });
             match result {
                 Ok(()) => {

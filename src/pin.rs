@@ -206,7 +206,9 @@ impl Snapshot {
             }
             Self::Card(card) => return Ok(card),
         };
-        let base = Arc::new(image::load_from_memory(&data)?.into_rgba8());
+        let base = Arc::new(
+            image::load_from_memory_with_format(&data, image::ImageFormat::Png)?.into_rgba8(),
+        );
         Ok(Payload::Image {
             base,
             original: Some(data),
@@ -538,3 +540,6 @@ mod tests {
         assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
     }
 }
+
+#[cfg(test)]
+mod lifetime;

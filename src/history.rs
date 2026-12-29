@@ -83,6 +83,37 @@ pub struct History {
     next: u64,
     entries: VecDeque<Entry>,
 }
+
+/// Compression and hashing run in the worker. Publication and promotion
+/// stay on the UI thread that owns the clipboard and session history.
+pub struct PreparedCopy {
+    source: Arc<RgbaImage>,
+    bytes: Png,
+    record: Option<(String, [u8; 32])>,
+}
+impl PreparedCopy {
+    pub fn new(source: Arc<RgbaImage>, title: Option<String>) -> image::ImageResult<Self> {
+        let bytes = encode(&source)?;
+        let record = title.map(|title| (title, Sha256::digest(&bytes).into()));
+        Ok(Self {
+            source,
+            bytes,
+            record,
+        })
+    }
+    pub fn publish(
+        self,
+        history: &mut History,
+        send: impl FnOnce(&RgbaImage, &Png) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        send(&self.source, &self.bytes)?;
+        if let Some((title, digest)) = self.record {
+            history.insert(&self.source, self.bytes, title, digest);
+        }
+        Ok(())
+    }
+}
+
 impl History {
     pub fn entries(&self) -> &VecDeque<Entry> {
         &self.entries
@@ -95,6 +126,9 @@ impl History {
     }
     pub fn record(&mut self, img: &RgbaImage, png: Png, title: String) -> Entry {
         let digest: [u8; 32] = Sha256::digest(&png).into();
+        self.insert(img, png, title, digest)
+    }
+    fn insert(&mut self, img: &RgbaImage, png: Png, title: String, digest: [u8; 32]) -> Entry {
         let now = Local::now();
         let item = if let Some(i) = self.entries.iter().position(|e| e.digest == digest) {
             let mut old = self.entries.remove(i).unwrap();
