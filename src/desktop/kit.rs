@@ -17,7 +17,24 @@ pub(super) struct Palette {
     pub line: Rgba,
 }
 pub(super) fn palette(cx: &App) -> Palette {
-    palette_for(&state(cx).settings.theme, cx.window_appearance())
+    let s = state(cx);
+    palette_for(&s.settings.theme, s.appearance)
+}
+
+// GPUI's Windows backend creates a WinRT UISettings instance on every
+// window_appearance() call. Query it on broadcast, including in tray-only
+// mode, and keep GPUI components and PinPix controls on the same palette.
+pub(super) fn refresh_appearance(cx: &mut App) {
+    if !cx.has_global::<Desktop>() {
+        return;
+    }
+    let appearance = cx.window_appearance();
+    if state(cx).appearance != appearance {
+        edit(cx).appearance = appearance;
+        if state(cx).settings.theme == "system" {
+            apply_theme(cx);
+        }
+    }
 }
 
 fn palette_for(mode: &str, appearance: WindowAppearance) -> Palette {
@@ -389,4 +406,45 @@ fn system_following_and_forced_themes_match_the_legacy_accent() {
         assert_eq!(colors.dark, dark);
         assert_eq!(colors.accent, rgb(if dark { 0x2997ff } else { 0x0071e3 }));
     }
+}
+
+#[cfg(test)]
+#[std::prelude::v1::test]
+fn system_colors_reach_components_while_only_the_hidden_host_is_open() {
+    use WindowAppearance::*;
+    use gpui_component::{Theme, ThemeMode};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    probe::run(async |cx| {
+        for (msg, system) in [(WM_SETTINGCHANGE, true), (WM_THEMECHANGED, false)] {
+            let actual = cx.update(|cx| {
+                assert!(cx.windows().is_empty());
+                let now = cx.window_appearance();
+                let dark = palette_for("system", now).dark;
+                let s = edit(cx);
+                s.appearance = if dark { Light } else { Dark };
+                s.settings.theme = if system {
+                    "system"
+                } else if dark {
+                    "light"
+                } else {
+                    "dark"
+                }
+                .into();
+                apply_theme(cx);
+                assert_ne!(palette(cx).dark, dark);
+                assert_ne!(Theme::global(cx).mode == ThemeMode::Dark, dark);
+                unsafe {
+                    SendMessageW(state(cx).host.hwnd, msg, None, None);
+                }
+                now
+            });
+            probe::until(cx, |cx| state(cx).appearance == actual).await;
+            cx.update(|cx| {
+                let expected = system == palette_for("system", actual).dark;
+                assert_eq!(palette(cx).dark, expected);
+                assert_eq!(Theme::global(cx).mode == ThemeMode::Dark, expected);
+                assert!(cx.windows().is_empty());
+            });
+        }
+    })
 }

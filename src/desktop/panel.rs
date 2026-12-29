@@ -215,12 +215,8 @@ pub(super) fn show(cx: &mut App, tab: usize) {
                 }
             })
             .detach();
-            cx.observe_window_appearance(w, |_, _, cx| {
-                if state(cx).settings.theme == "system" {
-                    apply_theme(cx)
-                }
-            })
-            .detach();
+            cx.observe_window_appearance(w, |_, _, cx| refresh_appearance(cx))
+                .detach();
             let mut placement = saved;
             placement.record(w);
             Panel {

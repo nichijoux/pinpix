@@ -58,6 +58,7 @@ struct Desktop {
     paths: Paths,
     settings: Settings,
     lang: Language,
+    appearance: WindowAppearance,
     history: History,
     host: Host,
     system_integration: bool,
@@ -189,6 +190,7 @@ pub fn start_with_jobs(
         paths,
         settings,
         lang,
+        appearance: cx.window_appearance(),
         host,
         history: History::default(),
         system_integration,
@@ -226,6 +228,7 @@ pub fn start_with_jobs(
                     }
                     Signal::Quit => cx.quit(),
                     Signal::MotionChanged => cx.set_reduce_motion(win::reduce_motion()),
+                    Signal::AppearanceChanged => kit::refresh_appearance(cx),
                     _ => {}
                 }
             });

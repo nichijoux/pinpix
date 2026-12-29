@@ -23,6 +23,7 @@ pub enum Signal {
     Shortcut(usize),
     Recreate,
     MotionChanged,
+    AppearanceChanged,
     Quit,
 }
 thread_local! {
@@ -52,6 +53,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 WM_SETTINGCHANGE if w.0 == SPI_SETCLIENTAREAANIMATION.0 as usize => {
                     Signal::MotionChanged
                 }
+                WM_SETTINGCHANGE if w.0 == 0 => Signal::AppearanceChanged,
+                WM_THEMECHANGED => Signal::AppearanceChanged,
                 WM_ENDSESSION if w.0 != 0 => Signal::Quit,
                 m if m != 0 && m == *taskbar => Signal::Recreate,
                 _ => return false,
