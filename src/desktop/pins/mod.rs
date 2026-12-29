@@ -109,7 +109,7 @@ pub(super) fn captured(cx: &mut App, image: Arc<RgbaImage>, position: Pt, title:
         },
     );
 }
-fn show(cx: &mut App, card: Payload, transform: Transform) {
+pub(super) fn show(cx: &mut App, card: Payload, transform: Transform) {
     let dpi = capture::at(transform.position).map_or(1., |m| m.scale);
     let r = card.bounds(transform, false, dpi);
     let texture = card
@@ -162,6 +162,7 @@ fn show(cx: &mut App, card: Payload, transform: Transform) {
             })
             .detach();
             cx.on_release(|this, cx| {
+                this.ocr_stop.cancel();
                 let bar = this.bar.take();
                 cx.defer(move |cx| close(bar, cx));
                 if let Some(texture) = this.texture.take() {
@@ -179,8 +180,15 @@ fn show(cx: &mut App, card: Payload, transform: Transform) {
                 cx.refresh_windows();
             })
             .detach();
+            let ocr_stop = pinpix::task::Cancel::default();
+            if state(cx).system_integration
+                && let Some(source) = card.image()
+            {
+                listen(cx, source, ocr_stop.clone());
+            }
             Pin {
                 card,
+                ocr_stop,
                 info,
                 focus,
                 handle,
@@ -208,6 +216,7 @@ fn show(cx: &mut App, card: Payload, transform: Transform) {
     })
 }
 struct Pin {
+    ocr_stop: pinpix::task::Cancel,
     card: Payload,
     info: String,
     focus: FocusHandle,
@@ -381,5 +390,125 @@ impl Pin {
         });
         self.apply(w, cx);
         cx.stop_propagation();
+    }
+}
+
+fn listen(cx: &mut Context<Pin>, source: &Arc<RgbaImage>, stop: pinpix::task::Cancel) {
+    let source = Arc::downgrade(source);
+    let (service, engine) = recognition::selected(cx);
+    let worker = cx.background_spawn(async move {
+        let img = source.upgrade()?;
+        let result = service.for_pin(engine, &img, &stop).ok()?;
+        (!stop.stopped()).then(|| pinpix::pin::characters(&result.words))
+    });
+    cx.spawn(async move |weak, cx| {
+        if let Some(chars) = worker.await {
+            let _ = weak.update(cx, move |this, cx| {
+                if !this.ocr_stop.stopped() {
+                    this.words.chars = chars;
+                    cx.notify()
+                }
+            });
+        }
+    })
+    .detach()
+}
+
+#[cfg(all(test, feature = "winrt-test"))]
+mod native_words {
+    use super::*;
+    use std::prelude::v1::test;
+    #[test]
+    fn pin_words_before_after_ocr_and_transforms() {
+        probe::run(async |cx| {
+            cx.update(|cx| {
+                open_card(
+                    cx,
+                    Payload::Image {
+                        base: Arc::new(probe::printed()),
+                        original: None,
+                    },
+                )
+            });
+            probe::until(cx, |cx| state(cx).pins.stats() == (1, 0)).await;
+            let (h, view) = cx.update(|cx| {
+                let h = state(cx).pins.live[0].window;
+                let v = h
+                    .update(cx, |root, _, _| root.downcast::<Pin>().ok().unwrap())
+                    .unwrap();
+                v.update(cx, |this, cx| {
+                    assert!(this.words.at(pos(100., 60.)).is_none());
+                    listen(cx, this.card.image().unwrap(), this.ocr_stop.clone())
+                });
+                (h, v)
+            });
+            probe::until(cx, |cx| !view.read(cx).words.chars.is_empty()).await;
+            let stop = cx.update(|cx| {
+                let stop = view.read(cx).ocr_stop.clone();
+                h.update(cx, |_, w, cx| {
+                    view.update(cx, |this, cx| {
+                        let all = this
+                            .words
+                            .chars
+                            .iter()
+                            .map(|c| c.text.as_str())
+                            .collect::<String>();
+                        assert_eq!(all, "截图测试2026PinPix12345");
+                        for a in [Action::Flip, Action::Rotate, Action::Gray] {
+                            this.action(a, w, cx)
+                        }
+                        let c = this.words.chars[0].rect.center();
+                        let at = this.transform.to_view(
+                            pos(c.x as f64, c.y as f64),
+                            (560, 200),
+                            size_of_view(w),
+                        );
+                        let position = point(px(at.x as f32), px(at.y as f32));
+                        this.motion(
+                            &MouseMoveEvent {
+                                position,
+                                pressed_button: None,
+                                modifiers: Modifiers::default(),
+                            },
+                            w,
+                            cx,
+                        );
+                        assert!(this.hover_word);
+                        this.down(
+                            &MouseDownEvent {
+                                position,
+                                button: MouseButton::Left,
+                                modifiers: Modifiers::default(),
+                                click_count: 2,
+                                first_mouse: false,
+                            },
+                            w,
+                            cx,
+                        );
+                        assert_eq!(this.words.text().replace(' ', ""), "截图测试2026");
+                        this.action(Action::Escape, w, cx);
+                        assert!(this.words.selected.is_empty());
+                        this.motion(
+                            &MouseMoveEvent {
+                                position,
+                                pressed_button: None,
+                                modifiers: Modifiers {
+                                    alt: true,
+                                    ..Default::default()
+                                },
+                            },
+                            w,
+                            cx,
+                        );
+                        assert!(!this.hover_word);
+                        this.action(Action::Close, w, cx);
+                    })
+                })
+                .unwrap();
+                stop
+            });
+            drop(view);
+            probe::until(cx, |cx| state(cx).pins.stats().0 == 0 && stop.stopped()).await;
+        })
     }
 }

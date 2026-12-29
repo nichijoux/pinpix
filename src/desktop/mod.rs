@@ -8,6 +8,7 @@ mod pins;
 mod preview;
 #[cfg(test)]
 mod probe;
+mod recognition;
 #[cfg(test)]
 mod tests;
 mod toast;
@@ -29,6 +30,7 @@ use pinpix::{
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 struct Desktop {
+    local: recognition::Local,
     pins: pins::Registry,
     capture: overlay::Group,
     paths: Paths,
@@ -121,6 +123,7 @@ pub fn start(
         .into_rgba8();
     let lang = Language::resolve(&settings.language);
     cx.set_global(Desktop {
+        local: recognition::Local::new(&paths),
         pins: Default::default(),
         capture: Default::default(),
         paths,

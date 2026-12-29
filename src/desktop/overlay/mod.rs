@@ -164,6 +164,9 @@ fn present(cx: &mut App, id: u64, mut frames: Vec<Frozen>, nodes: Vec<Node>, cur
                 let focus = cx.focus_handle();
                 focus.focus(w, cx);
                 cx.on_release(|this: &mut Overlay, cx| {
+                    if let Some(job) = this.mosaic.take() {
+                        job.cancel()
+                    }
                     cx.drop_image(this.frame.image.clone(), None);
                     if let Some((_, image)) = this.preview.take() {
                         cx.drop_image(image, None);
@@ -182,6 +185,7 @@ fn present(cx: &mut App, id: u64, mut frames: Vec<Frozen>, nodes: Vec<Node>, cur
                     more: false,
                     preview: None,
                     rendering: false,
+                    mosaic: None,
                     rendered: 0,
                 }
             });
@@ -197,6 +201,7 @@ fn present(cx: &mut App, id: u64, mut frames: Vec<Frozen>, nodes: Vec<Node>, cur
 }
 
 struct Overlay {
+    mosaic: Option<pinpix::task::Cancel>,
     id: u64,
     i: usize,
     desk: Rc<Focus>,

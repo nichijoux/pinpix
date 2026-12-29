@@ -3,6 +3,8 @@ use super::*;
 pub(super) enum Action {
     Copy,
     CopyAll,
+    Ocr,
+    Scan,
     Annotate,
     Undo,
     Export,
@@ -39,6 +41,14 @@ impl Pin {
         match action {
             Copy if !self.words.selected.is_empty() => copy_text(cx, &self.words.text()),
             Copy | CopyAll => self.copy_all(cx),
+            Ocr | Scan if image => {
+                let source = self.card.image().unwrap().clone();
+                if action == Ocr {
+                    recognition::ocr(cx, source)
+                } else {
+                    recognition::scan(cx, source)
+                }
+            }
             Escape if self.annotating => {
                 self.annotating = false;
                 self.draft = None;
@@ -158,6 +168,8 @@ impl Pin {
                     if selected { "" } else { "Ctrl+C" },
                 ),
                 entry("pin.menu_export", "save", Action::Export, ""),
+                entry("pin.menu_ocr", "scan-text", Action::Ocr, ""),
+                entry("pin.menu_scan_qrcode", "scan-qr-code", Action::Scan, ""),
                 entry(
                     "pin.menu_annotate",
                     if self.annotating { "check" } else { "pencil" },

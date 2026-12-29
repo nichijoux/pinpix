@@ -127,3 +127,25 @@ pub(super) fn click(w: &mut Window, cx: &mut App, x: f32, y: f32) {
         cx,
     );
 }
+
+pub(super) fn root<V: Render + 'static>(handle: AnyWindowHandle, cx: &mut App) -> Entity<V> {
+    handle
+        .update(cx, |root, _, cx| {
+            root.downcast::<gpui_component::Root>()
+                .ok()
+                .unwrap()
+                .read(cx)
+                .view()
+                .clone()
+                .downcast::<V>()
+                .ok()
+                .unwrap()
+        })
+        .unwrap()
+}
+#[cfg(feature = "winrt-test")]
+pub(super) fn printed() -> RgbaImage {
+    image::load_from_memory(include_bytes!("../../testdata/behavior/ocr-zh-en.png"))
+        .unwrap()
+        .to_rgba8()
+}

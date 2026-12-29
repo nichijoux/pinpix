@@ -124,14 +124,35 @@ impl Panel {
             cx.refresh_windows();
         })
     }
-    fn field(
-        &mut self,
-        key: &'static str,
-        initial: &str,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let field = self.inputs.entry(key).or_insert_with(|| {
+    // Mount controls when a page is selected. A GPU redraw may arrive later
+    // than keyboard input, and preparing a form must not depend on a frame.
+    pub(super) fn mount_inputs(&mut self, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if tab == 1 {
+            let value = state(cx).settings.watermark_text.clone();
+            self.input("gen.watermark", &value, w, cx);
+        }
+        if tab != 3 {
+            return;
+        }
+        let s = state(cx).settings.clone();
+        if self.input_profile != s.active_ai_profile_id {
+            self.inputs.retain(|k, _| !k.starts_with("ai."));
+            self.input_profile = s.active_ai_profile_id.clone();
+        }
+        let p = &s.ai_profiles[s.active_index()];
+        for (key, val) in [
+            ("ai.profile_name", &p.name),
+            ("ai.base_url", &p.config.base_url),
+            ("ai.api_key", &p.config.api_key),
+            ("ai.model_name", &p.config.model),
+            ("ai.target_lang", &s.target_lang),
+            ("ai.redact_keywords", &s.redact_keywords),
+        ] {
+            self.input(key, val, w, cx);
+        }
+    }
+    fn input(&mut self, key: &'static str, initial: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.inputs.entry(key).or_insert_with(|| {
             let input = cx.new(|cx| {
                 InputState::new(w, cx)
                     .default_value(initial.to_string())
@@ -167,7 +188,11 @@ impl Panel {
             .detach();
             input
         });
-        div().w(px(260.)).child(Input::new(field).id(key))
+    }
+    fn field(&self, key: &'static str) -> Div {
+        div()
+            .w(px(260.))
+            .child(Input::new(&self.inputs[key]).id(key))
     }
     pub(super) fn general(&mut self, w: &mut Window, p: Palette, cx: &mut Context<Self>) -> Div {
         let l = lang(cx);
@@ -263,7 +288,8 @@ impl Panel {
             p,
             move |i, cx| change(cx, |s| s.record_fps = fps[i]),
         );
-        let watermark = self.field("gen.watermark", &s.watermark_text, w, cx);
+        self.mount_inputs(1, w, cx);
+        let watermark = self.field("gen.watermark");
         col()
             .gap(px(9.))
             .child(section(l.t("gen.section_startup"), p))
@@ -328,13 +354,9 @@ impl Panel {
     pub(super) fn ai(&mut self, w: &mut Window, p: Palette, cx: &mut Context<Self>) -> Div {
         let s = state(cx).settings.clone();
         let l = lang(cx);
-        if self.input_profile != s.active_ai_profile_id {
-            self.inputs.clear();
-            self.input_profile = s.active_ai_profile_id.clone();
-        }
+        self.mount_inputs(3, w, cx);
         let labels = s.labels();
         let label = labels[s.active_index()].clone();
-        let active = s.ai_profiles[s.active_index()].clone();
         let choose = button("provider", label, p, false)
             .max_w(px(225.))
             .truncate()
@@ -383,20 +405,25 @@ impl Panel {
             profile,
             p,
         ));
-        for (key, val) in [
-            ("ai.profile_name", active.name),
-            ("ai.base_url", active.config.base_url),
-            ("ai.api_key", active.config.api_key),
-            ("ai.model_name", active.config.model),
-            ("ai.target_lang", s.target_lang),
+        for key in [
+            "ai.profile_name",
+            "ai.base_url",
+            "ai.api_key",
+            "ai.model_name",
+            "ai.target_lang",
         ] {
-            vision = vision.child(setting(l.t(key), "", self.field(key, &val, w, cx), p))
+            vision = vision.child(setting(l.t(key), "", self.field(key), p))
         }
-        let keywords = self.field("ai.redact_keywords", &s.redact_keywords, w, cx);
+        let keywords = self.field("ai.redact_keywords");
         col()
             .gap(px(9.))
             .child(section(l.t("ai.section_ocr"), p))
-            .child(card(p).child(setting(l.t("ai.redact_keywords"), "", keywords, p)))
+            .child(offline_settings(cx, p).child(setting(
+                l.t("ai.redact_keywords"),
+                "",
+                keywords,
+                p,
+            )))
             .child(section(l.t("ai.section_vision"), p))
             .child(vision)
     }
@@ -441,4 +468,56 @@ impl Panel {
             .child(section(l.t("about.section_data"), p))
             .child(card(p).child(setting(l.t("about.config_dir"), cfg, copy, p)))
     }
+}
+
+fn offline_settings(cx: &App, p: Palette) -> Div {
+    use pinpix::ocr::Engine;
+    use recognition::Local;
+    let s = state(cx);
+    let local = &s.local;
+    let options = segment(
+        "ocr-eng",
+        vec![t(cx, "ai.ocr_system"), t(cx, "ai.ocr_ppocr")],
+        usize::from(Engine::parse(&s.settings.ocr_engine) == Engine::Paddle),
+        p,
+        |i, cx| {
+            Local::choose(
+                cx,
+                if i == 0 {
+                    Engine::System
+                } else {
+                    Engine::Paddle
+                },
+            )
+        },
+    );
+    let control = if let Some(stop) = local.cancel.clone() {
+        button("cancel-engine", t(cx, "ai.cancel"), p, false).on_click(move |_, _, _| stop.cancel())
+    } else if local.installed() {
+        button("remove-engine", t(cx, "ai.remove_model"), p, false)
+            .text_color(p.danger)
+            .on_click(|_, _, cx| Local::uninstall(cx))
+    } else {
+        button("download-engine", t(cx, "ai.download_engine"), p, true)
+            .on_click(|_, _, cx| Local::download(cx))
+    };
+    card(p)
+        .child(setting(t(cx, "ai.ocr_engine"), "", options, p))
+        .child(setting(
+            t(cx, "ai.ppocr_title"),
+            local.detail(s.lang),
+            control,
+            p,
+        ))
+        .when_some(local.progress.as_ref(), |el, u| {
+            el.child(
+                div().w_full().h(px(4.)).rounded_full().bg(p.line).child(
+                    div()
+                        .h_full()
+                        .bg(p.accent)
+                        .rounded_full()
+                        .w(relative((u.percent as f32 * 0.01).clamp(0., 1.))),
+                ),
+            )
+        })
 }

@@ -6,6 +6,9 @@ use pinpix::editor::SWATCHES;
 pub(super) enum Action {
     Mark(Tool),
     More,
+    Ocr,
+    Scan,
+    Mosaic,
     Undo,
     Redo,
     Export,
@@ -29,6 +32,7 @@ pub(super) const PRIMARY: &[(Action, &str, &str)] = &[
     (Action::More, "ellipsis", "ov.tool_more"),
     (Action::Undo, "undo-2", "ov.undo"),
     (Action::Redo, "redo-2", "ov.redo"),
+    (Action::Ocr, "scan-text", "ov.local_ocr"),
     (Action::Pin, "pin", "ov.pin"),
     (Action::Export, "save", "ov.export"),
     (Action::Copy, "check", "ov.done"),
@@ -55,6 +59,8 @@ const EXTRA: &[(Action, &str, &str)] = &[
     (Action::Mark(Tool::Blur), "droplets", "ov.more_blur"),
     (Action::Mark(Tool::Erase), "eraser", "ov.more_eraser"),
     (Action::Mark(Tool::Ruler), "ruler", "ov.more_ruler"),
+    (Action::Mosaic, "scan-eye", "ov.tool_automosaic"),
+    (Action::Scan, "scan-qr-code", "ov.scan_qrcode"),
 ];
 fn bar(p: Palette) -> Div {
     row()
@@ -109,6 +115,16 @@ impl Overlay {
             Action::Undo => self.editor.undo(),
             Action::Redo => self.editor.redo(),
             Action::Copy => self.copy(cx),
+            Action::Ocr | Action::Scan => {
+                let image = Arc::new(self.finished(cx));
+                dismiss(cx);
+                if a == Action::Ocr {
+                    recognition::ocr(cx, image)
+                } else {
+                    recognition::scan(cx, image)
+                }
+            }
+            Action::Mosaic => self.auto_mosaic(cx),
             Action::Pin => {
                 let image = Arc::new(self.finished(cx));
                 let origin = self.editor.absolute().start();
@@ -253,3 +269,120 @@ impl Overlay {
         group
     }
 }
+
+impl Overlay {
+    fn auto_mosaic(&mut self, cx: &mut Context<Self>) {
+        if self.mosaic.is_some() {
+            return;
+        }
+        let region = self.editor.region;
+        let source = Arc::new(self.editor.pixels(&self.frame.rgba));
+        let (service, engine) = recognition::selected(cx);
+        let keywords = state(cx).settings.redact_keywords.clone();
+        let stop = pinpix::task::Cancel::default();
+        self.mosaic = Some(stop.clone());
+        let job = cx.background_spawn(async move {
+            service
+                .recognize(engine, &source, &stop)
+                .map(|got| pinpix::redact::regions(&got.words, &keywords))
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = job.await;
+            let _ = weak.update(cx, move |this, cx| {
+                this.mosaic = None;
+                if !cx.has_global::<Desktop>()
+                    || !state(cx).capture.matches(this.id)
+                    || this.editor.region != region
+                {
+                    return;
+                }
+                let l = lang(cx);
+                let msg = match result {
+                    Err(e) => format!(
+                        "{} {e}",
+                        l.pick("自动打码需要本地 OCR", "Auto mosaic needs local OCR")
+                    ),
+                    Ok(hits) if hits.is_empty() => l.t("toast.no_sensitive"),
+                    Ok(hits) => {
+                        this.editor.append(hits.iter().map(|hit| hit.annotation()));
+                        l.format("toast.redacted_count", &[&hits.len()])
+                    }
+                };
+                toast::show(cx, msg);
+                cx.notify();
+            });
+        })
+        .detach()
+    }
+}
+
+#[cfg(all(test, feature = "winrt-test"))]
+#[test]
+fn local_auto_mosaic_batch() {
+    probe::run(async |cx| {
+        cx.update(|cx| {
+            let s = edit(cx);
+            let id = s.capture.begin().unwrap();
+            s.settings.redact_keywords = "2026;12345".into();
+            s.settings.ocr_engine = "ppocrv6".into();
+            assert!(!s.local.installed());
+            let mut m = capture::monitors().into_iter().find(|m| m.primary).unwrap();
+            let mut img = RgbaImage::from_pixel(960, 620, image::Rgba([255; 4]));
+            m.bounds = Rect::xywh(m.bounds.l, m.bounds.t, 960, 620);
+            image::imageops::replace(&mut img, &probe::printed(), 40, 80);
+            present(cx, id, vec![Frozen::new(m, img)], vec![], pt(100, 120));
+        });
+        probe::until(cx, |cx| !state(cx).capture.windows.is_empty()).await;
+        let view = cx.update(|cx| {
+            let v = probe::root::<Overlay>(state(cx).capture.windows[0], cx);
+            v.update(cx, |this, cx| {
+                this.editor.region = Rect::xywh(40, 80, 560, 200);
+                this.editor.selected = true;
+                this.editor.annotations.push(paint::Annotation {
+                    kind: Tool::Rect,
+                    color: [0, 0, 0, 255],
+                    filled: true,
+                    end: paint::pos(560., 200.),
+                    ..Default::default()
+                });
+                this.auto_mosaic(cx);
+                assert!(this.mosaic.is_some());
+            });
+            v
+        });
+        probe::until(cx, |cx| view.read(cx).mosaic.is_none()).await;
+        cx.update(|cx| {
+            view.update(cx, |this, cx| {
+                let e = &mut this.editor;
+                assert_eq!(e.annotations.len(), 3);
+                for (a, p) in e.annotations[1..].iter().zip([pt(324, 61), pt(297, 143)]) {
+                    assert_eq!(a.kind, Tool::Mosaic);
+                    assert_eq!(a.block_size, 10);
+                    assert!(a.area().contains(p));
+                }
+                e.undo();
+                assert_eq!(e.annotations.len(), 1);
+                assert_eq!(e.annotations[0].kind, Tool::Rect);
+                e.redo();
+                assert_eq!(e.annotations.len(), 3);
+                edit(cx).settings.redact_keywords = "nonexistent".into();
+                this.auto_mosaic(cx);
+            })
+        });
+        probe::until(cx, |cx| view.read(cx).mosaic.is_none()).await;
+        let stopped = cx.update(|cx| {
+            view.update(cx, |this, cx| {
+                assert_eq!(this.editor.annotations.len(), 3);
+                this.auto_mosaic(cx);
+                let stop = this.mosaic.clone().unwrap();
+                dismiss(cx);
+                stop
+            })
+        });
+        drop(view);
+        probe::until(cx, |cx| !state(cx).capture.active && stopped.stopped()).await;
+    })
+}
+
+#[cfg(all(test, feature = "winrt-test"))]
+use std::prelude::v1::test;

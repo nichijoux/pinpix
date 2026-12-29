@@ -285,7 +285,13 @@ impl Panel {
                     .on_click(move |_, w, cx| launch(i, w, cx)),
             );
         }
-        capture = capture.child(utilities);
+        capture = capture.child(
+            utilities.child(
+                button("qr", l.t("home.qrcode_tool"), p, false)
+                    .child(icon("qr-code", p.sub, 15.))
+                    .on_click(|_, _, cx| recognition::generator(cx)),
+            ),
+        );
         let (count, through) = s.pins.stats();
         if count > 0 {
             capture = capture.child(
@@ -349,6 +355,8 @@ impl Panel {
             let export = e.clone();
             let pin = e.clone();
             let drag = e.clone();
+            let ocr = e.clone();
+            let scan = e.clone();
             list = list.child(
                 row()
                     .gap(px(12.))
@@ -413,6 +421,28 @@ impl Panel {
                             e.time.format("%H:%M:%S")
                         )),
                     ))
+                    .child(
+                        icon_button(("ocr", id), "scan-text", t(cx, "home.ocr"), p, false)
+                            .on_click(move |_, _, cx| {
+                                if let Ok(image) = ocr.decode() {
+                                    recognition::ocr(cx, Arc::new(image))
+                                }
+                            }),
+                    )
+                    .child(
+                        icon_button(
+                            ("scan", id),
+                            "scan-qr-code",
+                            t(cx, "home.scan_qrcode"),
+                            p,
+                            false,
+                        )
+                        .on_click(move |_, _, cx| {
+                            if let Ok(image) = scan.decode() {
+                                recognition::scan(cx, Arc::new(image))
+                            }
+                        }),
+                    )
                     .child(
                         icon_button(("save", id), "save", t(cx, "home.export_preview"), p, false)
                             .on_click(move |_, _, cx| {
@@ -506,10 +536,13 @@ impl Render for Panel {
                     .focus_visible(move |e| e.border_1().border_color(p.accent))
                     .child(icon(symbol, fg, 17.))
                     .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.stop_recording(cx);
+                        this.tab = i;
                         edit(cx).tab = i;
+                        this.mount_inputs(i, window, cx);
                         cx.notify();
+                        window.refresh();
                     })),
             );
         }

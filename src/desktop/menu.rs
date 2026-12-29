@@ -87,6 +87,7 @@ pub(super) fn tray(cx: &mut App) {
     }
     items.extend([
         Item::line(),
+        Item::new(t(cx, "tray.qrcode"), "qr-code", recognition::generator),
         Item::new(t(cx, "tray.open_panel"), "layout-grid", |cx| {
             panel::show(cx, 0)
         }),
