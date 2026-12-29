@@ -136,24 +136,36 @@ impl Host {
     }
     pub fn bind(&mut self, shortcuts: &Hotkeys, indices: &[usize]) -> Vec<usize> {
         self.unbind();
-        let mut failures = Vec::new();
-        let values = shortcuts.entries();
-        for &i in indices {
-            let Some(s) = values.get(i).filter(|s| !s.trim().is_empty()) else {
-                continue;
-            };
-            let id = HOTKEY_BASE + i as i32;
-            if let Some((mods, vk)) = accelerator(s)
-                && unsafe { RegisterHotKey(Some(self.hwnd), id, mods | MOD_NOREPEAT, vk) }.is_ok()
-            {
-                self.bound.push(id)
-            } else {
-                log::warn!("global shortcut {} unavailable", i);
-                failures.push(i)
-            }
-        }
+        let (bound, failures) = register(shortcuts, indices, |id, mods, vk| {
+            unsafe { RegisterHotKey(Some(self.hwnd), id, mods, vk) }.is_ok()
+        });
+        self.bound = bound;
         failures
     }
+}
+fn register(
+    shortcuts: &Hotkeys,
+    indices: &[usize],
+    mut bind: impl FnMut(i32, HOT_KEY_MODIFIERS, u32) -> bool,
+) -> (Vec<i32>, Vec<usize>) {
+    let mut bound = Vec::new();
+    let mut failures = Vec::new();
+    let values = shortcuts.entries();
+    for &i in indices {
+        let Some(s) = values.get(i).filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        let id = HOTKEY_BASE + i as i32;
+        if let Some((mods, vk)) = accelerator(s)
+            && bind(id, mods | MOD_NOREPEAT, vk)
+        {
+            bound.push(id)
+        } else {
+            log::warn!("global shortcut {} unavailable", i);
+            failures.push(i)
+        }
+    }
+    (bound, failures)
 }
 impl Drop for Host {
     fn drop(&mut self) {
@@ -254,4 +266,27 @@ mod tests {
             assert!(accelerator(s).is_none());
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn conflict_and_invalid_accelerator_keep_other_slots_live() {
+    let mut keys = Hotkeys::default();
+    keys.delay_capture = "Unknown+5".into();
+    keys.restore_pin.clear();
+    let mut attempted = vec![];
+    let (bound, failed) = register(&keys, &[0, 1, 2, 3, 4, 5, 6], |id, mods, vk| {
+        assert!(mods.contains(MOD_NOREPEAT));
+        attempted.push((id - HOTKEY_BASE, vk as u8));
+        id != HOTKEY_BASE + 3
+    });
+    assert_eq!(
+        attempted,
+        [(0, b'1'), (1, b'2'), (3, b'L'), (4, b'G'), (5, b'S')]
+    );
+    assert_eq!(failed, [3, 6]);
+    assert_eq!(bound, [0x1800, 0x1801, 0x1804, 0x1805]);
+    let (bound, failed) = register(&Hotkeys::default(), &[0, 1, 2, 3, 4, 5, 6], |_, _, _| true);
+    assert_eq!(bound, (0x1800..0x1807).collect::<Vec<_>>());
+    assert!(failed.is_empty());
 }

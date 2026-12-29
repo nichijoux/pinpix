@@ -105,35 +105,34 @@ impl Open {
         }
         Ok(Self)
     }
-    fn bytes(&self, format: u32) -> Option<Vec<u8>> {
-        unsafe {
-            let memory = HGLOBAL(GetClipboardData(format).ok()?.0);
-            let len = GlobalSize(memory);
-            if len == 0 || len > 512 << 20 {
-                return None;
-            }
-            let data = GlobalLock(memory);
-            if data.is_null() {
-                return None;
-            }
-            let out = std::slice::from_raw_parts(data.cast::<u8>(), len).to_owned();
-            let _ = GlobalUnlock(memory);
-            Some(out)
+}
+fn bytes(memory: HGLOBAL) -> Option<Vec<u8>> {
+    unsafe {
+        let len = GlobalSize(memory);
+        if len == 0 || len > 512 << 20 {
+            return None;
         }
+        let data = GlobalLock(memory);
+        if data.is_null() {
+            return None;
+        }
+        let out = std::slice::from_raw_parts(data.cast::<u8>(), len).to_owned();
+        let _ = GlobalUnlock(memory);
+        Some(out)
     }
-    fn first_file(&self) -> Option<PathBuf> {
-        unsafe {
-            let drop = HDROP(GetClipboardData(CF_HDROP.0.into()).ok()?.0);
-            let n = DragQueryFileW(drop, 0, None);
-            if n == 0 || n > 32767 {
-                return None;
-            }
-            let mut buf = vec![0; n as usize + 1];
-            if DragQueryFileW(drop, 0, Some(&mut buf)) == 0 {
-                return None;
-            }
-            Some(super::from_wide(&buf).into())
+}
+fn first_file(memory: HGLOBAL) -> Option<PathBuf> {
+    unsafe {
+        let drop = HDROP(memory.0);
+        let n = DragQueryFileW(drop, 0, None);
+        if n == 0 || n > 32767 {
+            return None;
         }
+        let mut buf = vec![0; n as usize + 1];
+        if DragQueryFileW(drop, 0, Some(&mut buf)) == 0 {
+            return None;
+        }
+        Some(super::from_wide(&buf).into())
     }
 }
 impl Drop for Open {
@@ -181,27 +180,40 @@ pub fn png_format() -> u32 {
     unsafe { RegisterClipboardFormatW(w!("PNG")) }
 }
 pub fn read(owner: HWND) -> Result<Option<Content>> {
-    let open = Open::with_owner(owner)?;
-    if let Some(p) = open.first_file() {
-        return Ok(Some(Content::File(p)));
+    let _open = Open::with_owner(owner)?;
+    Ok(decode(|format| unsafe {
+        Some(HGLOBAL(GetClipboardData(format).ok()?.0))
+    }))
+}
+
+// Consume each borrowed block while the owner still has the clipboard open.
+fn decode(get: impl Fn(u32) -> Option<HGLOBAL>) -> Option<Content> {
+    if let Some(p) = get(CF_HDROP.0.into()).and_then(first_file) {
+        return Some(Content::File(p));
     }
-    if let Some(data) = open.bytes(png_format())
+    if let Some(data) = get(png_format()).and_then(bytes)
         && let Ok(img) = image::load_from_memory(&data)
     {
-        return Ok(Some(Content::Image(img.into_rgba8())));
+        return Some(Content::Image(img.into_rgba8()));
     }
     for f in [CF_DIB, CF_DIBV5] {
-        if let Some(img) = open.bytes(f.0.into()).as_deref().and_then(decode_dib) {
-            return Ok(Some(Content::Image(img)));
+        if let Some(img) = get(f.0.into())
+            .and_then(bytes)
+            .as_deref()
+            .and_then(decode_dib)
+        {
+            return Some(Content::Image(img));
         }
     }
-    Ok(open.bytes(CF_UNICODETEXT.0.into()).and_then(|bytes| {
-        let u: Vec<_> = bytes
-            .chunks_exact(2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
-            .collect();
-        Content::text(&super::from_wide(&u))
-    }))
+    get(CF_UNICODETEXT.0.into())
+        .and_then(bytes)
+        .and_then(|bytes| {
+            let u: Vec<_> = bytes
+                .chunks_exact(2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .collect();
+            Content::text(&super::from_wide(&u))
+        })
 }
 pub fn write_text(owner: HWND, text: &str) -> Result<()> {
     let bytes: Vec<u8> = super::wide(text)
@@ -261,5 +273,41 @@ mod tests {
             decode_dib(&data).unwrap().get_pixel(0, 3).0,
             [0, 0x39, 0, 255]
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_memory_file_list_png_dib_and_unicode_priority() {
+    use std::collections::HashMap;
+    let mut formats: HashMap<u32, Block> = HashMap::new();
+    let read = |formats: &HashMap<u32, Block>| decode(|format| formats.get(&format).map(|b| b.0));
+    assert!(read(&formats).is_none());
+    let text = "🐾 PinPix 中文\n两行";
+    let wide: Vec<u8> = super::wide(text)
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    formats.insert(CF_UNICODETEXT.0.into(), Block::copy(&wide).unwrap());
+    assert!(matches!(read(&formats),Some(Content::Text(t)) if t==text));
+    let bitmap = RgbaImage::from_fn(11, 8, |x, y| Rgba([x as u8, 45, y as u8, 255]));
+    formats.insert(CF_DIB.0.into(), Block::copy(&dib(&bitmap)).unwrap());
+    formats.insert(png_format(), Block::copy(b"malformed").unwrap());
+    assert!(matches!(read(&formats),Some(Content::Image(i)) if i==bitmap));
+    let image = RgbaImage::from_fn(13, 19, |x, y| Rgba([x as u8, 45, y as u8, 128]));
+    let png = crate::history::encode(&image).unwrap();
+    formats.insert(png_format(), Block::copy(&png).unwrap());
+    assert!(matches!(read(&formats),Some(Content::Image(i)) if i==image));
+    let names = "C:\\fixture\\一.txt\0C:\\fixture\\two.txt\0\0";
+    let mut files = vec![0; 20];
+    files[0] = 20;
+    files[16] = 1;
+    files.extend(names.encode_utf16().flat_map(u16::to_le_bytes));
+    formats.insert(CF_HDROP.0.into(), Block::copy(&files).unwrap());
+    assert!(
+        matches!(read(&formats),Some(Content::File(p)) if p==std::path::Path::new("C:\\fixture\\一.txt"))
+    );
+    for block in formats.values() {
+        assert_eq!(unsafe { GlobalFlags(block.0) } & 0xff, 0);
     }
 }
