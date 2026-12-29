@@ -1,11 +1,11 @@
 //! Only application diagnostics enter these files. Never forward provider
-//! responses, panic payloads, text entered by the user or third-party traces.
+//! responses, dynamic panic strings, user text or third-party traces.
 use log::{LevelFilter, Log, Metadata, Record};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 
 struct Rolling {
@@ -14,6 +14,7 @@ struct Rolling {
     limit: u64,
     size: u64,
     keep: usize,
+    closed: bool,
 }
 fn backup(path: &Path, index: usize) -> PathBuf {
     if index == 0 {
@@ -31,6 +32,7 @@ impl Rolling {
             limit,
             size: 0,
             keep,
+            closed: false,
         };
         r.open()?;
         Ok(r)
@@ -62,6 +64,9 @@ impl Rolling {
         self.open()
     }
     fn line(&mut self, mut line: String) -> io::Result<()> {
+        if self.closed {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
         if self.file.is_none() {
             self.open()?;
         }
@@ -78,8 +83,16 @@ impl Rolling {
         self.size += line.len() as u64;
         Ok(())
     }
+    fn close(&mut self) -> io::Result<()> {
+        self.closed = true;
+        if let Some(file) = self.file.take() {
+            file.sync_all()?;
+        }
+        Ok(())
+    }
 }
-struct DiagnosticLog(Mutex<Rolling>);
+struct DiagnosticLog(Mutex<Rolling>, Mutex<Option<File>>);
+static ACTIVE: OnceLock<DiagnosticLog> = OnceLock::new();
 impl Log for DiagnosticLog {
     fn enabled(&self, m: &Metadata) -> bool {
         (m.target().starts_with("pinpix") || m.target().starts_with("PinPix"))
@@ -111,29 +124,35 @@ impl Log for DiagnosticLog {
 }
 pub fn init(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    let logger = DiagnosticLog(Mutex::new(Rolling::new(
-        dir.join("pinpix.log"),
-        5 << 20,
-        3,
-    )?));
+    let regular = Mutex::new(Rolling::new(dir.join("pinpix.log"), 5 << 20, 3)?);
     let crash = dir.join("crash.log");
     if fs::metadata(&crash).is_ok_and(|m| m.len() > 1 << 20) {
         let _ = fs::rename(&crash, backup(&crash, 1));
     }
-    let mut crash = OpenOptions::new().create(true).append(true).open(crash)?;
-    writeln!(
-        crash,
-        "{} process {}",
-        chrono::Local::now(),
-        std::process::id()
-    )?;
-    let crash = Mutex::new(crash);
+    let crash = OpenOptions::new().create(true).append(true).open(crash)?;
+    ACTIVE
+        .set(DiagnosticLog(regular, Mutex::new(Some(crash))))
+        .map_err(|_| io::Error::other("logger already initialized"))?;
+    let logger = ACTIVE.get().unwrap();
+    log::set_logger(logger).map_err(io::Error::other)?;
+    log::set_max_level(LevelFilter::Info);
     std::panic::set_hook(Box::new(move |info| {
-        if let Ok(mut f) = crash.lock() {
+        if let Ok(mut output) = logger.1.try_lock()
+            && let Some(f) = output.as_mut()
+        {
+            // Keep static fault messages, but never format an error or another
+            // dynamic value into the crash report (it may contain user text).
+            let message = info
+                .payload()
+                .downcast_ref::<&'static str>()
+                .copied()
+                .filter(|s| s.len() <= 160 && !s.contains(['\n', '\r']))
+                .unwrap_or("runtime failure");
             let _ = writeln!(
                 f,
-                "{} panic at {} on {:?}\n{}",
+                "{} panic: {} at {} on {:?}\n{}",
                 chrono::Local::now(),
+                message,
                 info.location().map(|p| p.to_string()).unwrap_or_default(),
                 std::thread::current().id(),
                 std::backtrace::Backtrace::force_capture()
@@ -141,9 +160,20 @@ pub fn init(dir: &Path) -> io::Result<()> {
             let _ = f.sync_all();
         }
     }));
-    log::set_boxed_logger(Box::new(logger)).map_err(io::Error::other)?;
-    log::set_max_level(LevelFilter::Info);
     Ok(())
+}
+/// Flush and close both files while the instance lock is still owned.
+pub fn finish() {
+    if let Some(logger) = ACTIVE.get() {
+        if let Ok(mut regular) = logger.0.lock() {
+            let _ = regular.close();
+        }
+        if let Ok(mut crash) = logger.1.lock()
+            && let Some(f) = crash.take()
+        {
+            let _ = f.sync_all();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -204,15 +234,42 @@ pub fn remote_error(e: &anyhow::Error) -> String {
     }) {
         return "request timed out".into();
     }
-    let message = e.to_string();
-    if message == "cancelled" {
+    if e.chain()
+        .any(|s| matches!(s.to_string().as_str(), "cancelled" | "canceled"))
+    {
         return "request canceled".into();
     }
-    if let Some((_, status)) = message.split_once("HTTP ")
-        && let Some(code) = status.get(..3)
-        && code.bytes().all(|b| b.is_ascii_digit())
-    {
-        return format!("HTTP {code}");
+    for error in e.chain() {
+        let message = error.to_string();
+        for status in message.split("HTTP ").skip(1) {
+            if let Some(code) = status.get(..3)
+                && matches!(code.as_bytes()[0], b'1'..=b'5')
+                && code.bytes().all(|b| b.is_ascii_digit())
+            {
+                return format!("HTTP {code}");
+            }
+        }
     }
     "remote request failed".into()
+}
+
+#[cfg(test)]
+#[test]
+fn close_is_idempotent_and_reopen_keeps_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pinpix.log");
+    let mut log = Rolling::new(file.clone(), 64, 3).unwrap();
+    log.line("first".into()).unwrap();
+    log.close().unwrap();
+    log.close().unwrap();
+    assert_eq!(
+        log.line("after close".into()).unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"first\n");
+    let mut writer = Rolling::new(file.clone(), 64, 3).unwrap();
+    writer.line("a".repeat(200)).unwrap();
+    writer.close().unwrap();
+    assert_eq!(fs::metadata(&file).unwrap().len(), 64);
+    assert_eq!(fs::read(backup(&file, 1)).unwrap(), b"first\n");
 }

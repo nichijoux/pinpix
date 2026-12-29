@@ -11,9 +11,7 @@ use std::{env, process::ExitCode};
 fn main() -> ExitCode {
     let result = run();
     if let Err(e) = result {
-        log::error!("fatal initialization error: {}", e);
         eprintln!("PinPix: {e}");
-        log::logger().flush();
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
@@ -24,6 +22,14 @@ fn run() -> anyhow::Result<()> {
     };
     let paths = Paths::discover()?;
     diagnostics::init(&paths.logs())?;
+    let result = run_primary(&mut instance, paths);
+    if let Err(error) = &result {
+        log::error!("application stopped with error: {error}");
+    }
+    diagnostics::finish();
+    result
+}
+fn run_primary(instance: &mut Instance, paths: Paths) -> anyhow::Result<()> {
     log::info!("starting {} {}", pinpix::VERSION, env::consts::ARCH);
     if paths.fallback {
         log::warn!("using roaming data directory")
@@ -38,6 +44,7 @@ fn run() -> anyhow::Result<()> {
     let stop = instance.stop_signal();
     let jobs = pinpix::task::Jobs::default();
     let active = jobs.clone();
+    let (ready, started) = std::sync::mpsc::sync_channel(1);
     gpui_platform::application()
         .with_assets(gpui_kit_assets::AllAssets)
         .run(move |cx| {
@@ -46,17 +53,19 @@ fn run() -> anyhow::Result<()> {
                 async {}
             })
             .detach();
-            if let Err(error) =
-                desktop::start_with_jobs(cx, paths, settings, launches, true, active)
-            {
-                log::error!("native host failed: {error}");
+            let result = desktop::start_with_jobs(cx, paths, settings, launches, true, active);
+            let failed = result.is_err();
+            let _ = ready.send(result);
+            if failed {
                 cx.quit();
             }
         });
     instance.stop_accepting();
     jobs.close();
     jobs.wait();
+    started
+        .try_recv()
+        .map_err(|_| anyhow::anyhow!("native host did not start"))??;
     log::info!("application stopped");
-    log::logger().flush();
     Ok(())
 }

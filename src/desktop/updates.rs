@@ -37,7 +37,10 @@ impl State {
         self.checking = false;
         match res {
             Err(err) => {
-                log::warn!("update check failed: {err:#}");
+                log::warn!(
+                    "update check failed: {}",
+                    pinpix::diagnostics::remote_error(&err)
+                );
                 self.checked_at = None;
                 self.error = format!("{err:#}");
                 self.status.clear();
@@ -210,7 +213,10 @@ fn install_with(
                     Some((path, s.cancel.clone()))
                 }
                 Err(err) => {
-                    log::error!("update download failed: {err:#}");
+                    log::error!(
+                        "update download failed: {}",
+                        pinpix::diagnostics::remote_error(&err)
+                    );
                     s.error = format!("{err:#}");
                     s.downloading = false;
                     None
