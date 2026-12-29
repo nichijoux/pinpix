@@ -1,6 +1,7 @@
 //! PinPix's file formats, image processing and Windows integration.
 pub mod canvas;
 pub mod diagnostics;
+pub mod editor;
 pub mod geometry;
 pub mod history;
 pub mod instance;
