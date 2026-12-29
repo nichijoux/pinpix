@@ -73,8 +73,14 @@ pub(super) fn col() -> Div {
     div().flex().flex_col()
 }
 pub(super) fn icon(name: &str, color: Rgba, n: f32) -> Svg {
+    let path = format!("icons/{name}.svg");
+    #[cfg(all(test, feature = "render-test"))]
+    assert!(
+        gpui_kit_assets::AllAssets::get(&path).is_some(),
+        "missing action icon {path}"
+    );
     svg()
-        .path(format!("icons/{name}.svg"))
+        .path(path)
         .text_color(color)
         .size(px(n))
         .flex_shrink_0()

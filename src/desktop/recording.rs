@@ -194,3 +194,8 @@ impl Render for Bar {
             )
     }
 }
+
+#[cfg(all(test, feature = "render-test"))]
+pub(super) fn show_test_clip(cx: &mut App, clip: pinpix::record::Clip) {
+    trim::show(cx, clip)
+}

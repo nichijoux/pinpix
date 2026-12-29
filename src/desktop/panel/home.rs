@@ -103,7 +103,7 @@ impl Panel {
                 "timer",
                 l.format("home.delay_capture", &[&s.settings.delay_seconds]),
             ),
-            (2, "history", l.t("home.restore_pin")),
+            (2, "rotate-ccw-clock", l.t("home.restore_pin")),
         ] {
             let hint = s.settings.hotkeys.entries()[i].to_owned();
             utilities = utilities.child(
@@ -300,17 +300,12 @@ impl Panel {
                 }),
             )
             .child(
-                icon_button(
-                    ("delete", id),
-                    "trash-2",
-                    t(cx, "home.delete_item"),
-                    p,
-                    false,
-                )
-                .on_click(move |_, _, cx| {
-                    edit(cx).history.remove(id);
-                    cx.refresh_windows()
-                }),
+                icon_button(("delete", id), "trash", t(cx, "home.delete_item"), p, false).on_click(
+                    move |_, _, cx| {
+                        edit(cx).history.remove(id);
+                        cx.refresh_windows()
+                    },
+                ),
             )
     }
 }

@@ -70,7 +70,7 @@ impl Pin {
                         .object_fit(ObjectFit::Contain)
                         .into_any_element(),
                     Payload::File(_) => icon("file", p.accent, 28.).into_any_element(),
-                    Payload::Text(_) => icon("text", p.accent, 28.).into_any_element(),
+                    Payload::Text(_) => icon("text-align-start", p.accent, 28.).into_any_element(),
                     Payload::Color([r, g, b]) => div()
                         .size_full()
                         .bg(rgb(u32::from_be_bytes([0, *r, *g, *b])))

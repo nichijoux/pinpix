@@ -209,7 +209,7 @@ impl Pin {
                 entry("pin.menu_scan_qrcode", "scan-qr-code", Action::Scan, ""),
                 Item::line(),
                 entry("pin.menu_rotate", "rotate-cw", Action::Rotate, "R"),
-                entry("pin.menu_flip_h", "flip-horizontal", Action::Flip, "H")
+                entry("pin.menu_flip_h", "flip-horizontal-2", Action::Flip, "H")
                     .checked(self.transform.flipped),
                 entry("pin.menu_grayscale", "contrast", Action::Gray, "G")
                     .checked(self.transform.gray),

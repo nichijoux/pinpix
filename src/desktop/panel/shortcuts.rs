@@ -131,7 +131,7 @@ impl Panel {
         for (i, (name, ico)) in [
             ("hk.capture", "scan"),
             ("hk.pin_clipboard", "pin"),
-            ("hk.restore_pin", "history"),
+            ("hk.restore_pin", "rotate-ccw-clock"),
             ("hk.scroll", "scroll-text"),
             ("hk.record", "video"),
             ("hk.fullscreen", "monitor"),

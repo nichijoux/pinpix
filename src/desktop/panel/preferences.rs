@@ -389,7 +389,7 @@ impl Panel {
         );
         if s.ai_profiles.len() > 1 {
             profile = profile.child(
-                icon_button("delete", "trash-2", l.t("ai.delete_profile"), p, false).on_click(
+                icon_button("delete", "trash", l.t("ai.delete_profile"), p, false).on_click(
                     |_, _, cx| {
                         let id = state(cx).settings.active_ai_profile_id.clone();
                         edit(cx).models.forget(&id);

@@ -78,7 +78,7 @@ fn tray_items(cx: &App) -> Vec<Item> {
         Item::line(),
         Item::new(t(cx, "tray.pin_clipboard"), "pin", pins::clipboard_pin)
             .hint(&s.settings.hotkeys.pin_clipboard),
-        Item::new(t(cx, "tray.restore_pin"), "history", pins::restore)
+        Item::new(t(cx, "tray.restore_pin"), "rotate-ccw-clock", pins::restore)
             .hint(&s.settings.hotkeys.restore_pin),
     ];
     let (count, through) = s.pins.stats();
