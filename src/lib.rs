@@ -8,6 +8,7 @@ pub mod history;
 pub mod instance;
 pub mod locale;
 pub mod native;
+pub mod pin;
 pub mod settings;
 pub mod snap;
 pub mod storage;

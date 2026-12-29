@@ -28,6 +28,10 @@ thread_local! {
     static EVENTS:RefCell<Option<(Sender<Signal>,u32)>>=const{RefCell::new(None)};
 }
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == super::drag::MESSAGE {
+        super::drag::dispatch();
+        return LRESULT(0);
+    }
     let sent = EVENTS
         .try_with(|cell| {
             let contents = cell.borrow();
@@ -153,6 +157,7 @@ impl Host {
 }
 impl Drop for Host {
     fn drop(&mut self) {
+        super::drag::clear();
         self.unbind();
         EVENTS.with(|cell| cell.replace(None));
         unsafe {
