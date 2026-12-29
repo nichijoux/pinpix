@@ -197,16 +197,29 @@ pub(super) fn popup_opts(r: Rect, focus: bool, transparent: bool) -> WindowOptio
     }
 }
 
+pub(super) fn choose_file(
+    w: &Window,
+    cx: &App,
+    request: pinpix::native::dialog::Dialog,
+) -> Option<async_channel::Receiver<anyhow::Result<Option<PathBuf>>>> {
+    let s = state(cx);
+    if s.system_integration {
+        return Some(request.show_tracked(win::hwnd(w), &s.jobs));
+    }
+    #[cfg(test)]
+    return control_probe::selection(cx, request);
+    #[cfg(not(test))]
+    None
+}
 pub(super) fn dialog(
     w: &Window,
     cx: &App,
     request: pinpix::native::dialog::Dialog,
     on_accept: impl FnOnce(PathBuf, &mut App) + 'static,
 ) {
-    if !state(cx).system_integration {
+    let Some(result) = choose_file(w, cx, request) else {
         return;
-    }
-    let result = request.show_tracked(win::hwnd(w), &state(cx).jobs);
+    };
     cx.spawn(async move |cx| {
         let Ok(value) = result.recv().await else {
             return;

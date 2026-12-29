@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(test)]
+mod delivery;
 use gpui_component::{
     Root,
     slider::{Slider, SliderEvent, SliderState},
@@ -148,16 +150,14 @@ impl Trimmer {
     }
 
     fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || !state(cx).system_integration {
+        if self.busy {
             return;
         }
         let mut request = save_dialog(cx, self.format.ext());
         request.title = t(cx, "record.save_title");
-        self.export(
-            w.window_handle(),
-            request.show_tracked(win::hwnd(w), &state(cx).jobs),
-            cx,
-        )
+        if let Some(chosen) = choose_file(w, cx, request) {
+            self.export(w.window_handle(), chosen, cx)
+        }
     }
 
     fn export(

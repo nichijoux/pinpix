@@ -1,4 +1,6 @@
 use super::{kit::*, *};
+#[cfg(test)]
+mod delivery;
 use gpui_component::{
     Root,
     slider::{Slider, SliderEvent, SliderState},

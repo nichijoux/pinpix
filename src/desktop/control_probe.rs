@@ -97,3 +97,83 @@ pub(super) async fn click(cx: &AsyncApp, h: AnyWindowHandle, caption: &str) {
     }
     panic!("no control named {caption} in the test window")
 }
+
+type Reply = async_channel::Receiver<anyhow::Result<Option<PathBuf>>>;
+struct Answer {
+    extension: String,
+    title: String,
+    default: Option<String>,
+    reply: Reply,
+}
+struct Picker(std::cell::RefCell<Option<Answer>>);
+impl Global for Picker {}
+
+pub(super) fn selection(cx: &App, request: pinpix::native::dialog::Dialog) -> Option<Reply> {
+    assert!(!state(cx).system_integration);
+    let expected = cx
+        .try_global::<Picker>()?
+        .0
+        .borrow_mut()
+        .take()
+        .expect("unsolicited dialog");
+    assert!(matches!(request.kind, pinpix::native::dialog::Kind::Save));
+    assert_eq!(request.directory, state(cx).paths.captures());
+    assert_eq!(request.extension, expected.extension);
+    assert_eq!(request.title, expected.title);
+    if let Some(name) = expected.default {
+        assert_eq!(request.filename, name);
+    } else {
+        let name = format!(r"^PinPix_\d{{8}}_\d{{6}}\.{}$", request.extension);
+        assert!(
+            regex::Regex::new(&name)
+                .unwrap()
+                .is_match(&request.filename),
+            "unexpected name {}",
+            request.filename
+        );
+    }
+    Some(expected.reply)
+}
+
+pub(super) async fn pick(
+    cx: &AsyncApp,
+    h: AnyWindowHandle,
+    button: &str,
+    title: &str,
+    ext: &str,
+    default: Option<String>,
+    path: Option<&std::path::Path>,
+) {
+    let (tx, rx) = async_channel::bounded(1);
+    cx.update(|cx| {
+        assert!(!state(cx).system_integration);
+        let s = state(cx);
+        let root = std::env::current_dir().unwrap();
+        assert_eq!(s.paths.root, root.join("PINPIX_DATA_DIR"));
+        let output = s.paths.captures();
+        std::fs::create_dir_all(&output).unwrap();
+        if let Some(target) = path {
+            assert_eq!(target.parent(), Some(output.as_path()));
+            assert_eq!(target.extension().unwrap(), ext);
+        }
+        if !cx.has_global::<Picker>() {
+            cx.set_global(Picker(std::cell::RefCell::new(None)));
+        }
+        let ticket = Answer {
+            extension: ext.into(),
+            title: t(cx, title),
+            default,
+            reply: rx,
+        };
+        assert!(
+            cx.global::<Picker>()
+                .0
+                .borrow_mut()
+                .replace(ticket)
+                .is_none()
+        );
+    });
+    click(cx, h, button).await;
+    probe::until(cx, |cx| cx.global::<Picker>().0.borrow().is_none()).await;
+    tx.send(Ok(path.map(ToOwned::to_owned))).await.unwrap();
+}
