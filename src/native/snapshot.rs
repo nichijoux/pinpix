@@ -17,7 +17,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        System::{Com::*, Threading::*},
+        System::{Com::*, StationsAndDesktops::*, Threading::*},
         UI::{Accessibility::*, WindowsAndMessaging::*},
     },
     core::{BOOL, PWSTR},
@@ -290,6 +290,15 @@ struct Tree {
     budget: u32,
     regions: Vec<(usize, Rect)>,
 }
+// Some UIA grouping elements supply no geometry. Their descendants are
+// still meaningful and must be clipped to the nearest nonempty ancestor.
+fn child_clip(parent: Rect, child: Rect) -> Option<Rect> {
+    if child.empty() {
+        return Some(parent);
+    }
+    let clipped = parent.intersect(child);
+    valid_pane(clipped).then_some(clipped)
+}
 impl Tree {
     fn visit(&mut self, element: &IUIAutomationElement, owner: usize, bounds: Rect, depth: u8) {
         if depth >= 8 || self.budget == 0 || Instant::now() >= self.deadline {
@@ -314,20 +323,18 @@ impl Tree {
                 }
                 let kind = child.CachedControlType().unwrap_or_default().0;
                 let id = child.CachedNativeWindowHandle().unwrap_or_default().0 as usize;
-                let mut clip = bounds;
-                if let Ok(r) = child.CachedBoundingRectangle() {
-                    clip = clip.intersect(r.into());
-                    if !valid_pane(clip) {
-                        continue;
-                    }
-                    if id == 0
-                        && matches!(
-                            kind,
-                            50008 | 50009 | 50018 | 50021 | 50023 | 50028 | 50030 | 50033 | 50036
-                        )
-                    {
-                        self.regions.push((owner, clip));
-                    }
+                let r = Rect::from(child.CachedBoundingRectangle().unwrap_or_default());
+                let Some(clip) = child_clip(bounds, r) else {
+                    continue;
+                };
+                if !r.empty()
+                    && id == 0
+                    && matches!(
+                        kind,
+                        50008 | 50009 | 50018 | 50021 | 50023 | 50028 | 50030 | 50033 | 50036
+                    )
+                {
+                    self.regions.push((owner, clip));
                 }
                 if !matches!(kind,50000..=50002|50004..=50007|50011|50012|50017|50020|50024..=50027|50029)
                 {
@@ -382,7 +389,30 @@ fn automate(
     }
 }
 pub fn snapshot(cursor: Pt) -> Vec<Node> {
-    let mut roots = native();
+    enrich(native(), cursor)
+}
+
+const UIA_BUDGET: Duration = Duration::from_millis(65);
+type Regions = Vec<(usize, Rect)>;
+
+/// Refine an already frozen Z order. Scan only its visible roots, on the
+/// same desktop as the caller. A slow provider never blocks another lookup.
+pub fn enrich(roots: Vec<Node>, cursor: Pt) -> Vec<Node> {
+    let Ok(desktop) = (unsafe { GetThreadDesktop(GetCurrentThreadId()) }) else {
+        return roots;
+    };
+    let desktop = desktop.0 as usize;
+    refine(roots, cursor, move |targets, deadline, tx| {
+        if unsafe { SetThreadDesktop(HDESK(desktop as _)) }.is_ok() {
+            let _ = automate(targets, deadline, tx);
+        }
+    })
+}
+fn refine(
+    mut roots: Vec<Node>,
+    cursor: Pt,
+    query: impl FnOnce(Regions, Instant, mpsc::Sender<Regions>) + Send + 'static,
+) -> Vec<Node> {
     let mut targets = vec![];
     let mut hovered = None;
     for (i, node) in roots.iter().enumerate() {
@@ -405,18 +435,23 @@ pub fn snapshot(cursor: Pt) -> Vec<Node> {
         targets[..=i].rotate_right(1);
     }
     let permit = Permit;
-    let deadline = Instant::now() + Duration::from_millis(65);
+    let deadline = Instant::now() + UIA_BUDGET;
     let (tx, rx) = mpsc::channel();
     let _ = std::thread::Builder::new()
         .name("uia-snapshot".into())
         .spawn(move || {
             let _permit = permit;
-            let _ = automate(targets, deadline, tx);
+            query(targets, deadline, tx);
         });
-    while let Ok(panes) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now())
+        && let Ok(panes) = rx.recv_timeout(remaining)
+    {
         for root in &mut roots {
             root.attach(&panes)
         }
     }
     roots
 }
+
+#[cfg(test)]
+mod checks;
