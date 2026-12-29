@@ -41,36 +41,44 @@ impl Overlay {
         let (width, height) = (b.w() as f32 / scale, b.h() as f32 / scale);
         let left = if x + 161. > width { x - 149. } else { x + 20. };
         let top = if y + 211. > height { y - 199. } else { y + 20. };
-        let mut grid = div()
-            .relative()
-            .size(px(121.))
-            .rounded(px(7.))
-            .overflow_hidden();
-        for j in 0..11 {
-            for i in 0..11 {
-                let c = editor::pixel(&self.frame.rgba, cursor + pt(i - 5, j - 5));
-                grid = grid.child(
-                    div()
-                        .absolute()
-                        .left(px((i * 11) as f32))
-                        .top(px((j * 11) as f32))
-                        .size(px(11.))
-                        .bg(rgb24(c))
-                        .border_1()
-                        .border_color(rgba(0xffffff1c))
-                        .when(i == 5 && j == 5, |el| {
-                            el.border_2().border_color(rgb(0xffffff)).child(
-                                div()
-                                    .absolute()
-                                    .inset(px(-2.))
-                                    .border_1()
-                                    .border_color(p.accent)
-                                    .rounded(px(2.)),
-                            )
-                        }),
-                );
-            }
-        }
+        // All cells share the same clip, scale and lifetime. Keep just one
+        // layout node and sample the immutable frame directly while painting.
+        let frame = self.frame.rgba.clone();
+        let grid = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                // Div layout snaps absolute lengths independently of their
+                // origins, rounding half-pixels toward zero. Match that in
+                // physical pixels before the renderer snaps both edges.
+                let unit = |i: i32| px(((i * 11) as f32 * scale - 0.5).ceil() / scale);
+                let cell = size(unit(1), unit(1));
+                for y in 0..11 {
+                    for x in 0..11 {
+                        let color = editor::pixel(&frame, cursor + pt(x - 5, y - 5));
+                        let origin = bounds.origin + point(unit(x), unit(y));
+                        let tile = Bounds::new(origin, cell);
+                        let center = x == 5 && y == 5;
+                        let (width, border) = if center {
+                            (2., rgb(0xffffff))
+                        } else {
+                            (1., rgba(0xffffff1c))
+                        };
+                        // Match Div's compositing order. Combining fill and
+                        // translucent border in a quad changes color rounding.
+                        window.paint_quad(fill(tile, rgb24(color)));
+                        if center {
+                            window.paint_quad(
+                                outline(tile, p.accent, BorderStyle::Solid).corner_radii(2.),
+                            );
+                        }
+                        window.paint_quad(
+                            outline(tile, border, BorderStyle::Solid).border_widths(width),
+                        );
+                    }
+                }
+            },
+        )
+        .size(px(121.));
         col()
             .absolute()
             .left(px(left.max(0.)))
