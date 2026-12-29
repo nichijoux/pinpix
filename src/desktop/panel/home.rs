@@ -195,7 +195,7 @@ impl Panel {
                         .w_full()
                         .bg(p.surface)
                         .rounded(px(16.))
-                        .child(icon("images", p.muted, 40.).opacity(0.55))
+                        .child(icon("images", Rgba { a: 0.55, ..p.muted }, 40.))
                         .child(
                             div()
                                 .text_size(px(12.5))

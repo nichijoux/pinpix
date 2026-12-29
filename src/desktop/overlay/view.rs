@@ -50,12 +50,13 @@ impl Overlay {
                 // Div layout snaps absolute lengths independently of their
                 // origins, rounding half-pixels toward zero. Match that in
                 // physical pixels before the renderer snaps both edges.
-                let unit = |i: i32| px(((i * 11) as f32 * scale - 0.5).ceil() / scale);
-                let cell = size(unit(1), unit(1));
+                let edges: [Pixels; 11] =
+                    std::array::from_fn(|i| window.pixel_snap(px((i * 11) as f32)));
+                let cell = size(edges[1], edges[1]);
                 for y in 0..11 {
                     for x in 0..11 {
                         let color = editor::pixel(&frame, cursor + pt(x - 5, y - 5));
-                        let origin = bounds.origin + point(unit(x), unit(y));
+                        let origin = bounds.origin + point(edges[x as usize], edges[y as usize]);
                         let tile = Bounds::new(origin, cell);
                         let center = x == 5 && y == 5;
                         let (width, border) = if center {

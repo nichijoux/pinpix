@@ -72,18 +72,38 @@ pub(super) fn row() -> Div {
 pub(super) fn col() -> Div {
     div().flex().flex_col()
 }
-pub(super) fn icon(name: &str, color: Rgba, n: f32) -> Svg {
-    let path = format!("icons/{name}.svg");
-    #[cfg(all(test, feature = "render-test"))]
-    assert!(
-        gpui_kit_assets::AllAssets::get(&path).is_some(),
-        "missing action icon {path}"
-    );
-    svg()
-        .path(path)
-        .text_color(color)
-        .size(px(n))
-        .flex_shrink_0()
+fn icon_path(name: &str) -> SharedString {
+    // Names are the fixed actions declared by the desktop views. The icon
+    // is decorative. Its parent owns the accessible name and hit target.
+    use std::{cell::RefCell, collections::HashMap};
+    thread_local! {
+        static PATHS: RefCell<HashMap<String, SharedString>> = RefCell::default();
+    }
+    PATHS.with_borrow_mut(|paths| {
+        if let Some(path) = paths.get(name) {
+            return path.clone();
+        }
+        let path = format!("icons/{name}.svg");
+        #[cfg(all(test, feature = "render-test"))]
+        assert!(
+            gpui_kit_assets::AllAssets::get(&path).is_some(),
+            "missing action icon {path}"
+        );
+        let path = SharedString::from(path);
+        paths.insert(name.to_owned(), path.clone());
+        path
+    })
+}
+pub(super) fn icon(name: &str, color: Rgba, n: f32) -> Canvas<()> {
+    let path = icon_path(name);
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let _ = window.paint_svg(bounds, path, None, Default::default(), color.into(), cx);
+        },
+    )
+    .size(px(n))
+    .flex_shrink_0()
 }
 pub(super) fn button(
     id: impl Into<ElementId>,
