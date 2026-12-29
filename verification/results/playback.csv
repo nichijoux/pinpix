@@ -1,0 +1,3 @@
+trace,worker_hint,frames,fps,capture_ms,encode_ms,private_capture_peak,private_export_peak,output_bytes
+sustained,0,1800,15,120022,7335,53071872,835280896,4181761
+sustained2,4,1800,15,120047,7307,53063680,345120768,4203307

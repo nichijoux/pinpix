@@ -1,0 +1,45 @@
+GO_MF,1,3878,1673568,746496000
+GO_MF,2,3886,1673568,746491904
+GO_MF,3,3817,1673568,746430464
+GO_MF,4,3861,1673568,743010304
+GO_MF,5,3841,1673568,796688384
+BenchmarkHistoryPanel-20 7639 144269 ns/op 3828 B/op 125 allocs/op
+BenchmarkHistoryPanel-20 8442 143119 ns/op 3810 B/op 125 allocs/op
+BenchmarkHistoryPanel-20 8385 149178 ns/op 3810 B/op 125 allocs/op
+BenchmarkHistoryPanel-20 8442 142506 ns/op 3810 B/op 125 allocs/op
+BenchmarkHistoryPanel-20 8260 142746 ns/op 3810 B/op 125 allocs/op
+BenchmarkBlur-20 171 6921871 ns/op 90112 B/op 2 allocs/op
+BenchmarkBlur-20 174 6895854 ns/op 90112 B/op 2 allocs/op
+BenchmarkBlur-20 172 6914627 ns/op 90112 B/op 2 allocs/op
+BenchmarkBlur-20 171 6940951 ns/op 90112 B/op 2 allocs/op
+BenchmarkBlur-20 171 6952458 ns/op 90141 B/op 2 allocs/op
+BenchmarkSmartEraseDiagonal-20 100 10864936 ns/op 11340531 B/op 5 allocs/op
+BenchmarkSmartEraseDiagonal-20 93 11264448 ns/op 11340480 B/op 5 allocs/op
+BenchmarkSmartEraseDiagonal-20 100 11114836 ns/op 11340481 B/op 5 allocs/op
+BenchmarkSmartEraseDiagonal-20 100 10823930 ns/op 11340480 B/op 5 allocs/op
+BenchmarkSmartEraseDiagonal-20 100 10719859 ns/op 11340481 B/op 5 allocs/op
+BenchmarkCaptureCache1080-20 84 13892036 ns/op 7.548 MiBcached 0 MiBdisk 30.00 frames/op 16438849 B/op 40 allocs/op
+BenchmarkCaptureCache1080-20 85 13886073 ns/op 7.548 MiBcached 0 MiBdisk 30.00 frames/op 16429378 B/op 40 allocs/op
+BenchmarkCaptureCache1080-20 91 13901024 ns/op 7.548 MiBcached 0 MiBdisk 30.00 frames/op 16429708 B/op 40 allocs/op
+BenchmarkCaptureCache1080-20 80 13743512 ns/op 7.548 MiBcached 0 MiBdisk 30.00 frames/op 16434253 B/op 40 allocs/op
+BenchmarkCaptureCache1080-20 90 13591219 ns/op 7.548 MiBcached 0 MiBdisk 30.00 frames/op 16429995 B/op 40 allocs/op
+BenchmarkCaptureCacheNoise1080-20 16 63301750 ns/op 31.64 MiBcached 87.01 MiBdisk 15.00 frames/op 41510720 B/op 28 allocs/op
+BenchmarkCaptureCacheNoise1080-20 18 64528594 ns/op 31.64 MiBcached 87.01 MiBdisk 15.00 frames/op 41523821 B/op 27 allocs/op
+BenchmarkCaptureCacheNoise1080-20 19 66383337 ns/op 31.64 MiBcached 87.01 MiBdisk 15.00 frames/op 41529561 B/op 27 allocs/op
+BenchmarkCaptureCacheNoise1080-20 18 62673550 ns/op 31.64 MiBcached 87.01 MiBdisk 15.00 frames/op 41523819 B/op 27 allocs/op
+BenchmarkCaptureCacheNoise1080-20 18 64630922 ns/op 31.64 MiBcached 87.01 MiBdisk 15.00 frames/op 41516538 B/op 27 allocs/op
+BenchmarkAnimatedWebPIdentical-20 1131 1074607 ns/op 692360 output-bytes 1393985 B/op 36 allocs/op
+BenchmarkAnimatedWebPIdentical-20 1138 1086536 ns/op 692360 output-bytes 1393990 B/op 36 allocs/op
+BenchmarkAnimatedWebPIdentical-20 1112 1104844 ns/op 692360 output-bytes 1393985 B/op 36 allocs/op
+BenchmarkAnimatedWebPIdentical-20 1119 1084392 ns/op 692360 output-bytes 1393985 B/op 36 allocs/op
+BenchmarkAnimatedWebPIdentical-20 1120 1082973 ns/op 692360 output-bytes 1393985 B/op 36 allocs/op
+BenchmarkStitchPreview20-20 10 111256200 ns/op 55679113 B/op 110 allocs/op
+BenchmarkStitchPreview20-20 9 112578833 ns/op 55679104 B/op 110 allocs/op
+BenchmarkStitchPreview20-20 10 107776660 ns/op 55679105 B/op 110 allocs/op
+BenchmarkStitchPreview20-20 10 113342600 ns/op 55679613 B/op 110 allocs/op
+BenchmarkStitchPreview20-20 9 119063167 ns/op 55679116 B/op 110 allocs/op
+BenchmarkSnapRectAt-20 10323228 117.6 ns/op 0 B/op 0 allocs/op
+BenchmarkSnapRectAt-20 10494399 113.7 ns/op 0 B/op 0 allocs/op
+BenchmarkSnapRectAt-20 10687594 114.6 ns/op 0 B/op 0 allocs/op
+BenchmarkSnapRectAt-20 10599778 114.1 ns/op 0 B/op 0 allocs/op
+BenchmarkSnapRectAt-20 10514205 113.8 ns/op 0 B/op 0 allocs/op

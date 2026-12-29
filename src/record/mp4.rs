@@ -2,6 +2,11 @@
 //! may lack Media Foundation. Resolve the six constructors from System32
 //! only when the user exports an MP4 so other tools still work there.
 use super::{Clip, Reader};
+use crate::task::Cancel;
+#[cfg(all(test, feature = "performance-test", feature = "ffmpeg-test"))]
+mod comparison;
+#[cfg(all(test, feature = "performance-test"))]
+mod pressure;
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
 use std::{
@@ -166,14 +171,13 @@ impl Platform {
     }
 }
 
-pub(super) fn export(c: &Clip, target: &Path, cancel: &crate::task::Cancel) -> Result<()> {
+pub(super) fn export(c: &Clip, target: &Path, cancel: &Cancel) -> Result<()> {
     std::thread::scope(|s| {
         std::thread::Builder::new()
             .name("pinpix-mf".into())
             .spawn_scoped(s, || {
                 let mut reader = Reader::default();
-                encode(target, c.len(), c.fps(), |i, dst| {
-                    cancel.check()?;
+                encode_checked(target, c.len(), c.fps(), cancel, |i, dst| {
                     reader.read(c, i, dst)
                 })
             })?
@@ -182,15 +186,50 @@ pub(super) fn export(c: &Clip, target: &Path, cancel: &crate::task::Cancel) -> R
     })
 }
 
+#[cfg(test)]
 fn encode(
     target: &Path,
     count: usize,
     fps: u32,
+    read: impl FnMut(usize, &mut RgbaImage) -> Result<()>,
+) -> Result<()> {
+    encode_checked(target, count, fps, &Cancel::default(), read)
+}
+fn encode_checked(
+    target: &Path,
+    count: usize,
+    fps: u32,
+    cancel: &Cancel,
+    read: impl FnMut(usize, &mut RgbaImage) -> Result<()>,
+) -> Result<()> {
+    encode_stream(
+        target,
+        count,
+        fps,
+        cancel,
+        |w, h| {
+            if w as u64 * (h as u64) < 1280 * 720 {
+                return None;
+            }
+            let available = std::thread::available_parallelism().map_or(4, |n| n.get());
+            Some(available.min(4) as u32)
+        },
+        read,
+    )
+}
+
+fn encode_stream(
+    target: &Path,
+    count: usize,
+    fps: u32,
+    cancel: &Cancel,
+    workers: impl FnOnce(u32, u32) -> Option<u32>,
     mut read: impl FnMut(usize, &mut RgbaImage) -> Result<()>,
 ) -> Result<()> {
     ensure!(count > 0, "record: no frames to encode");
     let fps = if fps == 0 { 15 } else { fps };
     let mut img = RgbaImage::new(0, 0);
+    cancel.check()?;
     read(0, &mut img)?;
     ensure!(!img.is_empty(), "record: empty first frame");
     let (width, height) = img.dimensions();
@@ -225,14 +264,29 @@ fn encode(
         out.SetUINT32(&MF_MT_AVG_BITRATE, u32::try_from(bitrate)?)?;
         let stream = writer.AddStream(&out).context("IMFSinkWriter::AddStream")?;
         let input = mf.video(&MFVideoFormat_RGB32, w, h, fps)?;
-        writer
-            .SetInputMediaType(stream, &input, None)
-            .context("IMFSinkWriter::SetInputMediaType")?;
+        // SetInputMediaType accepts an IMFAttributes store for the encoder.
+        // IMFMediaType inherits that store. Keep the Windows default for
+        // codecs that reject the optional worker hint.
+        let configured = workers(w, h).and_then(|threads| {
+            let mut parameters = None;
+            (mf.media_type)(&mut parameters).ok().ok()?;
+            let parameters = parameters?;
+            parameters
+                .SetUINT32(&CODECAPI_AVEncNumWorkerThreads, threads)
+                .ok()?;
+            writer.SetInputMediaType(stream, &input, &parameters).ok()
+        });
+        if configured.is_none() {
+            writer
+                .SetInputMediaType(stream, &input, None)
+                .context("IMFSinkWriter::SetInputMediaType")?;
+        }
         writer
             .BeginWriting()
             .context("IMFSinkWriter::BeginWriting")?;
         let duration = 10_000_000 / fps as i64;
         for i in 0..count {
+            cancel.check()?;
             if i != 0 {
                 read(i, &mut img)?;
             }
@@ -240,16 +294,41 @@ fn encode(
             writer
                 .WriteSample(stream, &sample)
                 .context("IMFSinkWriter::WriteSample")?;
+            #[cfg(all(test, feature = "performance-test"))]
+            if count >= 300 && ((i + 1).is_multiple_of(10) || i == 0) {
+                pressure::inspect(&writer, stream);
+            }
         }
+        cancel.check()?;
         writer.Finalize().context("IMFSinkWriter::Finalize")?;
     }
     std::fs::OpenOptions::new()
         .write(true)
         .open(&path)?
         .sync_all()?;
+    cancel.check()?;
     path.persist(target).map_err(|e| e.error)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod checks;
+
+#[cfg(test)]
+#[test]
+fn cancellation_during_final_read_does_not_replace_an_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kept.mp4");
+    std::fs::write(&path, b"keep").unwrap();
+    let stop = Cancel::default();
+    let result = encode_checked(&path, 2, 15, &stop, |i, output| {
+        *output = RgbaImage::new(160, 96);
+        if i == 1 {
+            stop.cancel()
+        }
+        Ok(())
+    });
+    assert_eq!(result.unwrap_err().to_string(), "cancelled");
+    assert_eq!(std::fs::read(&path).unwrap(), b"keep");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
