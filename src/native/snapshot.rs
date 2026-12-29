@@ -397,22 +397,47 @@ type Regions = Vec<(usize, Rect)>;
 
 /// Refine an already frozen Z order. Scan only its visible roots, on the
 /// same desktop as the caller. A slow provider never blocks another lookup.
-pub fn enrich(roots: Vec<Node>, cursor: Pt) -> Vec<Node> {
-    let Ok(desktop) = (unsafe { GetThreadDesktop(GetCurrentThreadId()) }) else {
-        return roots;
-    };
-    let desktop = desktop.0 as usize;
-    refine(roots, cursor, move |targets, deadline, tx| {
+pub fn enrich(mut roots: Vec<Node>, cursor: Pt) -> Vec<Node> {
+    if let Some(query) = start_refinement(&roots, cursor) {
+        let panes = query.wait();
+        for root in &mut roots {
+            root.attach(&panes);
+        }
+    }
+    roots
+}
+
+/// Start on the GUI thread to capture its desktop, then wait off-thread.
+/// The same deadline applies even when screen capture takes longer than UIA.
+pub fn start_refinement(roots: &[Node], cursor: Pt) -> Option<PendingPanes> {
+    let desktop = unsafe { GetThreadDesktop(GetCurrentThreadId()) }.ok()?.0 as usize;
+    begin(roots, cursor, move |targets, deadline, tx| {
         if unsafe { SetThreadDesktop(HDESK(desktop as _)) }.is_ok() {
             let _ = automate(targets, deadline, tx);
         }
     })
 }
-fn refine(
-    mut roots: Vec<Node>,
+
+pub struct PendingPanes {
+    deadline: Instant,
+    rx: mpsc::Receiver<Regions>,
+}
+impl PendingPanes {
+    pub fn wait(self) -> Regions {
+        let mut regions = Vec::new();
+        while let Some(remaining) = self.deadline.checked_duration_since(Instant::now())
+            && let Ok(panes) = self.rx.recv_timeout(remaining)
+        {
+            regions.extend(panes);
+        }
+        regions
+    }
+}
+fn begin(
+    roots: &[Node],
     cursor: Pt,
     query: impl FnOnce(Regions, Instant, mpsc::Sender<Regions>) + Send + 'static,
-) -> Vec<Node> {
+) -> Option<PendingPanes> {
     let mut targets = vec![];
     let mut hovered = None;
     for (i, node) in roots.iter().enumerate() {
@@ -429,7 +454,7 @@ fn refine(
         targets.push((node.id, node.bounds));
     }
     if targets.is_empty() || AUTOMATION.swap(true, Ordering::AcqRel) {
-        return roots;
+        return None;
     }
     if let Some(i) = hovered {
         targets[..=i].rotate_right(1);
@@ -443,14 +468,7 @@ fn refine(
             let _permit = permit;
             query(targets, deadline, tx);
         });
-    while let Some(remaining) = deadline.checked_duration_since(Instant::now())
-        && let Ok(panes) = rx.recv_timeout(remaining)
-    {
-        for root in &mut roots {
-            root.attach(&panes)
-        }
-    }
-    roots
+    Some(PendingPanes { deadline, rx })
 }
 
 #[cfg(test)]

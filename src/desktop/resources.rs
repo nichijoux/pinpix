@@ -114,3 +114,42 @@ fn fifty_cycles_release_every_window_frame_and_task() {
         pressure::bounded(warm.unwrap(), end);
     });
 }
+
+// Compare the same five-window cycle after idle, including the cost of
+// touching memory that Windows may have reclaimed.
+#[test]
+fn reopening_after_idle_keeps_windows_interactive() {
+    probe::run(async |cx| {
+        let counters = pressure::Counters::open();
+        for i in 1..=5 {
+            cycle(cx, i, &counters).await;
+        }
+        let warm = counters.sample("warm", 5);
+        for i in 6..=11 {
+            probe::tick(cx).await;
+            assert!(cx.update(|cx| idle(cx)));
+            // Alternate the old residency-only request and the idle policy.
+            // Run before the idle timer so the two policies cannot overlap.
+            let before = counters.sample("before", i);
+            let start = Instant::now();
+            if i % 2 == 0 {
+                use windows::Win32::System::Threading::{
+                    GetCurrentProcess, SetProcessWorkingSetSize,
+                };
+                unsafe {
+                    let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+                }
+            } else {
+                win::trim();
+            }
+            let elapsed = start.elapsed().as_micros();
+            let end = counters.sample("reopen", i);
+            println!(
+                "TRIM,{i},{elapsed},{},{}",
+                before.process.private, end.process.private
+            );
+            pressure::bounded(warm, end);
+            cycle(cx, i, &counters).await;
+        }
+    });
+}

@@ -242,3 +242,72 @@ fn direct3d_loupe_all_cells_reticle_and_outside_edge() {
         cx.update(dismiss);
     });
 }
+
+#[test]
+fn late_panes_refine_hover_but_never_change_a_press_or_selection() {
+    probe::run(async |cx| {
+        let bounds = rect(0, 0, 960, 600);
+        let pos = pt(120, 100);
+        let tree = cx.update(|cx| {
+            let id = edit(cx).capture.begin().unwrap();
+            let tree = cx.new(|_| {
+                vec![Node {
+                    id: 1,
+                    bounds,
+                    ..Default::default()
+                }]
+            });
+            present_session(
+                cx,
+                id,
+                vec![frame(monitor(bounds, 1., true))],
+                tree.clone(),
+                pos,
+            );
+            tree
+        });
+        probe::until(cx, |cx| !state(cx).capture.windows.is_empty()).await;
+        let overlay = cx.update(|cx| probe::root::<Overlay>(state(cx).capture.windows[0], cx));
+        let refine = |area| {
+            cx.update(|cx| {
+                tree.update(cx, |nodes, cx| {
+                    nodes[0].attach(&[(1, area)]);
+                    cx.notify();
+                })
+            })
+        };
+        let pane = rect(20, 20, 350, 310);
+        cx.update(|cx| {
+            overlay.update(cx, |v, cx| {
+                v.editor.snap_at(tree.read(cx), pos);
+                assert_eq!(v.editor.snap, bounds);
+            })
+        });
+        refine(pane);
+        cx.update(|cx| {
+            overlay.update(cx, |v, cx| {
+                assert_eq!(v.editor.snap, pane);
+                v.editor.press(tree.read(cx), pos, false, 1.);
+            })
+        });
+        refine(rect(40, 40, 300, 280));
+        cx.update(|cx| {
+            overlay.update(cx, |v, _| {
+                assert_eq!(v.editor.snap, pane);
+                v.editor.release(pos, false);
+                assert_eq!(v.editor.region, pane);
+            })
+        });
+        refine(rect(55, 55, 220, 220));
+        cx.update(|cx| {
+            assert_eq!(overlay.read(cx).editor.region, pane);
+            overlay.update(cx, |v, _| {
+                v.editor.region = bounds;
+                assert!(Arc::ptr_eq(&v.selected_pixels(), &v.frame.rgba));
+                v.editor.region = pane;
+                assert_eq!(v.selected_pixels().dimensions(), (330, 290));
+            });
+            dismiss(cx)
+        })
+    });
+}

@@ -15,11 +15,19 @@ use pinpix::{
     history::Entry,
     pin::{Mark, Payload, Restore, Transform, Words},
 };
+use std::{cell::OnceCell, rc::Rc};
 
 #[derive(Default)]
 pub(super) struct Registry {
     live: Vec<Live>,
     restore: Restore,
+    encoding: Vec<Rc<Encoding>>,
+}
+// A pin can be closed and reopened while its PNG is being prepared.
+// Both windows must use the same completion, even if opening is deferred.
+struct Encoding {
+    base: std::sync::Weak<RgbaImage>,
+    png: OnceCell<history::Png>,
 }
 struct Live {
     window: AnyWindowHandle,
@@ -92,43 +100,106 @@ pub(super) fn open_card(cx: &mut App, item: Payload) {
     show(cx, item, transform)
 }
 pub(super) fn from_history(cx: &mut App, entry: &Entry) {
-    match entry.decode() {
-        Ok(image) => show(
-            cx,
-            Payload::Image {
-                base: Arc::new(image),
-                original: Some(entry.png.clone()),
-            },
-            Transform {
-                position: pinpix::geometry::pt(180, 140),
-                ..Default::default()
-            },
-        ),
-        Err(e) => toast::show(cx, e.to_string()),
-    }
+    let entry = entry.clone();
+    let task = background(cx, None, async move {
+        entry.decode().map(|image| Payload::Image {
+            base: Arc::new(image),
+            original: Some(entry.png),
+        })
+    });
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            if !cx.has_global::<Desktop>() {
+                return;
+            }
+            match result {
+                Ok(card) => show(
+                    cx,
+                    card,
+                    Transform {
+                        position: pinpix::geometry::pt(180, 140),
+                        ..Default::default()
+                    },
+                ),
+                Err(e) => toast::show(cx, e.to_string()),
+            }
+        });
+    })
+    .detach();
 }
 pub(super) fn captured(cx: &mut App, image: Arc<RgbaImage>, position: Pt, title: String) {
-    let encoded = history::encode(&image)
-        .ok()
-        .map(|bytes| edit(cx).history.record(&image, bytes, title).png);
+    capture_with(cx, image, position, title, history::PreparedPin::new)
+}
+fn capture_with(
+    cx: &mut App,
+    image: Arc<RgbaImage>,
+    position: Pt,
+    title: String,
+    encode: impl FnOnce(&RgbaImage) -> image::ImageResult<history::PreparedPin> + Send + 'static,
+) {
+    let pending = Rc::new(Encoding {
+        base: Arc::downgrade(&image),
+        png: OnceCell::new(),
+    });
+    let stamp = edit(cx).history.reserve();
+    edit(cx).pins.encoding.push(pending.clone());
+    let base = image.clone();
+    let work = background(cx, None, async move {
+        let result = encode(&base);
+        (base, result)
+    });
     show(
         cx,
         Payload::Image {
             base: image,
-            original: encoded,
+            original: None,
         },
         Transform {
             position,
             ..Default::default()
         },
     );
+    cx.spawn(async move |cx| {
+        let (base, result) = work.await;
+        cx.update(|cx| {
+            if !cx.has_global::<Desktop>() {
+                return;
+            }
+            let s = edit(cx);
+            s.pins.encoding.retain(|job| !Rc::ptr_eq(job, &pending));
+            match result {
+                Ok(prepared) => {
+                    let png = prepared.publish(&mut s.history, stamp, &base, title);
+                    s.pins.restore.finish_pending(&base, &png, &s.paths.temp());
+                    let _ = pending.png.set(png);
+                    panel::refresh_home(cx);
+                }
+                Err(e) => log::warn!("pin history encoding: {e}"),
+            }
+        });
+    })
+    .detach();
 }
 pub(super) fn show(cx: &mut App, card: Payload, mut transform: Transform) {
+    let encoding = card.image().and_then(|image| {
+        state(cx)
+            .pins
+            .encoding
+            .iter()
+            .rev()
+            .find(|job| std::ptr::eq(job.base.as_ptr(), Arc::as_ptr(image)))
+            .cloned()
+    });
     let r = placement::opening_bounds(&card, transform, &capture::monitors());
     transform.position = r.start();
-    let texture = card
-        .image()
-        .map(|image| render_image(transform.display(image, &[])));
+    let texture = card.image().map(|image| {
+        if transform.rotation == 0 && !transform.gray && !transform.flipped {
+            render_borrowed(image)
+        } else {
+            render_image(transform.display(image, &[]))
+        }
+    });
     let info = match &card {
         Payload::File(file) => {
             let size = std::fs::metadata(file)
@@ -160,7 +231,7 @@ pub(super) fn show(cx: &mut App, card: Payload, mut transform: Transform) {
             window: handle,
             through: false,
         });
-        cx.refresh_windows();
+        panel::refresh_home(cx);
         cx.new(|cx: &mut Context<Pin>| {
             let focus = cx.focus_handle();
             focus.focus(window, cx);
@@ -176,7 +247,7 @@ pub(super) fn show(cx: &mut App, card: Payload, mut transform: Transform) {
                 }
             })
             .detach();
-            cx.on_release(|this, cx| {
+            cx.on_release(move |this, cx| {
                 this.ocr_stop.cancel();
                 let bar = this.bar.take();
                 cx.defer(move |cx| close(bar, cx));
@@ -188,11 +259,21 @@ pub(super) fn show(cx: &mut App, card: Payload, mut transform: Transform) {
                 }
                 let s = edit(cx);
                 s.pins.live.retain(|e| e.window != this.handle);
+                let mut card = this.card.clone();
+                if let (Some(job), Payload::Image { base, original }) = (&encoding, &mut card) {
+                    if let Some(bytes) = job.png.get() {
+                        *original = Some(bytes.clone());
+                    } else if s.pins.encoding.iter().any(|other| Rc::ptr_eq(other, job)) {
+                        s.pins.restore.push_pending(base.clone(), this.transform);
+                        panel::refresh_home(cx);
+                        return;
+                    }
+                }
                 let dir = s.paths.temp();
-                if let Err(e) = s.pins.restore.push(this.card.clone(), this.transform, &dir) {
+                if let Err(e) = s.pins.restore.push(card, this.transform, &dir) {
                     log::warn!("restore snapshot: {e}");
                 }
-                cx.refresh_windows();
+                panel::refresh_home(cx);
             })
             .detach();
             let ocr_stop = pinpix::task::Cancel::default();

@@ -214,7 +214,7 @@ impl Panel {
                                 .bg(rgba(0x00000000))
                                 .on_click(|_, _, cx| {
                                     edit(cx).history.clear();
-                                    cx.refresh_windows()
+                                    super::refresh_home(cx)
                                 }),
                         )
                     }),
@@ -249,7 +249,7 @@ impl Panel {
         let thumb = self
             .thumbs
             .entry(e.id)
-            .or_insert_with(|| render_image((*e.thumb).clone()))
+            .or_insert_with(|| render_borrowed(&e.thumb))
             .clone();
         let id = e.id;
         let export = e.clone();
@@ -375,7 +375,7 @@ impl Panel {
                                 action("delete", id, "trash", "home.delete_item", p, cx).on_click(
                                     move |_, _, cx| {
                                         edit(cx).history.remove(id);
-                                        cx.refresh_windows()
+                                        super::refresh_home(cx)
                                     },
                                 ),
                             ),

@@ -56,6 +56,7 @@ pub struct Entry {
     pub size: (u32, u32),
     pub png: Png,
     pub thumb: Arc<RgbaImage>,
+    sequence: u64,
     digest: [u8; 32],
     file: Arc<Mutex<Option<PathBuf>>>,
 }
@@ -81,7 +82,42 @@ impl Entry {
 #[derive(Default)]
 pub struct History {
     next: u64,
+    sequence: u64,
+    cleared: u64,
     entries: VecDeque<Entry>,
+}
+
+/// Reserve the capture order before starting a background encoder. IDs are
+/// assigned separately because promoting an existing PNG preserves its ID.
+pub struct CaptureStamp {
+    sequence: u64,
+    time: DateTime<Local>,
+}
+
+pub struct PreparedPin {
+    png: Png,
+    digest: [u8; 32],
+}
+impl PreparedPin {
+    pub fn new(image: &RgbaImage) -> image::ImageResult<Self> {
+        let png = encode(image)?;
+        let digest = Sha256::digest(&png).into();
+        Ok(Self { png, digest })
+    }
+    pub fn publish(
+        self,
+        history: &mut History,
+        stamp: CaptureStamp,
+        image: &RgbaImage,
+        title: String,
+    ) -> Png {
+        if stamp.sequence <= history.cleared {
+            return self.png;
+        }
+        history
+            .insert_at(stamp, image, self.png, title, self.digest)
+            .png
+    }
 }
 
 /// Compression and hashing run in the worker. Publication and promotion
@@ -122,16 +158,42 @@ impl History {
         self.entries.retain(|e| e.id != id);
     }
     pub fn clear(&mut self) {
+        self.cleared = self.sequence;
         self.entries.clear()
+    }
+    pub fn reserve(&mut self) -> CaptureStamp {
+        self.sequence += 1;
+        CaptureStamp {
+            sequence: self.sequence,
+            time: Local::now(),
+        }
     }
     pub fn record(&mut self, img: &RgbaImage, png: Png, title: String) -> Entry {
         let digest: [u8; 32] = Sha256::digest(&png).into();
         self.insert(img, png, title, digest)
     }
     fn insert(&mut self, img: &RgbaImage, png: Png, title: String, digest: [u8; 32]) -> Entry {
-        let now = Local::now();
+        let stamp = self.reserve();
+        self.insert_at(stamp, img, png, title, digest)
+    }
+    fn insert_at(
+        &mut self,
+        stamp: CaptureStamp,
+        img: &RgbaImage,
+        png: Png,
+        title: String,
+        digest: [u8; 32],
+    ) -> Entry {
+        let CaptureStamp {
+            sequence,
+            time: now,
+        } = stamp;
         let item = if let Some(i) = self.entries.iter().position(|e| e.digest == digest) {
+            if self.entries[i].sequence > sequence {
+                return self.entries[i].clone();
+            }
             let mut old = self.entries.remove(i).unwrap();
+            old.sequence = sequence;
             old.time = now;
             if old.title.is_empty() {
                 old.title = title
@@ -141,6 +203,7 @@ impl History {
             self.next += 1;
             Entry {
                 id: self.next,
+                sequence,
                 title,
                 time: now,
                 size: img.dimensions(),
@@ -150,24 +213,53 @@ impl History {
                 file: Default::default(),
             }
         };
-        let mut bytes = item.png.len();
+        let pos = self.entries.partition_point(|e| e.sequence > sequence);
+        self.entries.insert(pos, item.clone());
+        // Always retain the newest entry, even when it alone exceeds the budget.
+        let mut bytes = self.entries[0].png.len();
         let count = self
             .entries
             .iter()
+            .skip(1)
             .take(MAX_ENTRIES - 1)
             .take_while(|e| {
                 bytes += e.png.len();
                 bytes <= BUDGET
             })
             .count();
-        self.entries.truncate(count);
-        self.entries.push_front(item.clone());
+        self.entries.truncate(count + 1);
         item
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn late_pin_completions_respect_capture_order_dedup_and_clear() {
+        let mut h = History::default();
+        let older = RgbaImage::new(8, 4);
+        let newer = RgbaImage::new(9, 4);
+        let first = h.reserve();
+        let duplicate = h.reserve();
+        let last = h.record(&newer, encode(&newer).unwrap(), "last".into());
+        PreparedPin::new(&older)
+            .unwrap()
+            .publish(&mut h, first, &older, "first".into());
+        let share =
+            PreparedPin::new(&newer)
+                .unwrap()
+                .publish(&mut h, duplicate, &newer, "second".into());
+        assert!(Arc::ptr_eq(&share, &last.png));
+        assert_eq!(h.entries()[0].title, "last");
+        assert_eq!(h.entries()[1].title, "first");
+        let pending = h.reserve();
+        h.clear();
+        let png = PreparedPin::new(&older)
+            .unwrap()
+            .publish(&mut h, pending, &older, String::new());
+        assert!(!png.is_empty() && h.entries().is_empty());
+    }
+
     #[test]
     fn history_identity_budget_and_lazy_file() {
         let temp = tempfile::tempdir().unwrap();

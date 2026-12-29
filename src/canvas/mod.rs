@@ -5,7 +5,7 @@ mod paint;
 use crate::geometry::{Pt, Rect, pt, rect};
 pub use effects::{blur, erase};
 use image::RgbaImage;
-pub use paint::{disc, line, render, text};
+pub use paint::{disc, line, render, render_owned, text};
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, Mul, Sub};
 
@@ -193,6 +193,17 @@ pub fn bounds(poly: &[Pos]) -> Rect {
         hi.x.ceil() as i32,
         hi.y.ceil() as i32,
     )
+}
+/// Copy straight RGBA to the GPUI frame format in one pass, leaving the
+/// capture available to the pixel picker, original-image export and OCR.
+pub fn bgra_copy(src: &RgbaImage) -> RgbaImage {
+    let data: Vec<[u8; 4]> = src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, a]| [b, g, r, a])
+        .collect();
+    RgbaImage::from_raw(src.width(), src.height(), data.into_flattened()).expect("same pixel count")
 }
 pub fn crop(src: &RgbaImage, r: Rect) -> RgbaImage {
     let r = Rect::between(r.start(), r.end()).intersect(Rect::image(src));

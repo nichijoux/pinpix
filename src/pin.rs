@@ -241,12 +241,40 @@ impl Restore {
                 (Snapshot::Card(card), init)
             }
         };
+        self.push_snapshot(data, transform);
+        self.enforce(dir, history::BUDGET);
+        Ok(())
+    }
+    /// A close may outrun the background encoder. Keep the original restorable
+    /// immediately, in close order, without encoding it a second time.
+    pub fn push_pending(&mut self, base: Arc<RgbaImage>, transform: Transform) {
+        self.push_snapshot(
+            Snapshot::Card(Payload::Image {
+                base,
+                original: None,
+            }),
+            transform,
+        );
+    }
+    pub fn finish_pending(&mut self, base: &Arc<RgbaImage>, png: &Png, dir: &Path) {
+        let mut changed = false;
+        for (snapshot, _) in &mut self.stack {
+            if let Snapshot::Card(Payload::Image { base: pending, .. }) = snapshot
+                && Arc::ptr_eq(pending, base)
+            {
+                *snapshot = Snapshot::Ram(png.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.enforce(dir, history::BUDGET);
+        }
+    }
+    fn push_snapshot(&mut self, data: Snapshot, transform: Transform) {
         self.stack.push_back((data, transform));
         if self.len() > 12 {
             self.stack.pop_front();
         }
-        self.enforce(dir, history::BUDGET);
-        Ok(())
     }
     fn enforce(&mut self, dir: &Path, mut bytes: usize) {
         let mut shared = HashSet::new();

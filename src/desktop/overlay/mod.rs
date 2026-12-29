@@ -87,7 +87,7 @@ impl Frozen {
         if !monitor.scale.is_finite() || monitor.scale <= 0. {
             monitor.scale = 1.;
         }
-        let image = render_image(rgba.clone());
+        let image = render_borrowed(&rgba);
         Self {
             monitor,
             rgba: Arc::new(rgba),
@@ -136,8 +136,33 @@ pub(super) fn select(cx: &mut App, mode: Mode) {
     };
     edit(cx).capture.mode = mode;
     let cursor = capture::cursor();
-    let nodes = snapshot::snapshot(cursor);
     let frames = background(cx, None, async { freeze() });
+    // Freeze native geometry before opening any overlay. UIA can fill in
+    // smaller panes later without holding up the first interactive frame.
+    let roots = snapshot::native();
+    let pending = snapshot::start_refinement(&roots, cursor);
+    let nodes = cx.new(|_| roots);
+    if let Some(pending) = pending {
+        let result = background(cx, None, async move { pending.wait() });
+        let nodes = nodes.clone();
+        cx.spawn(async move |cx| {
+            let panes = result.await;
+            if panes.is_empty() {
+                return;
+            }
+            cx.update(|cx| {
+                if cx.has_global::<Desktop>() && state(cx).capture.matches(id) {
+                    nodes.update(cx, |tree, cx| {
+                        for root in tree {
+                            root.attach(&panes);
+                        }
+                        cx.notify();
+                    });
+                }
+            });
+        })
+        .detach();
+    }
     cx.spawn(async move |cx| {
         let result = frames.await;
         cx.update(move |cx| {
@@ -145,7 +170,7 @@ pub(super) fn select(cx: &mut App, mode: Mode) {
                 return;
             }
             match result {
-                Ok(frames) => present(cx, id, frames, nodes, cursor),
+                Ok(frames) => present_session(cx, id, frames, nodes, cursor),
                 Err(e) => failed(cx, id, e),
             }
         });
@@ -215,14 +240,24 @@ fn preferred(frames: &[Frozen], cursor: Pt) -> usize {
         .or_else(|| frames.iter().position(|f| f.monitor.primary))
         .unwrap_or_default()
 }
-fn present(cx: &mut App, id: u64, mut frames: Vec<Frozen>, nodes: Vec<Node>, cursor: Pt) {
+#[cfg(test)]
+fn present(cx: &mut App, id: u64, frames: Vec<Frozen>, nodes: Vec<Node>, cursor: Pt) {
+    let nodes = cx.new(|_| nodes);
+    present_session(cx, id, frames, nodes, cursor);
+}
+fn present_session(
+    cx: &mut App,
+    id: u64,
+    mut frames: Vec<Frozen>,
+    nodes: Entity<Vec<Node>>,
+    cursor: Pt,
+) {
     let index = preferred(&frames, cursor);
     let desk = Rc::new(Focus {
         active: Cell::new(index),
         locked: Cell::new(false),
         options: Cell::new(None),
     });
-    let nodes = Rc::new(nodes);
     // Open the active capture last so the other monitors never steal focus.
     let mut frames = frames.drain(..).enumerate().collect::<Vec<_>>();
     frames.sort_by_key(|(i, _)| *i == index);
@@ -231,7 +266,7 @@ fn present(cx: &mut App, id: u64, mut frames: Vec<Frozen>, nodes: Vec<Node>, cur
         let (desk, nodes) = (desk.clone(), nodes.clone());
         let task = cx.open_window(popup_opts(r, i == index, false), move |w, cx| {
             let mut editor = Editor::new(r);
-            editor.snap_at(&nodes, cursor - r.start());
+            editor.snap_at(nodes.read(cx), cursor - r.start());
             let hwnd = win::hwnd(w);
             if !state(cx).capture.matches(id) {
                 w.remove_window()
@@ -250,6 +285,19 @@ fn present(cx: &mut App, id: u64, mut frames: Vec<Frozen>, nodes: Vec<Node>, cur
             let view = cx.new(|cx| {
                 let focus = cx.focus_handle();
                 focus.focus(w, cx);
+                cx.observe(&nodes, |this: &mut Overlay, tree, cx| {
+                    let e = &mut this.editor;
+                    if !e.selected
+                        && !e.dragging()
+                        && e.contour.is_empty()
+                        && e.snap_enabled
+                        && state(cx).capture.matches(this.id)
+                    {
+                        e.snap_at(tree.read(cx), e.cursor);
+                        cx.notify();
+                    }
+                })
+                .detach();
                 let mut visible_controls = (false, false, false, Tool::None, None);
                 cx.observe_in(&cx.entity(), w, move |this: &mut Overlay, _, w, cx| {
                     let controls = (
@@ -311,7 +359,7 @@ struct Overlay {
     i: usize,
     desk: Rc<Focus>,
     frame: Frozen,
-    nodes: Rc<Vec<Node>>,
+    nodes: Entity<Vec<Node>>,
     editor: Editor,
     focus: FocusHandle,
     text: Option<Entity<InputState>>,
@@ -420,8 +468,17 @@ impl Overlay {
             }
         })
     }
-    fn finished(&self, cx: &App) -> RgbaImage {
-        let base = self.editor.pixels(&self.frame.rgba);
+    fn full_frame(&self) -> bool {
+        self.editor.shape == Shape::Rectangle && self.editor.region == Rect::image(&self.frame.rgba)
+    }
+    fn selected_pixels(&self) -> Arc<RgbaImage> {
+        if self.full_frame() {
+            self.frame.rgba.clone()
+        } else {
+            Arc::new(self.editor.pixels(&self.frame.rgba))
+        }
+    }
+    fn finished(&self, cx: &App) -> Arc<RgbaImage> {
         let s = &state(cx).settings;
         let style = Style {
             corner_radius: s.corner_radius,
@@ -429,9 +486,14 @@ impl Overlay {
             ..Default::default()
         };
         if self.editor.annotations.is_empty() && style.plain() {
-            return base;
+            return self.selected_pixels();
         }
-        paint::render(&base, &self.editor.annotations, &style)
+        let marks = &self.editor.annotations;
+        Arc::new(if self.full_frame() {
+            paint::render(&self.frame.rgba, marks, &style)
+        } else {
+            paint::render_owned(self.editor.pixels(&self.frame.rgba), marks, &style)
+        })
     }
     fn copy(&mut self, cx: &mut Context<Self>) {
         if !state(cx).capture.matches(self.id) {
@@ -440,7 +502,7 @@ impl Overlay {
         let image = self.finished(cx);
         let title = "区域截图".into();
         dismiss(cx);
-        copy_image(cx, Arc::new(image), Some(title));
+        copy_image(cx, image, Some(title));
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if !self.active() || !state(cx).capture.matches(self.id) {
@@ -458,7 +520,7 @@ impl Overlay {
         if m.alt || m.platform {
             return;
         }
-        let reply = self.editor.key(&self.nodes, k, m.control, m.shift);
+        let reply = self.editor.key(self.nodes.read(cx), k, m.control, m.shift);
         self.respond(reply, w, cx);
         cx.stop_propagation();
         w.prevent_default();
@@ -475,9 +537,9 @@ impl Overlay {
         self.focus.focus(w, cx);
         let reply = if left {
             self.editor
-                .press(&self.nodes, p, e.click_count >= 2, w.scale_factor())
+                .press(self.nodes.read(cx), p, e.click_count >= 2, w.scale_factor())
         } else {
-            self.editor.right(&self.nodes, p)
+            self.editor.right(self.nodes.read(cx), p)
         };
         self.respond(reply, w, cx)
     }
@@ -491,7 +553,7 @@ impl Overlay {
             self.editor.release(p, true);
             self.desk.remember(&self.editor);
         }
-        self.editor.motion(&self.nodes, p);
+        self.editor.motion(self.nodes.read(cx), p);
         if !self.editor.selected
             || self.editor.dragging()
             || self.editor.current.is_some()
@@ -536,8 +598,12 @@ impl Overlay {
         let frozen = self.frame.rgba.clone();
         self.rendering = true;
         let task = background(cx, None, async move {
-            let base = paint::crop(&frozen, area);
-            render_image(paint::render(&base, &marks, &Style::default()))
+            let style = Style::default();
+            render_image(if area == Rect::image(&frozen) {
+                paint::render(&frozen, &marks, &style)
+            } else {
+                paint::render_owned(paint::crop(&frozen, area), &marks, &style)
+            })
         });
         cx.spawn(async move |this, cx| {
             let image = task.await;

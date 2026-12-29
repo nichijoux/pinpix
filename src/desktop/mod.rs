@@ -352,7 +352,7 @@ fn copy_image(cx: &mut App, img: Arc<RgbaImage>, title: Option<String>) {
             match result {
                 Ok(()) => {
                     toast::show(cx, t(cx, "toast.copied"));
-                    cx.refresh_windows();
+                    panel::refresh_home(cx);
                 }
                 Err(e) => toast::show(cx, lang(cx).format("toast.copy_failed", &[&e])),
             }

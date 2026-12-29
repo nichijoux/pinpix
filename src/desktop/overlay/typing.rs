@@ -85,7 +85,7 @@ fn marked_text_commits_once_then_escape_and_enter_return_to_the_overlay() {
             let pixels = o.finished(cx);
             let (_, preview) = o.preview.as_ref().unwrap();
             assert!(pixels.pixels().any(|p| p.0 != [22, 55, 88, 255]));
-            assert!(render_image(pixels.clone()).as_bytes(0) == preview.as_bytes(0));
+            assert!(render_borrowed(&pixels).as_bytes(0) == preview.as_bytes(0));
             h.update(cx, |_, w, cx| {
                 w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
             })
@@ -100,7 +100,7 @@ fn marked_text_commits_once_then_escape_and_enter_return_to_the_overlay() {
         cx.update(|cx| {
             let items = state(cx).history.entries();
             assert_eq!(items.len(), 1);
-            assert!(items[0].decode().unwrap() == expected);
+            assert!(items[0].decode().unwrap() == *expected);
         });
     });
 }

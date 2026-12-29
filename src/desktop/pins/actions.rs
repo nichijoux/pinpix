@@ -151,7 +151,7 @@ impl Pin {
                     let msg = t(cx, "toast.pin_passthrough");
                     toast::show(cx, msg);
                 }
-                cx.refresh_windows();
+                panel::refresh_home(cx);
             }
             _ => return,
         }

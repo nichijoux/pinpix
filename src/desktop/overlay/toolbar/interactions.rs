@@ -67,7 +67,9 @@ fn pin_button_leaves_a_visible_topmost_image_after_overlay_closes() {
                 .unwrap();
         });
         probe::until(cx, |cx| {
-            !state(cx).capture.active && state(cx).pins.stats() == (1, 0)
+            !state(cx).capture.active
+                && state(cx).pins.stats() == (1, 0)
+                && !state(cx).history.entries().is_empty()
         })
         .await;
         probe::tick(cx).await;

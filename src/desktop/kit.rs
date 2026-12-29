@@ -93,6 +93,10 @@ pub(super) fn apply_theme(cx: &mut App) {
     );
     cx.refresh_windows();
 }
+pub(super) fn render_borrowed(pixels: &RgbaImage) -> Arc<RenderImage> {
+    let image = pinpix::canvas::bgra_copy(pixels);
+    Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
+}
 pub(super) fn render_image(mut pixels: RgbaImage) -> Arc<RenderImage> {
     for c in pixels.as_chunks_mut::<4>().0 {
         c.swap(0, 2);

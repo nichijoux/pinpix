@@ -164,8 +164,26 @@ pub fn opacity(h: HWND, alpha: u8, passthrough: bool) -> Result<()> {
     Ok(())
 }
 pub fn trim() {
-    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    use windows::Win32::System::{
+        Memory::{HeapOptimizeResources, HeapSetInformation},
+        SystemServices::{
+            HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
+        },
+        Threading::{GetCurrentProcess, SetProcessWorkingSetSize},
+    };
+    let options = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
+        Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+        Flags: 0,
+    };
     unsafe {
+        // Release unused heap caches before trimming residency. NULL applies
+        // to this process only. Unsupported heaps may decline the request.
+        let _ = HeapSetInformation(
+            None,
+            HeapOptimizeResources,
+            Some(std::ptr::from_ref(&options).cast()),
+            std::mem::size_of_val(&options),
+        );
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }

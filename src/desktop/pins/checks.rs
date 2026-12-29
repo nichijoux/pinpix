@@ -19,10 +19,62 @@ fn send(cx: &AsyncApp, f: impl FnOnce(&mut Pin, &mut Window, &mut Context<Pin>))
             .unwrap()
     })
 }
+
+#[test]
+fn pending_pin_can_close_restore_and_close_again_before_encoding() {
+    probe::run(async |cx| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let weak = cx.update(|cx| {
+            let base = Arc::new(RgbaImage::from_pixel(
+                320,
+                240,
+                image::Rgba([11, 22, 33, 255]),
+            ));
+            let weak = Arc::downgrade(&base);
+            capture_with(cx, base, pt(80, 90), "pending".into(), move |image| {
+                rx.recv_timeout(Duration::from_secs(12)).unwrap();
+                history::PreparedPin::new(image)
+            });
+            weak
+        });
+        for i in 0..2 {
+            probe::until(cx, |cx| state(cx).pins.stats().0 == 1).await;
+            send(cx, |pin, w, cx| {
+                assert_eq!(pin.card.image().unwrap()[(1, 1)].0, [11, 22, 33, 255]);
+                assert!(state(cx).history.entries().is_empty());
+                pin.action(Action::Close, w, cx);
+            });
+            probe::until(cx, |cx| state(cx).pins.restore.len() == 1).await;
+            if i == 0 {
+                cx.update(restore);
+            }
+        }
+        cx.update(|cx| edit(cx).history.clear());
+        tx.send(()).unwrap();
+        probe::until(cx, |cx| {
+            state(cx).pins.encoding.is_empty() && weak.upgrade().is_none()
+        })
+        .await;
+        cx.update(|cx| {
+            let s = edit(cx);
+            assert!(s.history.entries().is_empty());
+            let (item, _) = s.pins.restore.pop().unwrap().unwrap();
+            assert!(matches!(
+                item,
+                Payload::Image {
+                    original: Some(_),
+                    ..
+                }
+            ));
+            assert_eq!(item.image().unwrap()[(1, 1)].0, [11, 22, 33, 255]);
+            assert!(s.pins.restore.is_empty());
+        });
+    });
+}
 #[test]
 fn transform_select_recover_and_restore() {
     probe::run(async |cx| {
-        let (image, png) = cx.update(|cx| {
+        let image = cx.update(|cx| {
             let base = Arc::new(RgbaImage::from_pixel(
                 640,
                 360,
@@ -30,9 +82,11 @@ fn transform_select_recover_and_restore() {
             ));
             let weak = Arc::downgrade(&base);
             captured(cx, base, pt(50, 60), "test".into());
-            let png = Arc::downgrade(&state(cx).history.entries()[0].png);
-            (weak, png)
+            assert!(state(cx).history.entries().is_empty());
+            weak
         });
+        probe::until(cx, |cx| !state(cx).history.entries().is_empty()).await;
+        let png = cx.update(|cx| Arc::downgrade(&state(cx).history.entries()[0].png));
         probe::until(cx, |cx| state(cx).pins.stats() == (1, 0)).await;
         probe::tick(cx).await;
         send(cx, |this, w, cx| {

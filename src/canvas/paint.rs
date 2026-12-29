@@ -228,11 +228,27 @@ fn rounded(src: &RgbaImage, style: &Style) -> RgbaImage {
 }
 
 pub fn render(base: &RgbaImage, annotations: &[Annotation], style: &Style) -> RgbaImage {
-    if annotations.is_empty() && style.plain() {
-        return base.clone();
+    compose(base.clone(), Some(base), annotations, style)
+}
+
+/// The crop belongs to this render. Only magnifiers sample the untouched
+/// source, even when earlier marks have already changed those pixels.
+pub fn render_owned(base: RgbaImage, annotations: &[Annotation], style: &Style) -> RgbaImage {
+    if annotations.iter().any(|a| a.kind == Tool::Magnifier) {
+        return render(&base, annotations, style);
     }
-    let mut img = base.clone();
-    let alpha = base.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
+    compose(base, None, annotations, style)
+}
+fn compose(
+    mut img: RgbaImage,
+    source: Option<&RgbaImage>,
+    annotations: &[Annotation],
+    style: &Style,
+) -> RgbaImage {
+    if annotations.is_empty() && style.plain() {
+        return img;
+    }
+    let alpha = img.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
     if alpha {
         for p in img.pixels_mut() {
             for i in 0..3 {
@@ -246,7 +262,9 @@ pub fn render(base: &RgbaImage, annotations: &[Annotation], style: &Style) -> Rg
             Tool::Mosaic => effects::mosaic(&mut img, a.area(), a.block_size.max(6)),
             Tool::Blur => effects::blur(&mut img, a.area(), a.block_size.max(4)),
             Tool::Erase => effects::erase(&mut img, a),
-            Tool::Magnifier => effects::magnify(&mut img, base, a),
+            Tool::Magnifier => {
+                effects::magnify(&mut img, source.expect("original for magnifier"), a)
+            }
             Tool::Spotlight => spots.push(a.area()),
             _ => (),
         }
@@ -334,4 +352,47 @@ pub fn render(base: &RgbaImage, annotations: &[Annotation], style: &Style) -> Rg
         }
     }
     img
+}
+
+#[cfg(test)]
+#[test]
+fn owned_crops_reuse_storage_and_preserve_the_magnifier_source() {
+    let src = RgbaImage::from_fn(140, 120, |x, y| Rgba([x as u8, y as u8, 88, (x + y) as u8]));
+    let mut marks = vec![Annotation {
+        kind: Tool::Blur,
+        start: pos(8., 8.),
+        end: pos(95., 82.),
+        block_size: 7,
+        ..Default::default()
+    }];
+    let src_copy = src.clone();
+    let ptr = src_copy.as_ptr();
+    let result = render_owned(src_copy, &marks, &Style::default());
+    assert_eq!(result.as_ptr(), ptr);
+    assert_eq!(result, render(&src, &marks, &Style::default()));
+    marks.push(Annotation {
+        kind: Tool::Magnifier,
+        start: pos(64., 60.),
+        end: pos(91., 70.),
+        ..Default::default()
+    });
+    for style in [
+        Style::default(),
+        Style {
+            corner_radius: 7,
+            shadow_size: 4,
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            render_owned(src.clone(), &marks, &style),
+            render(&src, &marks, &style)
+        );
+    }
+    let bgra = bgra_copy(&src);
+    assert!(
+        src.pixels()
+            .zip(bgra.pixels())
+            .all(|(a, b)| b.0 == [a[2], a[1], a[0], a[3]])
+    );
 }

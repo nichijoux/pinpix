@@ -141,6 +141,18 @@ impl Placement {
     }
 }
 
+/// Defer because a history action can run while the panel is borrowed.
+/// Other windows do not show the pin counters or history.
+pub(super) fn refresh_home(cx: &mut App) {
+    if state(cx).tab == 0
+        && let Some(panel) = state(cx).panel
+    {
+        cx.defer(move |cx| {
+            let _ = panel.update(cx, |_, window, _| window.refresh());
+        });
+    }
+}
+
 pub(super) fn save_placement(cx: &mut App) {
     if let Some(h) = state(cx).panel {
         let _ = h.update(cx, |root, w, cx| {

@@ -171,7 +171,7 @@ impl Overlay {
             Action::More => self.more = !opened,
             Action::Ai => self.ai_open = !ai_open,
             Action::Vision(task) => {
-                let img = Arc::new(self.finished(cx));
+                let img = self.finished(cx);
                 dismiss(cx);
                 vision::show(cx, img, task)
             }
@@ -179,7 +179,7 @@ impl Overlay {
             Action::Redo => self.editor.redo(),
             Action::Copy => self.copy(cx),
             Action::Ocr | Action::Scan => {
-                let image = Arc::new(self.finished(cx));
+                let image = self.finished(cx);
                 dismiss(cx);
                 if a == Action::Ocr {
                     recognition::ocr(cx, image)
@@ -191,14 +191,14 @@ impl Overlay {
             Action::Scroll => self.launch(Mode::Scroll, cx),
             Action::Record => self.launch(Mode::Record, cx),
             Action::Pin => {
-                let image = Arc::new(self.finished(cx));
+                let image = self.finished(cx);
                 let origin = self.editor.absolute().start();
                 let title = "屏幕贴图".to_owned();
                 dismiss(cx);
                 pins::captured(cx, image, origin, title)
             }
             Action::Export => {
-                let base = Arc::new(self.editor.pixels(&self.frame.rgba));
+                let base = self.selected_pixels();
                 dismiss(cx);
                 preview::show(cx, base, &self.editor.annotations);
             }
@@ -477,7 +477,7 @@ impl Overlay {
         let region = self.editor.region;
         let shape = self.editor.shape;
         let contour = self.editor.contour.clone();
-        let source = Arc::new(self.editor.pixels(&self.frame.rgba));
+        let source = self.selected_pixels();
         let keywords = state(cx).settings.redact_keywords.clone();
         let stop = pinpix::task::Cancel::default();
         self.mosaic = Some(stop.clone());

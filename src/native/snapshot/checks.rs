@@ -1,6 +1,20 @@
 use super::*;
 use crate::geometry::pt;
 
+fn refine(
+    mut roots: Vec<Node>,
+    cursor: Pt,
+    query: impl FnOnce(Regions, Instant, mpsc::Sender<Regions>) + Send + 'static,
+) -> Vec<Node> {
+    if let Some(task) = begin(&roots, cursor, query) {
+        let panes = task.wait();
+        for root in &mut roots {
+            root.attach(&panes);
+        }
+    }
+    roots
+}
+
 #[test]
 fn unpositioned_uia_containers_pass_down_the_parent_clip() {
     let parent = rect(-440, -200, -140, 300);
