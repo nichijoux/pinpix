@@ -63,3 +63,68 @@ pub fn wheel(at: Pt, horizontal: bool, simulate: bool) -> bool {
         result == 1
     }
 }
+
+/// Used only by the active recorder. Without the user's input-hints option,
+/// poll the cursor alone. No raw events or key history leave this function.
+pub(crate) fn recording(hints: bool) -> crate::record::Input {
+    let cursor = super::capture::cursor();
+    let mut state = crate::record::Input {
+        cursor,
+        ..Default::default()
+    };
+    if hints {
+        let down = |vk: i32| unsafe { GetAsyncKeyState(vk) < 0 };
+        state.left = down(1);
+        state.right = down(2);
+        state.middle = down(4);
+        state.chord = chord(down);
+    }
+    state
+}
+fn chord(down: impl Fn(i32) -> bool) -> String {
+    let mut parts = vec![];
+    for (vk, label) in [(0x11, "Ctrl"), (0x12, "Alt"), (0x10, "Shift")] {
+        if down(vk) {
+            parts.push(label.to_string())
+        }
+    }
+    if down(0x5b) || down(0x5c) {
+        parts.push("Win".into())
+    }
+    if let Some(c) = ('A'..='Z').chain('0'..='9').find(|&c| down(c as i32)) {
+        parts.push(c.to_string())
+    } else if let Some((_, label)) = [
+        (8, "Backspace"),
+        (9, "Tab"),
+        (13, "Enter"),
+        (27, "Esc"),
+        (32, "Space"),
+        (37, "←"),
+        (38, "↑"),
+        (39, "→"),
+        (40, "↓"),
+        (46, "Del"),
+        (36, "Home"),
+        (35, "End"),
+        (33, "PgUp"),
+        (34, "PgDn"),
+    ]
+    .into_iter()
+    .find(|(vk, _)| down(*vk))
+    {
+        parts.push(label.into())
+    } else if let Some(n) = (1..=12).find(|i| down(i + 0x6f)) {
+        parts.push(format!("F{n}"))
+    }
+    parts.join(" + ")
+}
+#[test]
+fn synthetic_chord_priority() {
+    assert_eq!(
+        chord(|k| [0x11, 0x10, 0x5c, 0x41, 0x39].contains(&k)),
+        "Ctrl + Shift + Win + A"
+    );
+    assert_eq!(chord(|k| k == 0x7b), "F12");
+    assert_eq!(chord(|k| k == 37), "←");
+    assert_eq!(chord(|_| false), "");
+}
