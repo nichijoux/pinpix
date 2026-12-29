@@ -1,0 +1,85 @@
+// Built only inside an archive of 1660413. No App.Run registration of
+// user hotkeys, tray, update checks or Run key. No window is shown.
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+	"unsafe"
+
+	"github.com/egoist/mygo"
+	"golang.org/x/sys/windows"
+	"pinpix/internal/app"
+	"pinpix/internal/logging"
+	"pinpix/internal/storage"
+	_ "pinpix/locales"
+)
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func main() {
+	start := time.Now()
+	runtime.LockOSThread()
+	cwd, err := os.Getwd()
+	check(err)
+	if os.Getenv("PINPIX_MEASURE_DIR") != cwd || os.Getenv("XDG_RUNTIME_DIR") != "." {
+		panic("unisolated working directory")
+	}
+	for _, k := range []string{"APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME", "TEMP", "TMP", "PINPIX_DATA_DIR"} {
+		if os.Getenv(k) != filepath.Join(cwd, k) {
+			panic("unisolated " + k)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(cwd, "APPDATA", "PinPix")); !os.IsNotExist(err) {
+		panic("legacy data")
+	}
+	user32 := windows.NewLazySystemDLL("user32.dll")
+	name := windows.StringToUTF16Ptr(fmt.Sprintf("PinPix-Ready-%d", os.Getpid()))
+	desk, _, err := user32.NewProc("CreateDesktopW").Call(uintptr(unsafe.Pointer(name)), 0, 0, 0, 0x01ff, 0)
+	if desk == 0 {
+		panic(err)
+	}
+	if ok, _, err := user32.NewProc("SetThreadDesktop").Call(desk); ok == 0 {
+		panic(err)
+	}
+	mygo.App.SetName("PinPix")
+	if !mygo.App.RequestSingleInstanceLock() {
+		panic("instance")
+	}
+	paths, err := storage.Initialize()
+	check(err)
+	if paths.Root != filepath.Join(cwd, "PINPIX_DATA_DIR") {
+		panic("unexpected data path")
+	}
+	closeLog, err := logging.Initialize(paths.Logs())
+	check(err)
+	defer closeLog()
+	check(storage.MigrateLegacy(paths))
+	storage.CleanupUpdates(paths.Updates(), time.Now())
+	storage.CleanupUpdates(filepath.Join(os.TempDir(), "PinPix-Updates"), time.Now())
+	for key, path := range map[mygo.PathName]string{
+		mygo.PathUserData: paths.Root, mygo.PathCache: paths.Cache(), mygo.PathLogs: paths.Logs(), mygo.PathTemp: paths.Temp(),
+	} {
+		check(os.MkdirAll(path, 0700))
+		mygo.App.SetPath(key, path)
+	}
+	preApp := time.Since(start).Nanoseconds()
+	instance := app.New()
+	afterApp := time.Since(start).Nanoseconds()
+	mygo.App.SetVersion("1.1.1")
+	mygo.App.OnWindowAllClosed(func() {})
+	mygo.App.WhenReady(func() {
+		ready := time.Since(start).Nanoseconds()
+		fmt.Printf("READY,%d,%d,%d,%d\n", ready, preApp, afterApp, ready)
+		mygo.App.Quit()
+	})
+	check(mygo.App.Run())
+	runtime.KeepAlive(instance)
+}
