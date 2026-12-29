@@ -8,10 +8,13 @@ pub mod history;
 pub mod instance;
 pub mod locale;
 pub mod native;
+pub mod ocr;
 pub mod pin;
+pub mod redact;
 pub mod settings;
 pub mod snap;
 pub mod storage;
+pub mod task;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const ID: &str = "app.pinpix.capture";

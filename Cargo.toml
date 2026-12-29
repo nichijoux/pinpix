@@ -14,7 +14,13 @@ autobins = false
 name = "PinPix"
 path = "src/main.rs"
 
+[features]
+winrt-test = []
+
 [dependencies]
+regex = "1"
+unicode-script = "0.5"
+windows-future = "0.3"
 crc32fast = "1"
 half = "2.7"
 anyhow = "1"
