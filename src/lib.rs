@@ -22,6 +22,7 @@ pub mod snap;
 pub mod stitch;
 pub mod storage;
 pub mod task;
+pub mod update;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const ID: &str = "app.pinpix.capture";
