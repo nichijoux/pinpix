@@ -339,3 +339,6 @@ impl Render for Trimmer {
 
 #[cfg(test)]
 mod checks;
+
+#[cfg(test)]
+mod queue;
