@@ -3,6 +3,20 @@ use anyhow::{Result, ensure};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
+pub fn reduce_motion() -> bool {
+    let mut enabled = windows::core::BOOL::default();
+    let readable = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(std::ptr::from_mut(&mut enabled).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+    };
+    readable && !enabled.as_bool()
+}
+
 pub fn hwnd(window: &gpui::Window) -> HWND {
     let RawWindowHandle::Win32(win) = HasWindowHandle::window_handle(window)
         .expect("live GPUI window")

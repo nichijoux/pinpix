@@ -28,7 +28,7 @@ impl Panel {
                 .pb(px(if i == count { 28. } else { 12. }));
             if i == 0 {
                 line.gap(px(18.))
-                    .child(heading(0, cx))
+                    .child(this.motion.title(0, cx))
                     .child(this.commands(p, cx))
                     .into_any()
             } else if let Some(row) = state(cx).history.entries().get(i - 1).cloned() {

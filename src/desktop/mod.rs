@@ -153,6 +153,7 @@ pub fn start_with_jobs(
     jobs: Jobs,
 ) -> anyhow::Result<()> {
     cx.set_quit_mode(QuitMode::Explicit);
+    cx.set_reduce_motion(win::reduce_motion());
     gpui_component::init(cx);
     let (tx, rx) = async_channel::unbounded();
     let mut host = Host::new(tx)?;
@@ -220,6 +221,7 @@ pub fn start_with_jobs(
                         }
                     }
                     Signal::Quit => cx.quit(),
+                    Signal::MotionChanged => cx.set_reduce_motion(win::reduce_motion()),
                     _ => {}
                 }
             });

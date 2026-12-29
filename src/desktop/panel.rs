@@ -225,6 +225,7 @@ pub(super) fn show(cx: &mut App, tab: usize) {
             placement.record(w);
             Panel {
                 placement,
+                motion: PageMotion::default(),
                 home_list: ListState::new(0, ListAlignment::Top, px(0.)),
                 thumbs: HashMap::new(),
                 drag_start: None,
@@ -246,6 +247,7 @@ pub(super) fn show(cx: &mut App, tab: usize) {
 }
 
 struct Panel {
+    motion: PageMotion,
     home_list: ListState,
     drag_start: Option<(u64, Point<Pixels>)>,
     placement: Placement,
@@ -263,10 +265,55 @@ const PAGES: [(&str, &str); 5] = [
     ("nav.ai", "sparkles"),
     ("nav.about", "info"),
 ];
+#[derive(Default)]
+struct PageMotion {
+    previous: Option<usize>,
+    direction: i32,
+}
+impl PageMotion {
+    fn update(&mut self, tab: usize, reduced: bool) {
+        if let Some(prev) = self.previous.replace(tab)
+            && prev != tab
+        {
+            self.direction = if reduced {
+                0
+            } else if tab > prev {
+                1
+            } else {
+                -1
+            };
+        }
+        if reduced {
+            self.direction = 0;
+        }
+    }
+
+    // Keep hit targets stationary even when the very first frame is clicked.
+    fn title(&self, tab: usize, cx: &App) -> AnyElement {
+        let title = heading(tab, cx);
+        if self.direction == 0 {
+            return title.into_any();
+        }
+        let direction = self.direction as f32;
+        title
+            .relative()
+            .with_animation(
+                ("page-enter", tab),
+                Animation::new(Duration::from_millis(160)).with_easing(|k| 1. - (1. - k).powi(3)),
+                move |title, progress| {
+                    title
+                        .top(px((1. - progress) * 10. * direction))
+                        .opacity(0.5 + progress * 0.5)
+                },
+            )
+            .into_any()
+    }
+}
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let active = state(cx).tab;
+        self.motion.update(active, cx.reduce_motion());
         if self.tab != active {
             self.stop_recording(cx);
             self.tab = active;
@@ -422,7 +469,7 @@ impl Render for Panel {
                         .px(px(27.))
                         .pb(px(28.))
                         .gap(px(18.))
-                        .child(heading(active, cx))
+                        .child(self.motion.title(active, cx))
                         .child(body),
                 )
                 .into_any()
@@ -470,4 +517,62 @@ fn launch(i: usize, w: &mut Window, cx: &mut App) {
             });
         }
     }
+}
+
+#[cfg(test)]
+#[std::prelude::v1::test]
+fn navigation_tracks_direction_and_obeys_reduced_motion() {
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::*,
+    };
+    probe::run(async |cx| {
+        cx.update(|cx| {
+            cx.set_reduce_motion(false);
+            show(cx, 0)
+        });
+        probe::until(cx, |cx| state(cx).panel.is_some()).await;
+        let (h, panel) = cx.update(|cx| {
+            let h = state(cx).panel.unwrap();
+            (h, probe::root::<Panel>(h, cx))
+        });
+        for (tab, dir, reduced) in [
+            (0, 0, false),
+            (2, 1, false),
+            (1, -1, false),
+            (4, 0, true),
+            (3, 0, true),
+        ] {
+            cx.update(|cx| {
+                cx.set_reduce_motion(reduced);
+                show(cx, tab)
+            });
+            probe::tick(cx).await;
+            cx.update(|cx| {
+                h.update(cx, |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+                let view = panel.read(cx);
+                assert_eq!(view.motion.previous, Some(tab));
+                assert_eq!(view.motion.direction, dir);
+                assert_eq!(view.tab, tab);
+            });
+        }
+        let system = win::reduce_motion();
+        cx.update(|cx| {
+            cx.set_reduce_motion(!system);
+            unsafe {
+                SendMessageW(
+                    state(cx).host.hwnd,
+                    WM_SETTINGCHANGE,
+                    Some(WPARAM(SPI_SETCLIENTAREAANIMATION.0 as usize)),
+                    Some(LPARAM(0)),
+                );
+            }
+        });
+        probe::until(cx, |cx| cx.reduce_motion() == system).await;
+        cx.update(|cx| close(Some(h), cx));
+    })
 }
