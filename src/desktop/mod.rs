@@ -15,6 +15,8 @@ mod preview;
 mod probe;
 mod recognition;
 mod recording;
+#[cfg(all(test, feature = "render-test"))]
+mod render;
 mod scroll;
 #[cfg(test)]
 mod tests;

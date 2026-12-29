@@ -15,6 +15,7 @@ name = "PinPix"
 path = "src/main.rs"
 
 [features]
+render-test = ["gpui_platform/test-support"]
 station-test = []
 performance-test = []
 long-record-test = []

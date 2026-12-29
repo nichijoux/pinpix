@@ -59,7 +59,14 @@ impl Overlay {
                         .border_1()
                         .border_color(rgba(0xffffff1c))
                         .when(i == 5 && j == 5, |el| {
-                            el.border_2().border_color(rgb(0xffffff))
+                            el.border_2().border_color(rgb(0xffffff)).child(
+                                div()
+                                    .absolute()
+                                    .inset(px(-2.))
+                                    .border_1()
+                                    .border_color(p.accent)
+                                    .rounded(px(2.)),
+                            )
                         }),
                 );
             }
@@ -70,20 +77,28 @@ impl Overlay {
             .top(px(top.max(0.)))
             .p(px(4.))
             .w(px(129.))
+            .h(px(179.))
             .bg(p.surface)
             .rounded(px(10.))
             .shadow_lg()
-            .gap(px(4.))
-            .child(grid)
+            .child(grid.flex_shrink_0())
             .child(
                 row()
-                    .justify_center()
-                    .gap(px(6.))
-                    .text_size(px(11.))
+                    .mt(px(7.))
+                    .ml(px(4.))
+                    .h(px(14.))
+                    .gap(px(5.))
+                    .whitespace_nowrap()
+                    .text_size(px(if self.editor.color_mode == 0 {
+                        11.
+                    } else {
+                        9.5
+                    }))
                     .text_color(p.text)
                     .child(
                         div()
-                            .size(px(10.))
+                            .size(px(12.))
+                            .flex_shrink_0()
                             .rounded(px(2.))
                             .bg(rgb24(editor::pixel(&self.frame.rgba, cursor))),
                     )
@@ -91,8 +106,19 @@ impl Overlay {
             )
             .child(
                 div()
+                    .ml(px(4.))
+                    .mt(px(3.))
+                    .h(px(14.))
                     .text_size(px(10.))
-                    .text_center()
+                    .text_color(p.sub)
+                    .child(format!("{}, {}", cursor.x, cursor.y)),
+            )
+            .child(
+                div()
+                    .ml(px(4.))
+                    .h(px(12.))
+                    .text_size(px(9.5))
+                    .whitespace_nowrap()
                     .text_color(p.muted)
                     .child(l.t("ov.loupe_copy")),
             )

@@ -12,7 +12,10 @@ pub(in crate::desktop) fn start(cx: &mut App) {
     let id = group.delay_id;
     let previous = group.delay.take();
     close(previous, cx);
-    let left = state(cx).settings.delay_seconds;
+    let mut left = state(cx).settings.delay_seconds;
+    if left < 1 {
+        left = 3;
+    }
     let center = m.work.center();
     let r = Rect::xywh(
         center.x - (68. * m.scale) as i32,

@@ -110,7 +110,7 @@ impl Overlay {
                 button(key, t(cx, key), p, self.editor.shape == shape).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.editor.choose_shape(shape);
-                        this.desk.locked.set(false);
+                        this.desk.remember(&this.editor);
                         cx.notify()
                     },
                 )),
@@ -124,6 +124,9 @@ impl Overlay {
             .child(line)
     }
     fn action(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if !state(cx).capture.matches(self.id) {
+            return;
+        }
         self.commit_text(a != Action::Cancel, w, cx);
         let opened = self.more;
         let ai_open = self.ai_open;
@@ -161,7 +164,7 @@ impl Overlay {
             Action::Pin => {
                 let image = Arc::new(self.finished(cx));
                 let origin = self.editor.absolute().start();
-                let title = lang(cx).pick("屏幕贴图", "Screen pin").to_owned();
+                let title = "屏幕贴图".to_owned();
                 dismiss(cx);
                 pins::captured(cx, image, origin, title)
             }
@@ -340,6 +343,7 @@ impl Overlay {
                 this.mosaic = None;
                 if !cx.has_global::<Desktop>()
                     || !state(cx).capture.matches(this.id)
+                    || !this.editor.selected
                     || this.editor.region != region
                 {
                     return;

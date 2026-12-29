@@ -415,6 +415,15 @@ impl Editor {
                 self.snap_at(nodes, p);
                 return;
             }
+            // Hovering a polyline previews its trailing segment. It is
+            // committed only by the next press or a terminating click.
+            None if self
+                .current
+                .as_ref()
+                .is_some_and(|a| a.kind == Tool::Polyline) =>
+            {
+                ()
+            }
             None => return,
         }
         self.revision += 1;

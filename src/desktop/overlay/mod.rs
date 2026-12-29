@@ -1,6 +1,8 @@
 #[cfg(test)]
 mod checks;
 mod delay;
+#[cfg(test)]
+mod displays;
 mod toolbar;
 mod view;
 use super::{kit::*, *};
@@ -77,7 +79,10 @@ struct Frozen {
     image: Arc<RenderImage>,
 }
 impl Frozen {
-    fn new(monitor: Monitor, rgba: RgbaImage) -> Self {
+    fn new(mut monitor: Monitor, rgba: RgbaImage) -> Self {
+        if !monitor.scale.is_finite() || monitor.scale <= 0. {
+            monitor.scale = 1.;
+        }
         let image = render_image(rgba.clone());
         Self {
             monitor,
@@ -136,6 +141,50 @@ fn failed(cx: &mut App, id: u64, e: anyhow::Error) {
 struct Focus {
     active: Cell<usize>,
     locked: Cell<bool>,
+    options: Cell<Option<Options>>,
+}
+// A capture is one session even when each monitor has its own HWND.
+// Share the choices that outlive re-selection. Coordinates, textures and
+// in-flight gestures always stay with the screen that owns them.
+#[derive(Clone, Copy)]
+struct Options {
+    shape: Shape,
+    snap: bool,
+    color: usize,
+    ink: paint::Color,
+    width: f64,
+    block: i32,
+    filled: bool,
+}
+impl Focus {
+    fn remember(&self, e: &Editor) {
+        self.locked.set(e.locked());
+        self.options.set(Some(Options {
+            shape: e.shape,
+            snap: e.snap_enabled,
+            color: e.color_mode,
+            ink: e.ink,
+            width: e.width,
+            block: e.block,
+            filled: e.filled,
+        }));
+    }
+    fn activate(&self, index: usize, e: &mut Editor) -> bool {
+        if self.locked.get() {
+            return false;
+        }
+        if let Some(o) = self.options.get() {
+            e.shape = o.shape;
+            e.snap_enabled = o.snap;
+            e.color_mode = o.color;
+            e.ink = o.ink;
+            e.width = o.width;
+            e.block = o.block;
+            e.filled = o.filled;
+        }
+        self.active.set(index);
+        true
+    }
 }
 fn preferred(frames: &[Frozen], cursor: Pt) -> usize {
     frames
@@ -149,6 +198,7 @@ fn present(cx: &mut App, id: u64, mut frames: Vec<Frozen>, nodes: Vec<Node>, cur
     let desk = Rc::new(Focus {
         active: Cell::new(index),
         locked: Cell::new(false),
+        options: Cell::new(None),
     });
     let nodes = Rc::new(nodes);
     // Open the active capture last so the other monitors never steal focus.
@@ -252,17 +302,16 @@ impl Overlay {
     fn active(&self) -> bool {
         self.desk.active.get() == self.i
     }
-    fn activate(&self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn activate(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if !state(cx).capture.matches(self.id) {
             return false;
         }
         if self.active() {
             return true;
         }
-        if self.desk.locked.get() {
+        if !self.desk.activate(self.i, &mut self.editor) {
             return false;
         }
-        self.desk.active.set(self.i);
         self.focus.focus(w, cx);
         win::foreground(win::hwnd(w));
         cx.refresh_windows();
@@ -286,7 +335,10 @@ impl Overlay {
         }
     }
     fn respond(&mut self, reply: Reply, w: &mut Window, cx: &mut Context<Self>) {
-        self.desk.locked.set(self.editor.locked());
+        if !state(cx).capture.matches(self.id) {
+            return;
+        }
+        self.desk.remember(&self.editor);
         match reply {
             Reply::Copy => self.copy(cx),
             Reply::Cancel => dismiss(cx),
@@ -357,7 +409,7 @@ impl Overlay {
             return;
         }
         let image = self.finished(cx);
-        let title = t(cx, "home.capture_rect");
+        let title = "区域截图".into();
         dismiss(cx);
         copy_image(cx, Arc::new(image), Some(title));
     }
@@ -407,7 +459,7 @@ impl Overlay {
         let p = self.at(e.position, w);
         if self.editor.dragging() && e.pressed_button.is_none() {
             self.editor.release(p, true);
-            self.desk.locked.set(self.editor.locked());
+            self.desk.remember(&self.editor);
         }
         self.editor.motion(&self.nodes, p);
         if !self.editor.selected || self.editor.dragging() || self.editor.current.is_some() {
@@ -415,7 +467,7 @@ impl Overlay {
         }
     }
     fn up(&mut self, e: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.active() || !self.editor.dragging() {
+        if !self.active() || !state(cx).capture.matches(self.id) || !self.editor.dragging() {
             return;
         }
         let reply = self.editor.release(self.at(e.position, w), false);
