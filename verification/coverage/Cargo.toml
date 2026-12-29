@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "pinpix-coverage-summary"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
