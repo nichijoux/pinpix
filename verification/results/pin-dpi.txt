@@ -1,0 +1,22 @@
+PinPix 1.1.1 / ac03953 / Windows x64
+PIN_DPI,dip_x,dip_y,scale,restored,client_x_px,client_y_px
+
+[before the fix, private desktop]
+PIN_DPI,160,140,1.5,false,160,140
+  left: Pt { x: 160, y: 140 }
+ right: Pt { x: 240, y: 210 }
+test desktop::pins::dpi::card_window_uses_display_scale_on_open_and_restore ... FAILED
+
+[after the fix, private desktop]
+PIN_DPI,160,140,1.5,false,240,210
+PIN_DPI,160,140,1.5,true,240,210
+PIN_DPI,180,160,1.5,false,270,240
+PIN_DPI,180,160,1.5,true,270,240
+PIN_DPI,180,180,1.5,false,270,270
+PIN_DPI,180,180,1.5,true,270,270
+
+[default Windows test run, isolated source directory]
+existing=198 new=3 passed=201 failed=0 ignored=0
+test desktop::pins::dpi::card_window_uses_display_scale_on_open_and_restore ... ok
+test desktop::pins::placement::tests::initial_and_reopened_cards_use_current_dpi_even_after_a_move ... ok
+test desktop::pins::placement::tests::mixed_dpi_uses_window_overlap_and_keeps_image_pixels ... ok

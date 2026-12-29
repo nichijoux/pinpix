@@ -1,6 +1,6 @@
 # Rust + GPUI 迁移验证
 
-这里记录 `kettu/pinpix-rust-gpui-pinpix` 分支的本地检查。旧版生产代码来自 `1660413859a4368da5fbfd13ae7eb2ddc1cdbdba`，增加行为样本后的对照提交为 `e90ea57f87fa6526f4582095bc6b39a228070564`，应用版本仍为 1.1.1。最新一次打包使用 `23d6e1f` 的产品源码、资源和安装器。产品入口、构建与测试均从 [Cargo.toml](../Cargo.toml) 开始。
+这里记录 `kettu/pinpix-rust-gpui-pinpix` 分支的本地检查。旧版生产代码来自 `1660413859a4368da5fbfd13ae7eb2ddc1cdbdba`，增加行为样本后的对照提交为 `e90ea57f87fa6526f4582095bc6b39a228070564`，应用版本仍为 1.1.1。最新一次打包使用 `ac03953` 的产品源码、资源和安装器。产品入口、构建与测试均从 [Cargo.toml](../Cargo.toml) 开始。
 
 **已在 Windows 11 x64 上编译和运行隔离用例，并生成 x64、ARM64 两套本机 Windows 包。** 真实桌面端到端等价仍需独立环境确认。额外的两个窗口站测试在创建隔离区时失败。[集成事件](results/integration.txt)和[独占窗口站失败记录](results/station.txt)分别保留结果。
 
@@ -8,14 +8,22 @@
 | --- | --- |
 | [冻结用例](../testdata/behavior/cases.tsv) | 原 101 项和新增 82 项测试声明加 8 个基准，共 191 行。旧 Go 源文件、原用例、夹具、Go 配置和图标共 155 个文件，与 `e90ea57` 一致。按行号、源文件名和函数名关联 [Rust 映射](map.tsv) 和[执行证据](results/equivalence.csv) |
 | Windows Go 对照 | 从 `e90ea57` 归档的独立目录运行常规和 `pinpix_native` 的 `go vet` 与全套测试，并对带标签版本运行 `-race`。[按包与测试名对应的通过记录](results/go-windows.csv)中常规 175 项、带标签及竞态各 182 项通过，均含 3 个子进程辅助入口。带标签实际测试主体 179 项，另 1 项仅适用于非 Windows。历史行为见[旧版说明](../testdata/behavior/README.md) |
-| Rust 默认与扩展 | 干净目录默认 198 项，WinRT 与 FFmpeg 扩展 204 项，另加 PP-OCRv6、渲染和 LLVM 插桩的套件 211 项，均通过。这些组相互重叠。优化构建另测了模型安装、双分钟回放、资源生命周期和性能。耗时长的专项按各自实施时的提交记录，未在最后一版整组重复执行 |
+| Rust 默认与扩展 | 本轮默认 201 项。第一轮干净目录默认 198 项，WinRT 与 FFmpeg 扩展 204 项，另加 PP-OCRv6、渲染和 LLVM 插桩的套件 211 项，均通过。这些组相互重叠。优化构建另测了模型安装、双分钟回放、资源生命周期和性能。耗时长的专项按各自实施时的提交记录，未在最后一版整组重复执行 |
 | 等价性 | 191 条记录关联 161 个 Rust 测试、8 个基准和隔离构建。Windows 上 182 条含辅助入口的测试记录通过，8 条有五轮数据，P083 仅适用于非 Windows。一对多关系要求列出的 Rust 用例全部有执行证据。基准必须找到五轮正数迭代，启动生成相关断言还要求干净构建的哨兵检查。目录中存在同名函数或编译成功都不能替代通过记录 |
 | 故意破坏 | [mutations.ps1](mutations.ps1) 只改临时副本的实现。矩形横移一像素、少保留一帧和最后引用未释放均触发原断言，复原后各自通过 |
 | 兼容数据 | 双向测试以 7 组人工 JSON 走 Go → Rust → Go 及 Rust → Go → Rust，覆盖 22 个顶层项、7 个快捷键、旧 AI 字段、配置列表及镜像副本。另用独立的 MyGo 测试对端核对两个方向的锁与套接字通信，包括并发首次启动、中文和空格 |
 | 系统交互 | 在非输入桌面创建真正的 HWND、GPUI、D3D11、UI Automation、COM、OLE 和内存 DC。只向夹具发送事件。图像、屏幕布局、窗口内容和输入由测试生成。WinRT 和 PP-OCRv6 真推理，Media Foundation 真编码，FFmpeg 独立解码 |
-| 安装包 | 212 个受版本控制的构建输入与隔离树逐份比对。x64 与 ARM64 均为 Windows GUI，含 9 个图标图像、1.1.1 版本、PerMonitorV2 与 asInvoker。两个 NSIS 逐个拆包，内含应用与相应便携版哈希一致。ARM64 交叉编译了 30 个测试程序，未执行。x64 两个名称实测早退与参数转发，详见[校验清单](results/SHA256SUMS.txt)与[核验事件](results/packages.txt)。产物未签名。未执行产品安装器、覆盖或卸载在用版本，未推送、打标签或发布 |
+| 安装包 | 214 个受版本控制的构建输入与隔离树逐份比对。x64 与 ARM64 均为 Windows GUI，含 9 个图标图像、1.1.1 版本、PerMonitorV2 与 asInvoker。两个 NSIS 逐个拆包，内含应用与相应便携版哈希一致。ARM64 交叉编译了 30 个测试程序，未执行。x64 两个名称实测早退与参数转发，详见[校验清单](results/SHA256SUMS.txt)与[核验事件](results/packages.txt)。产物未签名。未执行产品安装器、覆盖或卸载在用版本，未推送、打标签或发布 |
 | [性能与资源](performance.md) | 8 组原负载、启动、交互、录屏、编码、会话和窗口生命周期的样本。保留了启动、历史重绘和部分资源未完全回落的差异 |
 | [待验收项](manual.md) | 真实 Shell、键鼠、外部剪贴板与拖放、多屏 HDR、真实桌面连续录制、真磁盘耗尽、安装升级卸载、Windows 10 和 ARM64 设备等单列 |
+
+## 第二轮贴图定位修复
+
+`ac03953` 在[贴图创建与恢复的共同入口](../src/desktop/pins/mod.rs)按 [MyGo 的显示器选择及换算规则](../src/desktop/pins/placement.rs)把文本、颜色、文件卡片的默认位置和尺寸从 DIP 转为物理像素。移动后的实时位置与图片贴图仍使用物理坐标。关闭后 Ctrl+3 按当前显示器重新创建非图片卡片。
+
+- [窗口回归](../src/desktop/pins/dpi.rs)在 Windows 11 x64 私有桌面上使用实际 150% 缩放。修复前文本卡片位于 (160, 140)，预期 (240, 210)，新增断言失败。修复后首次打开和移动关闭再恢复时，三类卡片的真实客户区左上角均符合预期，分别为 (240, 210)、(270, 240)、(270, 270)。测试调用 Ctrl+3 的恢复函数，未注册系统全局快捷键。
+- [坐标用例](../src/desktop/pins/placement.rs)另测合成的 100%、125%、150%、200% 缩放、不同缩放屏幕的跨屏归属和负坐标图片恢复。[本轮记录](results/pin-dpi.txt)含新增的 3 项测试和 6 次窗口读数。
+- 第二轮在新的独立源码目录复用上一轮的 Cargo 构建缓存，Cargo 使用离线模式，PATH 已排除 Go 和 MyGo。默认 201 项通过，应用 Clippy 和格式检查通过。已重新构建两个架构的程序和安装包。此前的干净构建、冻结映射、扩展测试、覆盖率和性能数据保留为第一轮证据，未重跑长时专项。
 
 ## 验证条件
 
@@ -98,7 +106,7 @@ Remove-Item Env:PINPIX_SAVE_SYNTHETIC_VIEWS
 
 D3D11 合成图只在显式开启时写入 `target/synthetic-views`。启用 `station-test` 的两项额外检查需要独立的测试环境。当前机器曾实际执行并在独占窗口站的前置检查失败，未把它们计作通过。在满足条件的隔离会话内复跑使用 `cargo test --locked --features station-test --test native_station -- --test-threads=1`。
 
-LLVM 统计使用 `render-test,winrt-test,ppocr-test,ffmpeg-test` 的调试构建和 4 个测试线程。211 个 Rust 测试通过。按 [rustc 插桩说明](https://doc.rust-lang.org/rustc/instrument-coverage.html) 和 [Cargo 工作区编译器包装器](https://doc.rust-lang.org/cargo/reference/environment-variables.html) 只对工作区目标启用插桩。合并进程计数后用语法树排除仅测试模块、测试函数和辅助实现。[应用行计数](results/line-coverage.csv) 有 14,369 行映射，其中 12,559 行执行过，覆盖率 **87.40%**。两个只含模块声明、导出或常量的根文件没有计数。没有将未生成的代码、无计数行或其他平台归为已覆盖。它与 Go 语句覆盖率的分母不同。
+第一轮 LLVM 统计使用 `render-test,winrt-test,ppocr-test,ffmpeg-test` 的调试构建和 4 个测试线程。211 个 Rust 测试通过。按 [rustc 插桩说明](https://doc.rust-lang.org/rustc/instrument-coverage.html) 和 [Cargo 工作区编译器包装器](https://doc.rust-lang.org/cargo/reference/environment-variables.html) 只对工作区目标启用插桩。合并进程计数后用语法树排除仅测试模块、测试函数和辅助实现。[应用行计数](results/line-coverage.csv) 有 14,369 行映射，其中 12,559 行执行过，覆盖率 **87.40%**。两个只含模块声明、导出或常量的根文件没有计数。没有将未生成的代码、无计数行或其他平台归为已覆盖。它与 Go 语句覆盖率的分母不同。
 
 ```powershell
 rustup component add llvm-tools-preview --toolchain 1.101.0
@@ -121,7 +129,7 @@ pwsh -NoProfile -File verification/standalone.ps1 -Offline -Test -Package *> tar
 if ($LASTEXITCODE) { throw 'Standalone build failed' }
 ```
 
-其余四份日志对应上面的 `ppocr_assets`、七个功能标志的优化版全套、`line-coverage.ps1` 和 `compare.ps1`。本次交付的扩展日志使用 204 项回归，另保留 211 项的覆盖率日志，长时专项见性能表。复跑时可用七个标志一次性收集扩展日志。保留默认测试报告，不加 `--quiet` 或 `--nocapture`。若使用 PowerShell 参数，推荐直接将完整路径传给脚本。
+其余四份日志对应上面的 `ppocr_assets`、七个功能标志的优化版全套、`line-coverage.ps1` 和 `compare.ps1`。第一轮的扩展日志使用 204 项回归，另保留 211 项的覆盖率日志，长时专项见性能表。复跑时可用七个标志一次性收集扩展日志。保留默认测试报告，不加 `--quiet` 或 `--nocapture`。若使用 PowerShell 参数，推荐直接将完整路径传给脚本。
 
 ```powershell
 $logs = @{
