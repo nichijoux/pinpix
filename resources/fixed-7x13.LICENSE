@@ -1,3 +1,10 @@
+Bitmap provenance
+
+fixed-7x13.bin stores the 96 glyphs used for PinPix 1.1.1 exports. Each of
+13 rows is a byte. The low six bits run left to right. The glyphs are from
+the public-domain X11 misc-fixed font via Plan 9 and the bitmap tables in
+golang.org/x/image/font/basicfont v0.46.0. This is a static font resource.
+
 Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without

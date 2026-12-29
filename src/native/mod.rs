@@ -4,7 +4,9 @@ pub mod autorun;
 pub mod capture;
 pub mod clipboard;
 pub mod dialog;
+pub mod hdr;
 pub mod host;
+pub mod snapshot;
 pub mod window;
 
 use crate::geometry::{Pt, Rect, pt, rect};

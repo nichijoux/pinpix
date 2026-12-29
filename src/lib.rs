@@ -7,6 +7,7 @@ pub mod instance;
 pub mod locale;
 pub mod native;
 pub mod settings;
+pub mod snap;
 pub mod storage;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

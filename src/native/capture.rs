@@ -93,6 +93,9 @@ pub fn primary() -> Result<RgbaImage> {
     Grabber::new(virtual_desktop())?.frame()
 }
 pub fn capture_monitor(m: &Monitor) -> Result<RgbaImage> {
+    if let Some(image) = super::hdr::frame(m) {
+        return Ok(image);
+    }
     Grabber::new(m.bounds)?.frame()
 }
 
