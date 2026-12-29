@@ -1,7 +1,10 @@
 //! PinPix's file formats, image processing and Windows integration.
 pub mod diagnostics;
+pub mod geometry;
+pub mod history;
 pub mod instance;
 pub mod locale;
+pub mod native;
 pub mod settings;
 pub mod storage;
 
