@@ -243,6 +243,9 @@ mod tests {
 #[cfg(test)]
 mod scroll_fixture;
 
+#[cfg(test)]
+mod scroll_axes;
+
 #[cfg(all(test, feature = "long-record-test"))]
 mod long_record;
 
