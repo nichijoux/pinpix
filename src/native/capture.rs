@@ -222,3 +222,6 @@ mod tests {
         assert!(Grabber::new(Rect::default()).is_err());
     }
 }
+
+#[cfg(test)]
+mod scroll_fixture;

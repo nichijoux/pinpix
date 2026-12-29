@@ -15,6 +15,7 @@ pub mod native;
 pub mod ocr;
 pub mod pin;
 pub mod redact;
+pub mod scroll;
 pub mod settings;
 pub mod snap;
 pub mod stitch;

@@ -7,6 +7,7 @@ pub mod dialog;
 pub mod drag;
 pub mod hdr;
 pub mod host;
+pub mod input;
 pub mod snapshot;
 pub mod window;
 
