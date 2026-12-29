@@ -1,6 +1,8 @@
 //! GPUI owns every view and this state. Worker threads only return owned
 //! results. Native broadcasts and subsequent launches enter via queues.
 #[cfg(test)]
+mod accessibility;
+#[cfg(test)]
 mod exit_check;
 #[cfg(test)]
 mod fullscreen_contract;

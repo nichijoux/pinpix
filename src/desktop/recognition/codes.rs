@@ -147,10 +147,12 @@ impl Render for Codes {
                     )
                 })
                 .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .child(Textarea::new(&self.decoded).h(relative(1.)).w_full()),
+                    div().flex_1().min_h_0().child(
+                        Textarea::new(&self.decoded)
+                            .aria_label(t(cx, "barcode.results"))
+                            .h(relative(1.))
+                            .w_full(),
+                    ),
                 )
                 .child(row().justify_end().child(actions(
                     &self.decoded,
@@ -159,38 +161,42 @@ impl Render for Codes {
                     cx,
                 )));
         }
-        view.child(Input::new(&self.source).id("qr-input"))
-            .child(
-                row().justify_center().flex_1().min_h_0().child(
-                    div()
-                        .h_full()
-                        .max_h(px(200.))
-                        .w(px(200.))
-                        .bg(rgb(0xffffff))
-                        .rounded(px(14.))
-                        .p(px(8.))
-                        .when_some(self.qr.as_ref(), |el, (_, texture)| {
-                            el.child(
-                                img(texture.clone())
-                                    .size_full()
-                                    .object_fit(ObjectFit::Contain),
-                            )
-                        }),
+        view.child(
+            Input::new(&self.source)
+                .id("qr-input")
+                .aria_label(t(cx, "barcode.qrcode")),
+        )
+        .child(
+            row().justify_center().flex_1().min_h_0().child(
+                div()
+                    .h_full()
+                    .max_h(px(200.))
+                    .w(px(200.))
+                    .bg(rgb(0xffffff))
+                    .rounded(px(14.))
+                    .p(px(8.))
+                    .when_some(self.qr.as_ref(), |el, (_, texture)| {
+                        el.child(
+                            img(texture.clone())
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    }),
+            ),
+        )
+        .child(
+            row()
+                .justify_center()
+                .gap(px(8.))
+                .child(
+                    button("pin", t(cx, "barcode.pin_image"), p, false)
+                        .on_click(cx.listener(|this, _, _, cx| this.use_image(true, cx))),
+                )
+                .child(
+                    button("copy", t(cx, "barcode.copy_qrcode"), p, true)
+                        .on_click(cx.listener(|this, _, _, cx| this.use_image(false, cx))),
                 ),
-            )
-            .child(
-                row()
-                    .justify_center()
-                    .gap(px(8.))
-                    .child(
-                        button("pin", t(cx, "barcode.pin_image"), p, false)
-                            .on_click(cx.listener(|this, _, _, cx| this.use_image(true, cx))),
-                    )
-                    .child(
-                        button("copy", t(cx, "barcode.copy_qrcode"), p, true)
-                            .on_click(cx.listener(|this, _, _, cx| this.use_image(false, cx))),
-                    ),
-            )
+        )
     }
 }
 

@@ -238,10 +238,10 @@ impl Panel {
             input
         });
     }
-    fn field(&self, key: &'static str) -> Div {
+    fn field(&self, key: &'static str, cx: &App) -> Div {
         div()
             .w(px(260.))
-            .child(Input::new(&self.inputs[key]).id(key))
+            .child(Input::new(&self.inputs[key]).id(key).aria_label(t(cx, key)))
     }
     pub(super) fn general(&mut self, w: &mut Window, p: Palette, cx: &mut Context<Self>) -> Div {
         let l = lang(cx);
@@ -339,7 +339,7 @@ impl Panel {
             move |i, cx| change(cx, |s| s.record_fps = fps[i]),
         );
         self.mount_inputs(1, w, cx);
-        let watermark = self.field("gen.watermark");
+        let watermark = self.field("gen.watermark", cx);
         col()
             .gap(px(9.))
             .child(section(l.t("gen.section_startup"), p))
@@ -464,12 +464,12 @@ impl Panel {
             "ai.model_name",
             "ai.target_lang",
         ] {
-            vision = vision.child(setting(l.t(key), "", self.field(key), p));
+            vision = vision.child(setting(l.t(key), "", self.field(key, cx), p));
             if key == "ai.model_name" {
                 vision = vision.child(self.remote_models(p, cx))
             }
         }
-        let keywords = self.field("ai.redact_keywords");
+        let keywords = self.field("ai.redact_keywords", cx);
         col()
             .gap(px(9.))
             .child(section(l.t("ai.section_ocr"), p))

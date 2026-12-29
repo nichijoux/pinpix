@@ -338,7 +338,7 @@ impl Render for Overlay {
                                 .min(e.screen.h() as f32 / scale - 38.)
                                 .max(0.)))
                             .w(px(206.))
-                            .child(Input::new(input)),
+                            .child(Input::new(input).aria_label(t(cx, "ov.tool_text"))),
                     );
                 }
             } else if !e.dragging() {

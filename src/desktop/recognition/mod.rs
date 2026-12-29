@@ -172,7 +172,12 @@ impl Render for Results {
                     self.error.clone()
                 })
         } else {
-            right.child(Textarea::new(&self.input).h(relative(1.)).w_full())
+            right.child(
+                Textarea::new(&self.input)
+                    .aria_label(t(cx, "ocr.heading"))
+                    .h(relative(1.))
+                    .w_full(),
+            )
         };
         surface(p)
             .child(

@@ -311,7 +311,12 @@ impl Render for Analysis {
                         ),
                 )
         } else {
-            body.child(Textarea::new(&self.result).w_full().h(relative(1.)))
+            body.child(
+                Textarea::new(&self.result)
+                    .aria_label(t(cx, self.task.title()))
+                    .w_full()
+                    .h(relative(1.)),
+            )
         };
         col()
             .size_full()
