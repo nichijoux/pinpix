@@ -24,6 +24,7 @@ fn width(text: &str, action: &str) -> i32 {
     .ceil()
     .clamp(76., 480.) as i32
 }
+#[derive(Clone)]
 struct Toast {
     msg: String,
     action: String,
@@ -36,46 +37,73 @@ pub(super) fn saved(cx: &mut App, msg: String, path: PathBuf) {
     display(cx, msg, Some(path))
 }
 fn display(cx: &mut App, msg: String, path: Option<PathBuf>) {
-    let Some(m) = capture::at(capture::cursor()) else {
+    if msg.trim().is_empty() {
         return;
-    };
+    }
     let actionable = path.is_some();
     let action = if actionable {
-        lang(cx).pick("定位", "Show").to_string()
+        t(cx, "toast.open_folder")
     } else {
         String::new()
     };
-    let w = ((width(&msg, &action) + 72) as f32 * m.scale).ceil() as i32;
-    let h = (112. * m.scale).ceil() as i32;
-    let r = Rect::xywh(
-        m.work.center().x - w / 2,
-        m.work.b - h - (38. * m.scale) as i32,
-        w,
-        h,
-    )
-    .fit(m.work);
-    let previous = edit(cx).toast.take();
-    close(previous, cx);
+    let pill = width(&msg, &action);
+    let screens = capture::monitors();
+    let (x, y, scale) = screens
+        .iter()
+        .find(|m| m.primary)
+        .or_else(|| screens.first())
+        .map(|m| {
+            let dip = |n: i32| (n as f32 / m.scale) as i32;
+            (
+                dip(m.work.l) + (dip(m.work.w()) - pill) / 2,
+                dip(m.work.b) - 76,
+                m.scale,
+            )
+        })
+        .unwrap_or((800, 960, 1.));
+    let real = |n: i32| (n as f32 * scale).round() as i32;
+    let r = Rect::xywh(real(x - 36), real(y - 36), real(pill + 72), real(112));
+    let next = Toast { msg, action, path };
     edit(cx).toast_id += 1;
     let id = state(cx).toast_id;
+    let place = move |window: &mut Window, cx: &mut App| {
+        let hwnd = win::hwnd(window);
+        let _ = win::popup(hwnd, r, false, true);
+        let _ = win::opacity(hwnd, 255, !actionable);
+        edit(cx).toast = Some(window.window_handle());
+        after(cx, if actionable { 4500 } else { 2200 }, move |cx| {
+            if state(cx).toast_id == id {
+                let current = edit(cx).toast.take();
+                close(current, cx);
+            }
+        });
+    };
+    // Updating one HWND also avoids dropping the new action when an earlier
+    // notification's dismissal arrives.
+    if let Some(previous) = state(cx).toast {
+        let result = previous.update(cx, |root, w, cx| {
+            let Ok(view) = root.downcast::<Toast>() else {
+                return false;
+            };
+            place(w, cx);
+            view.update(cx, |view, cx| {
+                *view = next.clone();
+                cx.notify();
+            });
+            true
+        });
+        if result.unwrap_or(false) {
+            return;
+        }
+    }
     open(popup_opts(r, false, true), cx, move |window, cx| {
-        if state(cx).toast_id != id {
+        if !cx.has_global::<Desktop>() || state(cx).toast_id != id {
             window.remove_window();
         } else {
-            let hwnd = win::hwnd(window);
-            let _ = win::popup(hwnd, r, false, true);
-            if !actionable {
-                let _ = win::opacity(hwnd, 255, true);
-            }
-            edit(cx).toast = Some(window.window_handle());
-            after(cx, if actionable { 4500 } else { 2200 }, move |cx| {
-                if state(cx).toast_id == id {
-                    let win = edit(cx).toast.take();
-                    close(win, cx);
-                }
-            });
+            window.set_window_title("PinPix Toast");
+            place(window, cx);
         }
-        cx.new(|_| Toast { msg, action, path })
+        cx.new(|_| next)
     });
 }
 impl Render for Toast {
@@ -95,16 +123,25 @@ impl Render for Toast {
                 .text_size(px(13.))
                 .child(div().truncate().child(self.msg.clone()))
                 .when_some(self.path.clone(), |el, path| {
-                    el.child(
+                    el.child(div().w(px(1.)).h(px(16.)).bg(p.line)).child(
                         row()
                             .id("explore")
+                            .role(Role::Button)
+                            .aria_label(self.action.clone())
                             .cursor_pointer()
+                            .h(px(24.))
+                            .px(px(9.))
+                            .rounded_full()
+                            .bg(p.soft)
+                            .hover(move |d| d.bg(p.hover))
                             .gap(px(4.))
                             .flex_shrink_0()
                             .text_color(p.accent)
                             .child(icon("folder-open", p.accent, 13.))
                             .child(self.action.clone())
                             .on_click(move |_, w, cx| {
+                                edit(cx).toast_id += 1;
+                                edit(cx).toast = None;
                                 if state(cx).system_integration {
                                     explore(&path);
                                 }
@@ -128,4 +165,63 @@ mod tests {
             assert!(36. * s > (18. * 1.5 + 6.) * s);
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn contents(cx: &mut App) -> (String, String) {
+    state(cx)
+        .toast
+        .unwrap()
+        .update(cx, |root, _, cx| {
+            let view = root.downcast::<Toast>().ok().unwrap();
+            let v = view.read(cx);
+            (v.msg.clone(), v.action.clone())
+        })
+        .unwrap()
+}
+
+#[cfg(test)]
+#[std::prelude::v1::test]
+fn replaces_in_place_and_protects_action_from_stale_dismissals() {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    probe::run(async |cx| {
+        cx.update(|cx| {
+            show(cx, "   ");
+            assert!(state(cx).toast.is_none());
+            assert_eq!(state(cx).toast_id, 0);
+            show(cx, "first");
+        });
+        probe::until(cx, |cx| state(cx).toast.is_some()).await;
+        let (handle, hwnd) = cx.update(|cx| {
+            let h = state(cx).toast.unwrap();
+            let hwnd = h.update(cx, |_, w, _| win::hwnd(w)).unwrap();
+            assert_ne!(
+                unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT.0,
+                0
+            );
+            show(cx, "second");
+            assert_eq!(contents(cx), ("second".into(), String::new()));
+            saved(cx, "saved".into(), state(cx).paths.root.join("sample.png"));
+            assert_eq!(h.window_id(), state(cx).toast.unwrap().window_id());
+            assert_eq!(state(cx).toast_id, 3);
+            assert_eq!(
+                unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT.0,
+                0
+            );
+            (h, hwnd)
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(2500))
+            .await;
+        cx.update(|cx| {
+            assert_eq!(contents(cx), ("saved".into(), "打开目录".into()));
+            assert_eq!(handle.window_id(), state(cx).toast.unwrap().window_id());
+            assert!(unsafe { IsWindow(Some(hwnd)) }.as_bool());
+        });
+        probe::until(cx, |cx| {
+            state(cx).toast.is_none() && cx.windows().is_empty()
+        })
+        .await;
+        assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
+    });
 }
