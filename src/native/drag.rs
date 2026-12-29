@@ -1,14 +1,16 @@
 //! Delayed OLE data object. GetData gives ownership of one new HGLOBAL
 //! to the target per call. Requesting PNG never creates a temporary file.
+mod shell;
 use super::clipboard::{Block, png_format};
 use crate::history::Entry;
 use std::{cell::RefCell, os::windows::ffi::OsStrExt, path::PathBuf};
 use windows::{
     Win32::{
         Foundation::*,
-        System::{Com::*, Ole::*, SystemServices::*},
+        System::{Com::*, DataExchange::RegisterClipboardFormatW, Ole::*, SystemServices::*},
         UI::{
-            Input::KeyboardAndMouse::ReleaseCapture, Shell::SHCreateStdEnumFmtEtc,
+            Input::KeyboardAndMouse::ReleaseCapture,
+            Shell::{CFSTR_SHELLIDLIST, SHCreateStdEnumFmtEtc},
             WindowsAndMessaging::*,
         },
     },
@@ -26,6 +28,13 @@ fn format(id: u16) -> FORMATETC {
 }
 fn formats() -> [FORMATETC; 2] {
     [format(CF_HDROP.0), format(png_format() as u16)]
+}
+
+// Keep PNG and CF_HDROP as the two advertised choices. Windows Shell
+// consumers can also request a derived ID list directly, without first
+// enumerating formats. Queries must not create a file.
+fn shell_id_list() -> u16 {
+    unsafe { RegisterClipboardFormatW(CFSTR_SHELLIDLIST) as u16 }
 }
 
 #[implement(IDataObject)]
@@ -47,7 +56,10 @@ impl IDataObject_Impl for Transfer_Impl {
         if f.lindex != -1 {
             return DV_E_LINDEX;
         }
-        if !formats().iter().any(|v| v.cfFormat == f.cfFormat) {
+        if f.cfFormat == 0
+            || (!formats().iter().any(|v| v.cfFormat == f.cfFormat)
+                && f.cfFormat != shell_id_list())
+        {
             return DV_E_FORMATETC;
         }
         S_OK
@@ -55,11 +67,14 @@ impl IDataObject_Impl for Transfer_Impl {
     fn GetData(&self, ptr: *const FORMATETC) -> Result<STGMEDIUM> {
         self.QueryGetData(ptr).ok()?;
         let fmt = unsafe { (*ptr).cfFormat };
-        let mem = if fmt == CF_HDROP.0 {
+        let mem = if fmt == CF_HDROP.0 || fmt == shell_id_list() {
             let path = self
                 .entry
                 .materialize(&self.temp)
                 .map_err(|_| windows_core::Error::from(E_FAIL))?;
+            if fmt != CF_HDROP.0 {
+                return shell::id_list(&path, &format(fmt));
+            }
             let mut payload = vec![0u8; 20];
             // DROPFILES.pFiles=20, fWide=TRUE, double-null terminated list.
             payload[0] = 20;
@@ -159,6 +174,8 @@ pub(super) fn dispatch() {
     }
 }
 
+#[cfg(test)]
+mod consumer;
 #[cfg(test)]
 mod tests {
     use super::*;
