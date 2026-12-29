@@ -192,3 +192,27 @@ mod tests {
         assert_eq!(lines, 800)
     }
 }
+
+/// UI errors may contain arbitrary server content. Keep only a fixed category
+/// or a three digit HTTP status in the file logger.
+pub fn remote_error(e: &anyhow::Error) -> String {
+    if e.chain().any(|s| {
+        s.downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_timeout)
+            || s.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::TimedOut)
+    }) {
+        return "request timed out".into();
+    }
+    let message = e.to_string();
+    if message == "cancelled" {
+        return "request canceled".into();
+    }
+    if let Some((_, status)) = message.split_once("HTTP ")
+        && let Some(code) = status.get(..3)
+        && code.bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("HTTP {code}");
+    }
+    "remote request failed".into()
+}

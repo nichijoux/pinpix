@@ -19,6 +19,7 @@ winrt-test = []
 ppocr-test = []
 
 [dependencies]
+base64 = "0.22"
 rxing = {version = "0.9.4", default-features = false, features = ["encoding_rs","qrcode","oned","encoders","decoders"]}
 futures-lite = "2"
 reqwest = {version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2"] }
@@ -58,6 +59,9 @@ windows = { version = "0.62", features = [
  "Win32_UI_Accessibility", "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
  "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"
 ] }
+
+[dev-dependencies]
+roxmltree = "0.21"
 
 [build-dependencies]
 image = { version = "0.25", default-features = false, features = ["png","ico"] }

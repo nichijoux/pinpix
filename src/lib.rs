@@ -1,4 +1,5 @@
 //! PinPix's file formats, image processing and Windows integration.
+pub mod ai;
 pub mod barcode;
 pub mod canvas;
 pub mod diagnostics;
