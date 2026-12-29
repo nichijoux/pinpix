@@ -6,6 +6,8 @@ use gpui_component::{
 #[cfg(test)]
 mod checks;
 mod home;
+#[cfg(test)]
+mod placement;
 mod preferences;
 mod shortcuts;
 use pinpix::geometry::Rect;
@@ -44,6 +46,9 @@ impl Placement {
             .unwrap_or_default()
     }
     fn record(&mut self, w: &Window) {
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(win::hwnd(w)) }.as_bool() {
+            return;
+        }
         self.maximized = w.is_maximized();
         self.full_screen = w.is_fullscreen();
         if self.maximized || self.full_screen {
@@ -88,30 +93,51 @@ impl Placement {
             .iter()
             .find(|m| m.primary)
             .or_else(|| monitors.first())?;
-        let px = |v: i32| (v as f32 * primary.scale).round() as i32;
-        let physical = Rect::xywh(
+        let px = |value: i32, scale: f32| (value as f64 * scale as f64).round() as i32;
+        let saved = Rect::xywh(
             self.pixel_x,
             self.pixel_y,
             self.pixel_width,
             self.pixel_height,
         );
-        let w = px(self.width.max(760));
-        let h = px(self.height.max(500));
-        let proposed = if !physical.empty() {
-            physical
-        } else if monitors.iter().all(|m| m.scale == primary.scale) {
-            Rect::xywh(px(self.x), px(self.y), w, h)
+        let width = self.width.max(760);
+        let height = self.height.max(500);
+        let sized = |x, y, scale| Rect::xywh(x, y, px(width, scale), px(height, scale));
+        // MyGo stores physical position but restores logical size at the
+        // current DPI of the display containing most of the old window.
+        let proposed = if !saved.empty() {
+            monitors
+                .iter()
+                .rev()
+                .max_by_key(|m| saved.intersect(m.bounds).area())
+                .filter(|m| !saved.intersect(m.bounds).empty())
+                .map(|m| sized(saved.l, saved.t, m.scale))
+        } else if self.pixel_width <= 0 && monitors.iter().all(|m| m.scale == primary.scale) {
+            Some(sized(
+                px(self.x, primary.scale),
+                px(self.y, primary.scale),
+                primary.scale,
+            ))
         } else {
-            Rect::default()
+            None
         };
-        if monitors
-            .iter()
-            .any(|m| proposed.intersect(m.work).w() >= 32 && proposed.intersect(m.work).h() >= 32)
+        if let Some(r) = proposed
+            && monitors.iter().any(|m| {
+                let visible = r.intersect(m.work);
+                visible.w() >= px(100, m.scale) && visible.h() >= px(50, m.scale)
+            })
         {
-            return Some(proposed);
+            return Some(r);
         }
-        let mid = primary.work.center();
-        Some(Rect::xywh(mid.x - w / 2, mid.y - h / 2, w, h).fit(primary.work))
+        let work = primary.work;
+        let w = px(width, primary.scale).min(work.w());
+        let h = px(height, primary.scale).min(work.h());
+        Some(Rect::xywh(
+            work.l + (work.w() - w) / 2,
+            work.t + (work.h() - h) / 2,
+            w,
+            h,
+        ))
     }
 }
 
