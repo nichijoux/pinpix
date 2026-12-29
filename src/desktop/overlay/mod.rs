@@ -3,6 +3,8 @@ mod checks;
 mod delay;
 #[cfg(test)]
 mod displays;
+#[cfg(all(test, feature = "performance-test"))]
+mod timing;
 mod toolbar;
 mod view;
 use super::{kit::*, *};
