@@ -137,6 +137,8 @@ func (a *App) startOverlay(mode overlayMode, shape canvas.CaptureShape) {
 		}
 		displays := mygo.Screen.Displays()
 		for i, mc := range caps {
+			// This overlay only crops the tone-mapped SDR pixels.
+			mc.HDR, caps[i].HDR = nil, nil
 			idx := i
 			om := &overlayMonitor{
 				capture: mc,
@@ -963,6 +965,9 @@ func (s *overlaySession) renderSelectionFinal() *image.RGBA {
 		CornerRadius: s.app.settings.CornerRadius,
 		ShadowSize:   s.app.settings.ShadowSize,
 	}
+	if len(s.anns) == 0 && style.CornerRadius == 0 && style.ShadowSize == 0 {
+		return base // cropSelectionImage already returns an independent buffer.
+	}
 	return canvas.RenderFinal(base, s.anns, style)
 }
 
@@ -984,8 +989,8 @@ func (s *overlaySession) finishPin() {
 	}
 	s.closeAll()
 	if img != nil {
-		s.app.RecordHistory(img, "屏幕贴图")
-		s.app.OpenImagePin(img, x, y)
+		id := s.app.recordCapture(img, "屏幕贴图")
+		s.app.openOwnedImagePin(img, x, y, id)
 	}
 }
 

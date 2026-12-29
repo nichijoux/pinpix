@@ -14,8 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +30,7 @@ import (
 	"pinpix/internal/i18n"
 	"pinpix/internal/icons"
 	"pinpix/internal/ocr"
+	"pinpix/internal/storage"
 	"pinpix/internal/theme"
 	"pinpix/internal/winapi"
 )
@@ -38,6 +39,7 @@ const (
 	maxHistoryEntries = 18
 	maxHistoryBytes   = 28 << 20 // 28 MiB compressed PNG cap
 	maxClosedPins     = 12
+	maxClosedPinBytes = 28 << 20
 )
 
 // HistoryEntry keeps a compressed PNG + tiny thumbnail so memory stays minimal.
@@ -66,6 +68,8 @@ func (h HistoryEntry) DecodeImage() *image.RGBA {
 type ClosedPinSnapshot struct {
 	Kind      PinKind
 	PNG       []byte
+	file      *os.File // oversized restore data, automatically deleted on close
+	historyID int
 	Text      string
 	ColorHex  string
 	FilePath  string
@@ -93,6 +97,7 @@ type App struct {
 	activeScroll  *scrollSession
 	activeRecord  *recordSession
 	pins          []*PinWindow
+	closedMu      sync.Mutex
 	closedPins    []ClosedPinSnapshot
 	pinMenuWin    *mygo.Window
 	pinMenuOwner  *PinWindow
@@ -349,7 +354,13 @@ func (a *App) Run() error {
 		slog.Info("application quitting")
 		a.mu.Lock()
 		a.quitting = true
+		active := a.activeRecord
+		a.activeRecord = nil
 		a.mu.Unlock()
+		if active != nil {
+			active.rec.Stop().Close()
+		}
+		a.clearClosedPins()
 		mygo.GlobalShortcut.UnregisterAll()
 		if a.tray != nil {
 			a.tray.Destroy()
@@ -487,7 +498,7 @@ func (a *App) CloseAllPins() {
 			a.mu.Lock()
 			for i, cur := range a.pins {
 				if cur == p {
-					a.pins = append(a.pins[:i], a.pins[i+1:]...)
+					a.pins = slices.Delete(a.pins, i, i+1)
 					closed++
 					break
 				}
@@ -658,70 +669,105 @@ func (a *App) ShowToastWithAction(msg, actionLabel string, onAction func()) {
 // RecordHistory compresses and stores a capture in session history, deduplicating
 // identical images so repeated copies never clutter recent captures.
 func (a *App) RecordHistory(img *image.RGBA, title string) {
-	if img == nil || img.Bounds().Empty() {
-		return
-	}
+	a.recordCapture(img, title)
+}
+
+// All captures use the same encoding so hashes and restore snapshots can be shared.
+func encodeCapturePNG(img *image.RGBA) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := png.Encoder{CompressionLevel: png.BestSpeed}
 	if err := enc.Encode(&buf, img); err != nil {
-		return
+		return nil, err
 	}
-	raw := buf.Bytes()
+	return buf.Bytes(), nil
+}
+
+// A bytes.Buffer can be almost twice the size of the encoded image. Avoid
+// retaining that spare capacity for the lifetime of a history or restore entry.
+func compactPNG(raw []byte) []byte {
+	if cap(raw)-len(raw) < 4096 {
+		return raw
+	}
+	dst := make([]byte, len(raw))
+	copy(dst, raw)
+	return dst
+}
+
+func (a *App) recordCapture(img *image.RGBA, title string) int {
+	if img == nil || img.Bounds().Empty() {
+		return 0
+	}
+	raw, err := encodeCapturePNG(img)
+	if err != nil {
+		return 0
+	}
+	return a.recordPNG(img, title, raw)
+}
+
+func (a *App) recordPNG(img *image.RGBA, title string, raw []byte) int {
 	sum := sha256.Sum256(raw)
-
 	a.mu.Lock()
-	for i := range a.history {
-		if a.history[i].Hash == sum {
-			existing := a.history[i]
-			existing.CapturedAt = time.Now()
-			if title != "" && existing.Title == "" {
-				existing.Title = title
-			}
-			a.history = append(a.history[:i], a.history[i+1:]...)
-			a.history = append([]HistoryEntry{existing}, a.history...)
-			panelWin := a.panelWin
-			a.mu.Unlock()
-			if panelWin != nil && !panelWin.IsDestroyed() {
-				panelWin.Invalidate()
-			}
-			return
+	id := a.promoteHistoryLocked(sum, title)
+	if id == 0 {
+		previousID := a.nextHistoryID
+		a.mu.Unlock()
+		// Do not copy a large PNG or recreate its thumbnail on a duplicate.
+		entry := HistoryEntry{
+			Title:  title,
+			PNG:    compactPNG(raw),
+			Hash:   sum,
+			Thumb:  ui.NewBitmap(makeThumbnail(img, 240, 140)),
+			Width:  img.Bounds().Dx(),
+			Height: img.Bounds().Dy(),
 		}
-	}
-	a.mu.Unlock()
-
-	thumbImg := makeThumbnail(img, 240, 140)
-	thumbBmp := ui.NewBitmap(thumbImg)
-
-	a.mu.Lock()
-	a.nextHistoryID++
-	entry := HistoryEntry{
-		ID:         a.nextHistoryID,
-		Title:      title,
-		CapturedAt: time.Now(),
-		PNG:        raw,
-		Hash:       sum,
-		Thumb:      thumbBmp,
-		Width:      img.Bounds().Dx(),
-		Height:     img.Bounds().Dy(),
-	}
-	a.history = append([]HistoryEntry{entry}, a.history...)
-	if len(a.history) > maxHistoryEntries {
-		a.history = a.history[:maxHistoryEntries]
-	}
-	total := 0
-	for i := range a.history {
-		total += len(a.history[i].PNG)
-		if total > maxHistoryBytes && i > 0 {
-			a.history = a.history[:i]
-			break
+		a.mu.Lock()
+		if previousID != a.nextHistoryID {
+			// A concurrent capture may have inserted the same image.
+			id = a.promoteHistoryLocked(sum, title)
+		}
+		if id == 0 {
+			id = a.insertHistoryLocked(entry)
 		}
 	}
 	panelWin := a.panelWin
 	a.mu.Unlock()
-
 	if panelWin != nil && !panelWin.IsDestroyed() {
 		panelWin.Invalidate()
 	}
+	return id
+}
+
+func (a *App) promoteHistoryLocked(sum [32]byte, title string) int {
+	for i, entry := range a.history {
+		if entry.Hash != sum {
+			continue
+		}
+		entry.CapturedAt = time.Now()
+		if entry.Title == "" {
+			entry.Title = title
+		}
+		copy(a.history[1:i+1], a.history[:i])
+		a.history[0] = entry
+		return entry.ID
+	}
+	return 0
+}
+
+func (a *App) insertHistoryLocked(entry HistoryEntry) int {
+	a.nextHistoryID++
+	entry.ID = a.nextHistoryID
+	entry.CapturedAt = time.Now()
+	// Keep the newest capture even when it alone exceeds the budget.
+	total := cap(entry.PNG)
+	for i, old := range a.history {
+		total += cap(old.PNG)
+		if i+1 >= maxHistoryEntries || total > maxHistoryBytes {
+			a.history = slices.Delete(a.history, i, len(a.history))
+			break
+		}
+	}
+	a.history = slices.Insert(a.history, 0, entry)
+	return entry.ID
 }
 
 // DeleteHistoryEntry removes a single capture from session history by ID.
@@ -729,7 +775,7 @@ func (a *App) DeleteHistoryEntry(id int) {
 	a.mu.Lock()
 	for i := range a.history {
 		if a.history[i].ID == id {
-			a.history = append(a.history[:i], a.history[i+1:]...)
+			a.history = slices.Delete(a.history, i, i+1)
 			break
 		}
 	}
@@ -744,38 +790,36 @@ func (a *App) DeleteHistoryEntry(id int) {
 // drag-and-drop into external apps (Explorer, browsers, chat apps, editors).
 func (a *App) EnsureHistoryTempFile(id int) (string, error) {
 	a.mu.Lock()
-	idx := -1
-	for i := range a.history {
-		if a.history[i].ID == id {
-			idx = i
-			break
+	for _, item := range a.history {
+		if item.ID == id {
+			a.mu.Unlock()
+			return a.materializeHistoryFile(item)
 		}
 	}
-	if idx < 0 {
-		a.mu.Unlock()
-		return "", os.ErrNotExist
-	}
-	existing := a.history[idx].TempPath
-	raw := a.history[idx].PNG
-	ts := a.history[idx].CapturedAt.Format("20060102_150405")
 	a.mu.Unlock()
+	return "", os.ErrNotExist
+}
 
-	if existing != "" {
-		if _, err := os.Stat(existing); err == nil {
-			return existing, nil
+// A native drag can finish after its history entry has been evicted. Match
+// the file representation to the immutable PNG offered at drag start.
+func (a *App) materializeHistoryFile(item HistoryEntry) (string, error) {
+	if item.TempPath != "" {
+		if _, err := os.Stat(item.TempPath); err == nil {
+			return item.TempPath, nil
 		}
 	}
 	dir := filepath.Join(os.TempDir(), "PinPix-Drag")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, fmt.Sprintf("PinPix_%s_%d.png", ts, id))
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	ts := item.CapturedAt.Format("20060102_150405")
+	path := filepath.Join(dir, fmt.Sprintf("PinPix_%s_%d.png", ts, item.ID))
+	if err := os.WriteFile(path, item.PNG, 0o600); err != nil {
 		return "", err
 	}
 	a.mu.Lock()
 	for i := range a.history {
-		if a.history[i].ID == id {
+		if a.history[i].ID == item.ID {
 			a.history[i].TempPath = path
 			break
 		}
@@ -804,12 +848,12 @@ func (a *App) CopyImageToClipboardOnly(img *image.RGBA) {
 	if img == nil {
 		return
 	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+	raw, err := encodeCapturePNG(img)
+	if err != nil {
 		slog.Error("cannot encode clipboard image", "error", err)
 		return
 	}
-	a.CopyPNGToClipboard(buf.Bytes())
+	a.CopyPNGToClipboard(raw)
 }
 
 // CopyImageToClipboard writes img as PNG to the Windows clipboard and records history.
@@ -817,17 +861,17 @@ func (a *App) CopyImageToClipboard(img *image.RGBA, title string) {
 	if img == nil {
 		return
 	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+	raw, err := encodeCapturePNG(img)
+	if err != nil {
 		slog.Error("cannot encode clipboard image", "error", err)
 		return
 	}
-	if err := mygo.Clipboard.WriteImage(buf.Bytes()); err != nil {
+	if err := mygo.Clipboard.WriteImage(raw); err != nil {
 		slog.Error("cannot write image to clipboard", "error", err)
 		a.ShowToast(a.T("toast.copy_failed", err.Error()))
 		return
 	}
-	a.RecordHistory(img, title)
+	a.recordPNG(img, title, raw)
 	a.ShowToast(a.T("toast.copied"))
 }
 
@@ -841,14 +885,9 @@ func (a *App) SaveImageQuick(img *image.RGBA, anns []canvas.Annotation) {
 		ShadowSize:   a.settings.ShadowSize,
 		Watermark:    a.settings.WatermarkText,
 	}
-	fmtName := export.ImageFormat(a.settings.DefaultFormat)
-	res, err := export.EncodeImage(img, anns, style, fmtName, a.settings.JPEGQuality)
-	if err != nil {
-		slog.Error("cannot encode exported image", "format", fmtName, "error", err)
-		a.ShowToast(a.T("toast.export_failed", err.Error()))
-		return
-	}
-	ext := string(fmtName)
+	quality := a.settings.JPEGQuality
+	anns = cloneAnnotations(anns)
+	ext := a.settings.DefaultFormat
 	if ext == "" {
 		ext = "png"
 	}
@@ -876,17 +915,22 @@ func (a *App) SaveImageQuick(img *image.RGBA, anns []canvas.Annotation) {
 		if targetExt == "jpeg" {
 			targetExt = "jpg"
 		}
-		if targetExt != "" && export.ImageFormat(targetExt) != fmtName {
-			if re, err := export.EncodeImage(img, anns, style, export.ImageFormat(targetExt), a.settings.JPEGQuality); err == nil {
-				res = re
-			}
+		if targetExt == "" {
+			targetExt = ext
+		}
+		rendered := export.RenderImage(img, anns, style)
+		res, err := export.EncodeRendered(rendered, export.ImageFormat(targetExt), quality)
+		if err != nil {
+			slog.Error("cannot encode exported image", "format", targetExt, "error", err)
+			a.ShowToast(a.T("toast.export_failed", err.Error()))
+			return
 		}
 		if err := os.WriteFile(chosen, res.Data, 0o644); err != nil {
 			slog.Error("cannot save exported image", "path", chosen, "error", err)
 			a.ShowToast(a.T("toast.save_failed", err.Error()))
 			return
 		}
-		a.RecordHistory(canvas.RenderFinal(img, anns, style), filepath.Base(chosen))
+		a.RecordHistory(rendered, filepath.Base(chosen))
 		a.ShowFileSavedToast(a.T("toast.saved_file", filepath.Base(chosen), res.SizeStr), chosen)
 	}()
 }
@@ -1005,7 +1049,7 @@ func (a *App) PinFromClipboard() {
 	// 2. Check image
 	if raw := mygo.Clipboard.ReadImage(); len(raw) > 0 {
 		if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
-			a.OpenImagePin(toRGBA(img), 160, 120)
+			a.openOwnedImagePin(toRGBA(img), 160, 120, 0)
 			return
 		}
 	}
@@ -1027,15 +1071,12 @@ func (a *App) PinFromClipboard() {
 
 // RestoreLastClosedPin re-opens the most recently closed pin (Ctrl+3).
 func (a *App) RestoreLastClosedPin() {
-	a.mu.Lock()
-	if len(a.closedPins) == 0 {
-		a.mu.Unlock()
+	snap, ok := a.popClosedPin()
+	if !ok {
 		a.ShowToast(a.T("toast.no_closed_pin"))
 		return
 	}
-	snap := a.closedPins[len(a.closedPins)-1]
-	a.closedPins = a.closedPins[:len(a.closedPins)-1]
-	a.mu.Unlock()
+	defer snap.close()
 
 	switch snap.Kind {
 	case PinKindText:
@@ -1050,27 +1091,101 @@ func (a *App) RestoreLastClosedPin() {
 			a.OpenColorPin(color.RGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: 255})
 		}
 	default:
-		if img, _, err := image.Decode(bytes.NewReader(snap.PNG)); err == nil {
-			p := a.OpenImagePin(toRGBA(img), snap.X, snap.Y)
+		if img, err := snap.decode(); err == nil {
+			p := a.openOwnedImagePin(toRGBA(img), snap.X, snap.Y, snap.historyID)
 			if p != nil {
 				p.scale = snap.Scale
 				p.opacity = snap.Opacity
 				p.rotation = snap.Rotation
 				p.flipH = snap.FlipH
 				p.grayscale = snap.Grayscale
+				if p.rotation != 0 || p.flipH || p.grayscale {
+					p.rebuildBitmap()
+				}
 				p.applyWindowTransform()
 			}
 		}
 	}
 }
 
-func (a *App) pushClosedPin(snap ClosedPinSnapshot) {
-	a.mu.Lock()
-	a.closedPins = append(a.closedPins, snap)
-	if len(a.closedPins) > maxClosedPins {
-		a.closedPins = a.closedPins[len(a.closedPins)-maxClosedPins:]
+func (snap ClosedPinSnapshot) decode() (image.Image, error) {
+	if snap.file != nil {
+		return png.Decode(snap.file)
 	}
-	a.mu.Unlock()
+	return png.Decode(bytes.NewReader(snap.PNG))
+}
+
+func (snap ClosedPinSnapshot) close() {
+	if snap.file != nil {
+		snap.file.Close()
+	}
+}
+
+func (snap *ClosedPinSnapshot) spill(dir string) error {
+	f, err := storage.OpenScratch(dir)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(snap.PNG); err == nil {
+		_, err = f.Seek(0, 0)
+	}
+	if err != nil {
+		f.Close()
+		return err
+	}
+	snap.file, snap.PNG = f, nil
+	return nil
+}
+
+func (a *App) pushClosedPin(snap ClosedPinSnapshot) {
+	a.closedMu.Lock()
+	defer a.closedMu.Unlock()
+	if len(a.closedPins) == maxClosedPins {
+		a.closedPins[0].close()
+		a.closedPins = slices.Delete(a.closedPins, 0, 1)
+	}
+	a.closedPins = append(a.closedPins, snap)
+	// Keep the newest snapshots in RAM and preserve all 12 restore slots.
+	remaining := maxClosedPinBytes
+	held := make(map[*byte]bool)
+	for i := len(a.closedPins) - 1; i >= 0; i-- {
+		old := &a.closedPins[i]
+		// Several pins opened from one history item share its backing array.
+		if len(old.PNG) == 0 || held[&old.PNG[0]] {
+			continue
+		}
+		if cap(old.PNG) > remaining {
+			if err := old.spill(storage.Default().Temp()); err != nil {
+				// A full or unavailable volume must not lose a user's snapshot.
+				slog.Warn("cannot move restore snapshot to temporary storage", "error", err)
+				break
+			}
+			continue
+		}
+		held[&old.PNG[0]] = true
+		remaining -= cap(old.PNG)
+	}
+}
+
+func (a *App) popClosedPin() (ClosedPinSnapshot, bool) {
+	a.closedMu.Lock()
+	defer a.closedMu.Unlock()
+	last := len(a.closedPins) - 1
+	if last < 0 {
+		return ClosedPinSnapshot{}, false
+	}
+	snap := a.closedPins[last]
+	a.closedPins = slices.Delete(a.closedPins, last, last+1)
+	return snap, true
+}
+
+func (a *App) clearClosedPins() {
+	a.closedMu.Lock()
+	defer a.closedMu.Unlock()
+	for _, snap := range a.closedPins {
+		snap.close()
+	}
+	a.closedPins = nil
 }
 
 func (a *App) scheduleMemoryTrim() {
@@ -1078,18 +1193,20 @@ func (a *App) scheduleMemoryTrim() {
 	if a.trayTrimTimer != nil {
 		a.trayTrimTimer.Stop()
 	}
-	a.trayTrimTimer = time.AfterFunc(4*time.Second, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(4*time.Second, func() {
 		a.mu.Lock()
-		idle := a.activeOverlay == nil && a.activeScroll == nil && a.activeRecord == nil && len(a.pins) == 0 &&
-			(a.panelWin == nil || a.panelWin.IsDestroyed() || !a.panelWin.IsVisible()) &&
-			(a.toastWin == nil || a.toastWin.IsDestroyed() || !a.toastWin.IsVisible())
+		idle := a.trayTrimTimer == timer && !a.quitting && a.activeOverlay == nil &&
+			a.activeScroll == nil && a.activeRecord == nil && len(a.pins) == 0
 		a.mu.Unlock()
-		if idle {
-			runtime.GC()
+		// Include trim, preview and OCR windows. Do not dispatch an IsVisible
+		// call to the UI thread while holding the application mutex.
+		if idle && len(mygo.Windows()) == 0 {
 			debug.FreeOSMemory()
 			winapi.TrimWorkingSet()
 		}
 	})
+	a.trayTrimTimer = timer
 	a.mu.Unlock()
 }
 

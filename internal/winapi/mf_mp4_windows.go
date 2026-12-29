@@ -17,19 +17,19 @@ var (
 	mfreadwriteDLL = windows.NewLazySystemDLL("mfreadwrite.dll")
 	ole32DLL       = windows.NewLazySystemDLL("ole32.dll")
 
-	procCoInitializeEx                = ole32DLL.NewProc("CoInitializeEx")
-	procCoUninitialize                = ole32DLL.NewProc("CoUninitialize")
-	procMFStartup                     = mfplatDLL.NewProc("MFStartup")
-	procMFShutdown                    = mfplatDLL.NewProc("MFShutdown")
-	procMFCreateMediaType             = mfplatDLL.NewProc("MFCreateMediaType")
-	procMFCreateSample                = mfplatDLL.NewProc("MFCreateSample")
-	procMFCreateMemoryBuffer          = mfplatDLL.NewProc("MFCreateMemoryBuffer")
-	procMFCreateSinkWriterFromURL     = mfreadwriteDLL.NewProc("MFCreateSinkWriterFromURL")
+	procCoInitializeEx            = ole32DLL.NewProc("CoInitializeEx")
+	procCoUninitialize            = ole32DLL.NewProc("CoUninitialize")
+	procMFStartup                 = mfplatDLL.NewProc("MFStartup")
+	procMFShutdown                = mfplatDLL.NewProc("MFShutdown")
+	procMFCreateMediaType         = mfplatDLL.NewProc("MFCreateMediaType")
+	procMFCreateSample            = mfplatDLL.NewProc("MFCreateSample")
+	procMFCreateMemoryBuffer      = mfplatDLL.NewProc("MFCreateMemoryBuffer")
+	procMFCreateSinkWriterFromURL = mfreadwriteDLL.NewProc("MFCreateSinkWriterFromURL")
 )
 
 const (
-	mfVersion            = 0x00020070 // MF_VERSION for Windows 7+
-	coinitMultithreaded  = 0x0
+	mfVersion           = 0x00020070 // MF_VERSION for Windows 7+
+	coinitMultithreaded = 0x0
 
 	// IMFAttributes vtable slots (after IUnknown 0..2)
 	vtAttrSetUINT32 = 21
@@ -37,11 +37,11 @@ const (
 	vtAttrSetGUID   = 24
 
 	// IMFSinkWriter vtable slots
-	vtSWAddStream       = 3
-	vtSWSetInputType    = 4
-	vtSWBeginWriting    = 5
-	vtSWWriteSample     = 6
-	vtSWFinalize        = 11
+	vtSWAddStream    = 3
+	vtSWSetInputType = 4
+	vtSWBeginWriting = 5
+	vtSWWriteSample  = 6
+	vtSWFinalize     = 11
 
 	// IMFSample vtable slots (inherits IMFAttributes 0..32)
 	vtSampleSetSampleTime     = 36
@@ -63,9 +63,9 @@ var (
 	mfMTFrameRate        = windows.GUID{Data1: 0xc459a2e8, Data2: 0x3d2c, Data3: 0x4e44, Data4: [8]byte{0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0}}
 	mfMTPixelAspectRatio = windows.GUID{Data1: 0xc6376a1e, Data2: 0x8d0a, Data3: 0x4027, Data4: [8]byte{0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6}}
 
-	mfMediaTypeVideo    = windows.GUID{Data1: 0x73646976, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
-	mfVideoFormatH264   = windows.GUID{Data1: 0x34363248, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
-	mfVideoFormatRGB32  = windows.GUID{Data1: 0x00000016, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	mfMediaTypeVideo   = windows.GUID{Data1: 0x73646976, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	mfVideoFormatH264  = windows.GUID{Data1: 0x34363248, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	mfVideoFormatRGB32 = windows.GUID{Data1: 0x00000016, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 )
 
 func packUint64(hi, lo uint32) uint64 {
@@ -99,14 +99,29 @@ func mfSetUINT64(obj *comObj, key *windows.GUID, val uint64) error {
 // EncodeMP4H264 encodes a slice of RGBA frames into a native hardware-accelerated
 // H.264 MP4 file using Windows Media Foundation (zero external ffmpeg required).
 func EncodeMP4H264(outPath string, frames []*image.RGBA, fps int) error {
-	if len(frames) == 0 {
+	return EncodeMP4Frames(outPath, len(frames), fps, func(i int) (*image.RGBA, error) {
+		return frames[i], nil
+	})
+}
+
+// EncodeMP4Frames reads one frame at a time. The source may reuse its image
+// as soon as the next frame is requested.
+func EncodeMP4Frames(outPath string, count, fps int, read func(int) (*image.RGBA, error)) error {
+	if count <= 0 {
 		return fmt.Errorf("winapi: no frames to encode")
 	}
 	if fps <= 0 {
 		fps = 15
 	}
-	srcW := frames[0].Bounds().Dx()
-	srcH := frames[0].Bounds().Dy()
+	first, err := read(0)
+	if err != nil {
+		return err
+	}
+	if first == nil {
+		return fmt.Errorf("winapi: empty first frame")
+	}
+	srcW := first.Bounds().Dx()
+	srcH := first.Bounds().Dy()
 	// H.264 requires even dimensions.
 	w := srcW &^ 1
 	h := srcH &^ 1
@@ -120,13 +135,13 @@ func EncodeMP4H264(outPath string, frames []*image.RGBA, fps int) error {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		defer close(done)
-		encErr = encodeMP4OnThread(outPath, frames, w, h, fps)
+		encErr = encodeMP4OnThread(outPath, first, count, read, w, h, fps)
 	}()
 	<-done
 	return encErr
 }
 
-func encodeMP4OnThread(outPath string, frames []*image.RGBA, w, h, fps int) error {
+func encodeMP4OnThread(outPath string, first *image.RGBA, count int, read func(int) (*image.RGBA, error), w, h, fps int) error {
 	rCo, _, _ := procCoInitializeEx.Call(0, coinitMultithreaded)
 	if uint32(rCo) == hrOK || uint32(rCo) == hrFalse {
 		defer procCoUninitialize.Call()
@@ -198,9 +213,16 @@ func encodeMP4OnThread(outPath string, frames []*image.RGBA, w, h, fps int) erro
 	frameDur := int64(10_000_000) / int64(fps) // 100-nanosecond units
 	byteLen := uint32(w * h * 4)
 
-	for i, img := range frames {
-		if img == nil {
-			continue
+	for i := range count {
+		img := first
+		if i != 0 {
+			img, err = read(i)
+			if err != nil {
+				return err
+			}
+		}
+		if img == nil || img.Rect.Dx() < w || img.Rect.Dy() < h {
+			return fmt.Errorf("winapi: invalid video frame %d", i)
 		}
 		var buf *comObj
 		if r, _, _ := procMFCreateMemoryBuffer.Call(uintptr(byteLen), uintptr(unsafe.Pointer(&buf))); int32(uint32(r)) < 0 || buf == nil {

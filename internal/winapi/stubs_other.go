@@ -89,3 +89,6 @@ func IsEscapeDown() bool                                               { return 
 func PollInputState() InputSnapshot                                    { return InputSnapshot{} }
 func FormatMouseButton(l, r, m bool) string                            { return "" }
 func EncodeMP4H264(p string, f []*image.RGBA, fps int) error           { return errors.New("unsupported") }
+func EncodeMP4Frames(string, int, int, func(int) (*image.RGBA, error)) error {
+	return errors.New("unsupported")
+}

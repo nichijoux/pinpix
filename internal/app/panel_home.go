@@ -211,10 +211,12 @@ func (a *App) renderUtilityTile(c *ui.Context, tk theme.Tokens, ic *ui.SVG, labe
 	}
 }
 
-func (a *App) renderHistoryCard(c *ui.Context, tk theme.Tokens, item HistoryEntry) {
-	dragData := transfer.New(transfer.NewItem(
+func (a *App) historyDragData(item HistoryEntry) transfer.Data {
+	// transfer.Bytes clones its input. Only materialize a PNG when a drop
+	// target requests it, keeping the immutable snapshot alive during a drag.
+	return transfer.New(transfer.NewItem(
 		transfer.Lazy(transfer.FileList, func() ([]byte, error) {
-			fp, err := a.EnsureHistoryTempFile(item.ID)
+			fp, err := a.materializeHistoryFile(item)
 			if err != nil {
 				return nil, err
 			}
@@ -224,9 +226,11 @@ func (a *App) renderHistoryCard(c *ui.Context, tk theme.Tokens, item HistoryEntr
 			}
 			return fd.Read(transfer.FileList)
 		}),
-		transfer.Bytes(transfer.PNG, item.PNG),
+		transfer.Lazy(transfer.PNG, func() ([]byte, error) { return item.PNG, nil }),
 	))
+}
 
+func (a *App) renderHistoryCard(c *ui.Context, tk theme.Tokens, item HistoryEntry) {
 	ui.Column(c).
 		Key(item.ID).
 		Background(tk.Surface).
@@ -249,7 +253,7 @@ func (a *App) renderHistoryCard(c *ui.Context, tk theme.Tokens, item HistoryEntr
 				Cursor(ui.CursorPointer).
 				Label(a.T("home.pin_item_label", item.Title)).
 				Tooltip(a.T("home.click_to_pin")).
-				DragData(dragData).
+				DragDataFrom(func() transfer.Data { return a.historyDragData(item) }).
 				Transition(theme.MotionColorTransition).
 				Children(func() {
 					if item.Thumb != nil {
@@ -261,7 +265,7 @@ func (a *App) renderHistoryCard(c *ui.Context, tk theme.Tokens, item HistoryEntr
 			}
 			if stage.Clicked() {
 				if img := item.DecodeImage(); img != nil {
-					a.OpenImagePin(img, 180, 140)
+					a.openOwnedImagePin(img, 180, 140, item.ID)
 				}
 			}
 
@@ -287,7 +291,7 @@ func (a *App) renderHistoryCard(c *ui.Context, tk theme.Tokens, item HistoryEntr
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 						if uiHistoryActionPill(c, tk, icons.Pin, a.T("home.pin")) {
 							if img := item.DecodeImage(); img != nil {
-								a.OpenImagePin(img, 180, 140)
+								a.openOwnedImagePin(img, 180, 140, item.ID)
 							}
 						}
 						if uiHistoryActionPill(c, tk, icons.Copy, a.T("home.copy")) {

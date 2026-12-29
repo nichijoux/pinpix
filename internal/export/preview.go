@@ -33,10 +33,23 @@ type PreviewResult struct {
 
 // EncodeImage encodes img with optional rounded-corner/shadow styling into PNG, JPEG, WebP, or PDF.
 func EncodeImage(base *image.RGBA, anns []canvas.Annotation, style canvas.ExportStyle, format ImageFormat, quality int) (PreviewResult, error) {
-	if base == nil {
+	return EncodeRendered(RenderImage(base, anns, style), format, quality)
+}
+
+// RenderImage returns a read-only image suitable for both thumbnailing and
+// encoding. Without edits it can borrow the original pixels.
+func RenderImage(base *image.RGBA, anns []canvas.Annotation, style canvas.ExportStyle) *image.RGBA {
+	if len(anns) == 0 && style == (canvas.ExportStyle{}) {
+		return base
+	}
+	return canvas.RenderFinal(base, anns, style)
+}
+
+// EncodeRendered performs no painting and never changes rendered.
+func EncodeRendered(rendered *image.RGBA, format ImageFormat, quality int) (PreviewResult, error) {
+	if rendered == nil {
 		return PreviewResult{}, fmt.Errorf("export: nil image")
 	}
-	rendered := canvas.RenderFinal(base, anns, style)
 	if quality <= 0 || quality > 100 {
 		quality = 90
 	}

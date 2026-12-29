@@ -3,20 +3,31 @@ package record
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"image"
+	"io"
+	"math"
+	"slices"
 )
 
-// EncodeWebPStatic encodes a single RGBA image into a valid lossless WebP (VP8L) file
-// using a zero-dependency pure-Go bitstream writer.
+// EncodeWebPStatic writes a lossless VP8L image. Reserve header space in
+// the pixel buffer itself rather than wrapping it in two full-size copies.
 func EncodeWebPStatic(img *image.RGBA) ([]byte, error) {
-	vp8l := encodeVP8LLossless(img)
-	var body bytes.Buffer
-	body.WriteString("WEBP")
-	writeRIFFChunk(&body, "VP8L", vp8l)
-	return wrapRIFF(body.Bytes()), nil
+	if img == nil || img.Rect.Empty() || img.Rect.Dx() > 1<<14 || img.Rect.Dy() > 1<<14 {
+		return nil, errors.New("record: invalid WebP dimensions (maximum 16384 per side)")
+	}
+	b := appendVP8L(make([]byte, 20, 20+128+img.Rect.Dx()*img.Rect.Dy()*4), img)
+	size := len(b) - 20
+	if size&1 != 0 {
+		b = append(b, 0)
+	}
+	copy(b, "RIFF")
+	binary.LittleEndian.PutUint32(b[4:], uint32(len(b)-8))
+	copy(b[8:], "WEBPVP8L")
+	binary.LittleEndian.PutUint32(b[16:], uint32(size))
+	return b, nil
 }
 
-// EncodeAnimatedWebP encodes RGBA frames into a valid Animated WebP (VP8X + ANIM + ANMF/VP8L).
 func EncodeAnimatedWebP(frames []*image.RGBA, fps int) ([]byte, error) {
 	if len(frames) == 0 {
 		return nil, nil
@@ -24,93 +35,177 @@ func EncodeAnimatedWebP(frames []*image.RGBA, fps int) ([]byte, error) {
 	if len(frames) == 1 {
 		return EncodeWebPStatic(frames[0])
 	}
+	var out bytes.Buffer
+	size, err := writeWebP(&out, rawClip(frames, fps))
+	if err != nil {
+		return nil, err
+	}
+	binary.LittleEndian.PutUint32(out.Bytes()[4:], size)
+	return out.Bytes(), nil
+}
+
+// writeWebP returns the final RIFF length for the caller to patch at offset 4.
+// Full frames replace only the rectangle that changed since the last frame.
+// Identical frames keep their own duration and use a single replacement pixel.
+func writeWebP(out io.Writer, c *Clip) (uint32, error) {
+	r := frameReader{clip: c}
+	first, err := r.read(0)
+	if err != nil {
+		return 0, err
+	}
+	if c.Len() == 1 {
+		b, err := EncodeWebPStatic(first)
+		if err != nil {
+			return 0, err
+		}
+		_, err = out.Write(b)
+		return uint32(len(b) - 8), err
+	}
+	width, height := first.Rect.Dx(), first.Rect.Dy()
+	if width < 1 || height < 1 || width > 1<<14 || height > 1<<14 {
+		return 0, errors.New("record: invalid WebP dimensions (maximum 16384 per side)")
+	}
+	fps := c.FPS
 	if fps <= 0 {
 		fps = 12
 	}
-	durMs := max(20, 1000/fps)
-	w := frames[0].Bounds().Dx()
-	h := frames[0].Bounds().Dy()
-
-	var body bytes.Buffer
-	body.WriteString("WEBP")
-
-	// VP8X chunk: flags (0x12 = alpha + animation), canvas width-1 (24-bit), canvas height-1 (24-bit)
-	var vp8x [10]byte
-	vp8x[0] = 0x02 | 0x10 // ANIM | ALPHA
-	putUint24LE(vp8x[4:7], uint32(w-1))
-	putUint24LE(vp8x[7:10], uint32(h-1))
-	writeRIFFChunk(&body, "VP8X", vp8x[:])
-
-	// ANIM chunk: bg color (BGRA=0) + loop count (0 = infinite)
-	var anim [6]byte
-	writeRIFFChunk(&body, "ANIM", anim[:])
-
-	for _, f := range frames {
-		if f == nil {
-			continue
+	w := streamWriter{w: out}
+	var header [44]byte
+	copy(header[:], "RIFF")
+	copy(header[8:], "WEBPVP8X")
+	header[16] = 10
+	header[20] = 0x12 // animation and alpha
+	putUint24LE(header[24:], uint32(width-1))
+	putUint24LE(header[27:], uint32(height-1))
+	copy(header[30:], "ANIM")
+	header[34] = 6
+	w.write(header[:])
+	var prev *image.RGBA
+	var encoded []byte
+	for i := range c.Len() {
+		if w.err != nil {
+			return 0, w.err
 		}
-		vp8l := encodeVP8LLossless(f)
-		var frameChunk bytes.Buffer
-		var hdr [16]byte
-		// X=0, Y=0
-		putUint24LE(hdr[6:9], uint32(w-1))
-		putUint24LE(hdr[9:12], uint32(h-1))
-		putUint24LE(hdr[12:15], uint32(durMs))
-		hdr[15] = 0x02 // do not blend (replace)
-		frameChunk.Write(hdr[:])
-		writeRIFFChunk(&frameChunk, "VP8L", vp8l)
-		writeRIFFChunk(&body, "ANMF", frameChunk.Bytes())
+		img := first
+		if c.repeated(i) {
+			img = prev
+		} else if i != 0 {
+			img, err = r.read(i)
+			if err != nil {
+				return 0, err
+			}
+		}
+		rect := changedRect(prev, img)
+		sub := img.SubImage(rect.Add(img.Rect.Min)).(*image.RGBA)
+		encoded = appendVP8L(encoded[:0], sub)
+		pad := len(encoded) & 1
+		size := 24 + len(encoded) + pad
+		if w.n+int64(size) > math.MaxUint32 {
+			return 0, errors.New("record: WebP exceeds the 4 GiB RIFF limit")
+		}
+		var hdr [32]byte
+		copy(hdr[:], "ANMF")
+		binary.LittleEndian.PutUint32(hdr[4:], uint32(size))
+		putUint24LE(hdr[8:], uint32(rect.Min.X/2))
+		putUint24LE(hdr[11:], uint32(rect.Min.Y/2))
+		putUint24LE(hdr[14:], uint32(rect.Dx()-1))
+		putUint24LE(hdr[17:], uint32(rect.Dy()-1))
+		putUint24LE(hdr[20:], uint32(max(20, 1000/fps)))
+		hdr[23] = 2 // source replaces destination, including transparent pixels
+		copy(hdr[24:], "VP8L")
+		binary.LittleEndian.PutUint32(hdr[28:], uint32(len(encoded)))
+		w.write(hdr[:])
+		w.write(encoded)
+		if pad != 0 {
+			w.write([]byte{0})
+		}
+		// The next decode can overwrite the previous frame, not this one.
+		if img != prev {
+			r.img, prev = prev, img
+		}
 	}
-
-	return wrapRIFF(body.Bytes()), nil
+	return uint32(w.n - 8), w.err
 }
 
-// encodeVP8LLossless writes a spec-compliant WebP VP8L lossless bitstream using
-// literal-only canonical Huffman codes (single-level 8-bit uniform code length = 8
-// for G/R/B/A channels, valid in every WebP decoder including Chrome, Edge, Windows Photos, and MyGo).
-func encodeVP8LLossless(img *image.RGBA) []byte {
-	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	var bw bitWriter
-
-	// Signature byte 0x2F
-	bw.writeBits(0x2F, 8)
-	// Width - 1 (14 bits), Height - 1 (14 bits), alpha_is_used=1 (1 bit), version=0 (3 bits)
-	bw.writeBits(uint32(w-1), 14)
-	bw.writeBits(uint32(h-1), 14)
-	bw.writeBits(1, 1)
-	bw.writeBits(0, 3)
-
-	// No transforms (0)
-	bw.writeBits(0, 1)
-	// No color cache (0)
-	bw.writeBits(0, 1)
-	// No meta-prefix codes (0)
-	bw.writeBits(0, 1)
-
-	// 5 prefix code groups: Green(280), Red(256), Blue(256), Alpha(256), Dist(40).
-	// For G, R, B, A we emit a standard canonical code with length=8 for symbols 0..255!
-	writeUniform256PrefixCode(&bw) // Green (0..255 length 8, 256..279 unused)
-	writeUniform256PrefixCode(&bw) // Red
-	writeUniform256PrefixCode(&bw) // Blue
-	writeUniform256PrefixCode(&bw) // Alpha
-	// Distance code: simple 1-symbol code (symbol 0)
-	bw.writeBits(1, 1) // is_simple = 1
-	bw.writeBits(0, 1) // num_symbols - 1 = 0
-	bw.writeBits(0, 1) // is_first_8bits = 0
-	bw.writeBits(0, 1) // symbol 0
-
-	// Pixel stream in G, R, B, A order, with 8-bit reversed canonical codes!
-	for y := 0; y < h; y++ {
-		row := y * img.Stride
-		for x := 0; x < w; x++ {
-			o := row + x*4
-			bw.writeBits(uint32(bitRev8[img.Pix[o+1]]), 8) // G
-			bw.writeBits(uint32(bitRev8[img.Pix[o+0]]), 8) // R
-			bw.writeBits(uint32(bitRev8[img.Pix[o+2]]), 8) // B
-			bw.writeBits(uint32(bitRev8[img.Pix[o+3]]), 8) // A
+// WebP frame offsets are stored in units of two pixels.
+func changedRect(prev, cur *image.RGBA) image.Rectangle {
+	w, h := cur.Rect.Dx(), cur.Rect.Dy()
+	if prev == nil {
+		return image.Rect(0, 0, w, h)
+	}
+	if prev == cur {
+		return image.Rect(0, 0, 1, 1)
+	}
+	left, right, top, bottom := w, 0, h, 0
+	for y := range h {
+		a, b := prev.Pix[y*prev.Stride:][:4*w], cur.Pix[y*cur.Stride:][:4*w]
+		if bytes.Equal(a, b) {
+			continue
+		}
+		top = min(top, y)
+		bottom = y + 1
+		for x := 0; x < left; x++ {
+			if binary.LittleEndian.Uint32(a[x*4:]) != binary.LittleEndian.Uint32(b[x*4:]) {
+				left = x
+				break
+			}
+		}
+		for x := w - 1; x >= right; x-- {
+			if binary.LittleEndian.Uint32(a[x*4:]) != binary.LittleEndian.Uint32(b[x*4:]) {
+				right = x + 1
+				break
+			}
 		}
 	}
+	if bottom == 0 {
+		return image.Rect(0, 0, 1, 1)
+	}
+	return image.Rect(left&^1, top&^1, right, bottom)
+}
 
+func appendVP8L(dst []byte, img *image.RGBA) []byte {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	opaque := img.Opaque()
+	channels := 4
+	if opaque {
+		channels = 3
+	}
+	bw := bitWriter{buf: slices.Grow(dst, 128+w*h*channels)}
+	bw.writeBits(0x2f, 8)
+	bw.writeBits(uint32(w-1), 14)
+	bw.writeBits(uint32(h-1), 14)
+	if opaque {
+		bw.writeBits(0, 1)
+	} else {
+		bw.writeBits(1, 1)
+	}
+	bw.writeBits(0, 6) // version, transforms, cache, meta-prefix
+	for range channels {
+		writeUniform256PrefixCode(&bw)
+	}
+	if opaque {
+		bw.writeBits(5, 3) // single 8-bit symbol for alpha
+		bw.writeBits(255, 8)
+	}
+	bw.writeBits(1, 4) // distance code: single zero
+	for y := range h {
+		line := img.Pix[y*img.Stride:][:w*4]
+		for x := 0; x < len(line); x += 4 {
+			red, green, blue, alpha := line[x], line[x+1], line[x+2], line[x+3]
+			if alpha != 255 && alpha != 0 {
+				// RGBA is premultiplied. VP8L stores straight color channels.
+				red = uint8((uint32(red) * 0x101 * 0xff / uint32(alpha)) >> 8)
+				green = uint8((uint32(green) * 0x101 * 0xff / uint32(alpha)) >> 8)
+				blue = uint8((uint32(blue) * 0x101 * 0xff / uint32(alpha)) >> 8)
+			}
+			rgb := uint32(bitRev8[green]) | uint32(bitRev8[red])<<8 | uint32(bitRev8[blue])<<16
+			if opaque {
+				bw.writeBits(rgb, 24)
+			} else {
+				bw.writeBits(rgb|uint32(bitRev8[alpha])<<24, 32)
+			}
+		}
+	}
 	return bw.bytes()
 }
 
@@ -128,17 +223,19 @@ func writeUniform256PrefixCode(bw *bitWriter) {
 	for _, l := range lens {
 		bw.writeBits(l, 3)
 	}
-	// use_max_symbol = 1 -> max_symbol = 256 (write len_nbits=(8-2)/2=3 in 3 bits, then 254 in 8 bits => 254+2=256)
+	// max_symbol counts encoded length instructions, not expanded symbols.
+	const repeats = 42
+	const instructions = 1 + repeats + 1
 	bw.writeBits(1, 1)
 	bw.writeBits(3, 3)
-	bw.writeBits(254, 8)
+	bw.writeBits(instructions-2, 8)
 
 	// In canonical Huffman with two symbols of length 1:
 	// sym 8 gets code 0 (1 bit), sym 16 (repeat prev 3..6 times) gets code 1 (1 bit).
 	// Emit sym 8 once, then repeat 255 times using sym 16:
 	// 42 * 6 = 252, plus 1 * 3 = 3 => 1 + 252 + 3 = 256 symbols!
 	bw.writeBits(0, 1) // symbol 0 -> length 8
-	for i := 0; i < 42; i++ {
+	for i := 0; i < repeats; i++ {
 		bw.writeBits(1, 1) // sym 16
 		bw.writeBits(3, 2) // 3+3 = 6 repeats
 	}
@@ -189,25 +286,4 @@ func putUint24LE(dst []byte, v uint32) {
 	dst[0] = byte(v)
 	dst[1] = byte(v >> 8)
 	dst[2] = byte(v >> 16)
-}
-
-func writeRIFFChunk(w *bytes.Buffer, fourCC string, payload []byte) {
-	w.WriteString(fourCC)
-	var sz [4]byte
-	binary.LittleEndian.PutUint32(sz[:], uint32(len(payload)))
-	w.Write(sz[:])
-	w.Write(payload)
-	if len(payload)%2 == 1 {
-		w.WriteByte(0)
-	}
-}
-
-func wrapRIFF(body []byte) []byte {
-	var out bytes.Buffer
-	out.WriteString("RIFF")
-	var sz [4]byte
-	binary.LittleEndian.PutUint32(sz[:], uint32(len(body)))
-	out.Write(sz[:])
-	out.Write(body)
-	return out.Bytes()
 }

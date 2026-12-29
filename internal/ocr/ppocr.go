@@ -6,7 +6,6 @@ import (
 	"image"
 	"math"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -116,14 +115,21 @@ func (e *PPOCREngine) ensureLoadedLocked() error {
 
 func (e *PPOCREngine) bumpIdleTimerLocked() {
 	if e.idleTimer != nil {
-		e.idleTimer.Reset(sessionIdleTTL)
-		return
+		e.idleTimer.Stop()
 	}
-	e.idleTimer = time.AfterFunc(sessionIdleTTL, func() {
-		e.Release()
-		runtime.GC()
+	var timer *time.Timer
+	timer = time.AfterFunc(sessionIdleTTL, func() {
+		e.mu.Lock()
+		// A previous timer may have fired while recognition held the lock.
+		if e.idleTimer != timer {
+			e.mu.Unlock()
+			return
+		}
+		e.releaseLocked()
+		e.mu.Unlock()
 		debug.FreeOSMemory()
 	})
+	e.idleTimer = timer
 }
 
 // Recognize runs PP-OCRv6 DBNet text detection + batched CTC recognition on img.
@@ -138,7 +144,7 @@ func (e *PPOCREngine) Recognize(img *image.RGBA) (winapi.OCRResult, error) {
 	if err := e.ensureLoadedLocked(); err != nil {
 		return winapi.OCRResult{}, err
 	}
-	e.bumpIdleTimerLocked()
+	defer e.bumpIdleTimerLocked()
 
 	const pad = 16
 	padded := padImageBorder(img, pad)

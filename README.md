@@ -39,7 +39,7 @@
 
 ## 数据目录与日志
 
-PinPix 优先将配置、截图、离线 OCR 模型与日志保存在程序同级的 `data\` 目录中（目录不可写时自动回退至 `%AppData%\PinPix`，亦可通过 `PINPIX_DATA_DIR` 环境变量指定）。详细路径结构与日志轮转策略见 [docs/storage-and-logging.md](docs/storage-and-logging.md)。
+PinPix 优先将配置、截图、离线 OCR 模型与日志保存在程序同级的 `data\` 目录中（目录不可写时自动回退至 `%AppData%\PinPix`，亦可通过 `PINPIX_DATA_DIR` 环境变量指定）。录屏和贴图恢复数据超出内存预算时会使用 `data\temp` 下的临时文件。详见[数据存储、临时空间与日志](docs/storage-and-logging.md)。
 
 ## 本地开发与构建
 

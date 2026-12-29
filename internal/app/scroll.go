@@ -75,7 +75,8 @@ func (a *App) StartScrollSession(physRect image.Rectangle, scale float64) {
 	}
 
 	// Capture initial frame & hand focus back to target window underneath
-	if first, err := grab.GrabInto(nil); err == nil {
+	first, err := grab.GrabInto(nil)
+	if err == nil {
 		s.stitcher.AddFrame(first)
 		s.previewBmp = ui.NewBitmap(makeThumbnail(first, 220, 420))
 	}
@@ -89,7 +90,7 @@ func (a *App) StartScrollSession(physRect image.Rectangle, scale float64) {
 		a.mu.Unlock()
 		s.openHUDWindows()
 	})
-	go s.pollLoop()
+	go s.pollLoop(first)
 }
 
 func (s *scrollSession) openHUDWindows() {
@@ -318,7 +319,9 @@ func (s *scrollSession) renderBar(c *ui.Context) {
 }
 
 func (s *scrollSession) refreshPreviewLocked() {
-	res := s.stitcher.Result()
+	// View borrows the canvas only while we hold s.mu. The thumbnail owns
+	// independent pixels and is safe to show during the next append.
+	res := s.stitcher.View()
 	if res == nil {
 		return
 	}
@@ -329,11 +332,10 @@ func (s *scrollSession) refreshPreviewLocked() {
 	}
 }
 
-func (s *scrollSession) pollLoop() {
+func (s *scrollSession) pollLoop(scratch *image.RGBA) {
 	ticker := time.NewTicker(140 * time.Millisecond)
 	defer ticker.Stop()
 
-	var scratch *image.RGBA
 	cx := s.region.Min.X + s.region.Dx()/2
 	cy := s.region.Min.Y + s.region.Dy()/2
 	stalled := 0
@@ -348,21 +350,34 @@ func (s *scrollSession) pollLoop() {
 				return
 			}
 			s.mu.Lock()
+			if s.closed {
+				s.mu.Unlock()
+				return
+			}
 			auto := s.autoScroll
 			horiz := s.dir == stitch.Horizontal
 			s.mu.Unlock()
 
 			if auto {
 				winapi.ScrollWindowAt(cx, cy, -winapi.WheelDelta*3, horiz, stalled >= 2)
-				time.Sleep(60 * time.Millisecond)
+				select {
+				case <-s.stopCh:
+					return
+				case <-time.After(60 * time.Millisecond):
+				}
+			}
+			// Never release the DIB while GrabInto is reading its pixels.
+			s.mu.Lock()
+			if s.closed {
+				s.mu.Unlock()
+				return
 			}
 			img, err := s.grabber.GrabInto(scratch)
 			if err != nil {
+				s.mu.Unlock()
 				continue
 			}
 			scratch = img
-
-			s.mu.Lock()
 			r := s.stitcher.AddFrame(img)
 			if r.Appended || r.AutoCropped {
 				stalled = 0
@@ -383,6 +398,10 @@ func (s *scrollSession) pollLoop() {
 
 func (s *scrollSession) finish(asPin bool) {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
 	final := s.stitcher.Result()
 	s.mu.Unlock()
 	s.close()
@@ -390,8 +409,8 @@ func (s *scrollSession) finish(asPin bool) {
 		return
 	}
 	if asPin {
-		s.app.RecordHistory(final, "长截图")
-		s.app.OpenImagePin(final, 140, 80)
+		id := s.app.recordCapture(final, "长截图")
+		s.app.openOwnedImagePin(final, 140, 80, id)
 		return
 	}
 	s.app.CopyImageToClipboard(final, fmt.Sprintf("长截图 %d×%d", final.Bounds().Dx(), final.Bounds().Dy()))
@@ -405,6 +424,8 @@ func (s *scrollSession) close() {
 	}
 	s.closed = true
 	close(s.stopCh)
+	s.stitcher = nil
+	s.previewBmp = nil
 	s.mu.Unlock()
 
 	s.grabber.Close()
@@ -419,6 +440,5 @@ func (s *scrollSession) close() {
 			w.Close()
 		}
 	}
-	s.previewBmp = nil
 	s.app.scheduleMemoryTrim()
 }

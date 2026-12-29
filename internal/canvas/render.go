@@ -429,44 +429,66 @@ func applyBoxBlur(img *image.RGBA, r image.Rectangle, radius int) {
 	if radius > 24 {
 		radius = 24
 	}
-	tmp := CropRGBA(img, r)
+	// Both passes use the same edge replication and integer rounding as
+	// the direct box filter. Keep only the horizontal rows in the window.
 	w, h := r.Dx(), r.Dy()
-	// Horizontal pass
-	hpass := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			var sr, sg, sb, n int
-			for k := -radius; k <= radius; k++ {
-				xx := min(w-1, max(0, x+k))
-				off := y*tmp.Stride + xx*4
-				sr += int(tmp.Pix[off+0])
-				sg += int(tmp.Pix[off+1])
-				sb += int(tmp.Pix[off+2])
-				n++
-			}
-			do := y*hpass.Stride + x*4
-			hpass.Pix[do+0] = uint8(sr / n)
-			hpass.Pix[do+1] = uint8(sg / n)
-			hpass.Pix[do+2] = uint8(sb / n)
-			hpass.Pix[do+3] = 255
+	window := 2*radius + 1
+	width := 3 * w
+	height := min(h, window)
+	buf := make([]byte, width*height)
+	sums := make([]int, width)
+	row := func(y int) []byte {
+		start := (y % height) * width
+		return buf[start : start+width]
+	}
+	pix := img.Pix[img.PixOffset(r.Min.X, r.Min.Y):]
+	horizontal := func(y int) {
+		src := pix[y*img.Stride:][:w*4]
+		dst := row(y)
+		var red, green, blue int
+		for k := -radius; k <= radius; k++ {
+			i := min(w-1, max(0, k)) * 4
+			red += int(src[i])
+			green += int(src[i+1])
+			blue += int(src[i+2])
+		}
+		for x := range w {
+			i := x * 3
+			dst[i], dst[i+1], dst[i+2] = byte(red/window), byte(green/window), byte(blue/window)
+			out, in := max(0, x-radius)*4, min(w-1, x+radius+1)*4
+			red += int(src[in]) - int(src[out])
+			green += int(src[in+1]) - int(src[out+1])
+			blue += int(src[in+2]) - int(src[out+2])
 		}
 	}
-	// Vertical pass
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			var sr, sg, sb, n int
-			for k := -radius; k <= radius; k++ {
-				yy := min(h-1, max(0, y+k))
-				off := yy*hpass.Stride + x*4
-				sr += int(hpass.Pix[off+0])
-				sg += int(hpass.Pix[off+1])
-				sb += int(hpass.Pix[off+2])
-				n++
-			}
-			do := (r.Min.Y+y-img.Bounds().Min.Y)*img.Stride + (r.Min.X+x-img.Bounds().Min.X)*4
-			img.Pix[do+0] = uint8(sr / n)
-			img.Pix[do+1] = uint8(sg / n)
-			img.Pix[do+2] = uint8(sb / n)
+	for y := 0; y <= min(h-1, radius); y++ {
+		horizontal(y)
+	}
+	for k := -radius; k <= radius; k++ {
+		initial := row(min(h-1, max(0, k)))
+		for i, v := range initial {
+			sums[i] += int(v)
+		}
+	}
+	for y := range h {
+		dst := pix[y*img.Stride:][:w*4]
+		for x := range w {
+			i, j := x*3, x*4
+			dst[j], dst[j+1], dst[j+2] = byte(sums[i]/window), byte(sums[i+1]/window), byte(sums[i+2]/window)
+		}
+		if y == h-1 {
+			break
+		}
+		// Subtract before overwriting the oldest ring slot.
+		for i, v := range row(max(0, y-radius)) {
+			sums[i] -= int(v)
+		}
+		in := y + radius + 1
+		if in < h {
+			horizontal(in)
+		}
+		for i, v := range row(min(h-1, in)) {
+			sums[i] += int(v)
 		}
 	}
 }
@@ -508,15 +530,21 @@ func applySmartErase(img *image.RGBA, a Annotation) {
 		}
 	}
 
-	// Collect average border ring color for initial fill, then run harmonic diffusion.
+	// Reserve only the span touched on each row and its four-neighbor
+	// border. A diagonal stroke can otherwise require three full-size grids.
+	type span struct{ left, right, offset int }
+	rows := make([]span, h)
 	var sr, sg, sb, sn int
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		rows[y].left = w
+		for x := range w {
 			if mask[y*w+x] {
+				rows[y].left = min(rows[y].left, x)
+				rows[y].right = x + 1
 				continue
 			}
-			off := (b.Min.Y+y-img.Bounds().Min.Y)*img.Stride + (b.Min.X+x-img.Bounds().Min.X)*4
-			sr += int(img.Pix[off+0])
+			off := img.PixOffset(b.Min.X+x, b.Min.Y+y)
+			sr += int(img.Pix[off])
 			sg += int(img.Pix[off+1])
 			sb += int(img.Pix[off+2])
 			sn++
@@ -525,50 +553,61 @@ func applySmartErase(img *image.RGBA, a Annotation) {
 	if sn == 0 {
 		return
 	}
-	fr, fg, fb := float64(sr)/float64(sn), float64(sg)/float64(sn), float64(sb)/float64(sn)
-
-	gridR := make([]float64, w*h)
-	gridG := make([]float64, w*h)
-	gridB := make([]float64, w*h)
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			idx := y*w + x
-			if mask[idx] {
-				gridR[idx], gridG[idx], gridB[idx] = fr, fg, fb
-			} else {
-				off := (b.Min.Y+y-img.Bounds().Min.Y)*img.Stride + (b.Min.X+x-img.Bounds().Min.X)*4
-				gridR[idx] = float64(img.Pix[off+0])
-				gridG[idx] = float64(img.Pix[off+1])
-				gridB[idx] = float64(img.Pix[off+2])
-			}
-		}
+	type rgb [3]float64
+	fill := rgb{float64(sr) / float64(sn), float64(sg) / float64(sn), float64(sb) / float64(sn)}
+	cells := 0
+	for y := range rows {
+		above, cur, below := rows[max(0, y-1)], rows[y], rows[min(h-1, y+1)]
+		left := max(0, min(cur.left-1, above.left, below.left))
+		right := min(w, max(cur.right+1, above.right, below.right))
+		rows[y].offset = cells - left
+		cells += max(0, right-left)
 	}
-
-	// 18 iterations of Laplace membrane diffusion smoothly reconstructs gradients & solid backgrounds.
-	for iter := 0; iter < 18; iter++ {
-		for y := 1; y < h-1; y++ {
-			for x := 1; x < w-1; x++ {
-				idx := y*w + x
-				if !mask[idx] {
-					continue
-				}
-				gridR[idx] = 0.25 * (gridR[idx-1] + gridR[idx+1] + gridR[idx-w] + gridR[idx+w])
-				gridG[idx] = 0.25 * (gridG[idx-1] + gridG[idx+1] + gridG[idx-w] + gridG[idx+w])
-				gridB[idx] = 0.25 * (gridB[idx-1] + gridB[idx+1] + gridB[idx-w] + gridB[idx+w])
-			}
-		}
-	}
-
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			idx := y*w + x
-			if !mask[idx] {
+	grid := make([]rgb, cells)
+	// Seed each masked pixel and the unmasked neighbors used by diffusion.
+	// Each grid position is independent of the source until the final pass.
+	for y, r := range rows {
+		for x := r.left; x < r.right; x++ {
+			if !mask[y*w+x] {
 				continue
 			}
-			off := (b.Min.Y+y-img.Bounds().Min.Y)*img.Stride + (b.Min.X+x-img.Bounds().Min.X)*4
-			img.Pix[off+0] = uint8(math.Max(0, math.Min(255, gridR[idx]+0.5)))
-			img.Pix[off+1] = uint8(math.Max(0, math.Min(255, gridG[idx]+0.5)))
-			img.Pix[off+2] = uint8(math.Max(0, math.Min(255, gridB[idx]+0.5)))
+			grid[r.offset+x] = fill
+			for _, d := range [...]image.Point{{X: -1}, {X: 1}, {Y: -1}, {Y: 1}} {
+				nx, ny := x+d.X, y+d.Y
+				if nx < 0 || nx >= w || ny < 0 || ny >= h || mask[ny*w+nx] {
+					continue
+				}
+				off := img.PixOffset(b.Min.X+nx, b.Min.Y+ny)
+				grid[rows[ny].offset+nx] = rgb{float64(img.Pix[off]), float64(img.Pix[off+1]), float64(img.Pix[off+2])}
+			}
+		}
+	}
+
+	// Preserve the original 18 in-place passes and order of evaluation.
+	for range 18 {
+		for y := 1; y < h-1; y++ {
+			r := rows[y]
+			for x := max(1, r.left); x < min(w-1, r.right); x++ {
+				if !mask[y*w+x] {
+					continue
+				}
+				i := r.offset + x
+				up, down := rows[y-1].offset+x, rows[y+1].offset+x
+				for ch := range 3 {
+					grid[i][ch] = 0.25 * (grid[i-1][ch] + grid[i+1][ch] + grid[up][ch] + grid[down][ch])
+				}
+			}
+		}
+	}
+	for y, r := range rows {
+		for x := r.left; x < r.right; x++ {
+			if !mask[y*w+x] {
+				continue
+			}
+			off := img.PixOffset(b.Min.X+x, b.Min.Y+y)
+			for ch, v := range grid[r.offset+x] {
+				img.Pix[off+ch] = uint8(math.Max(0, math.Min(255, v+0.5)))
+			}
 		}
 	}
 }

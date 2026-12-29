@@ -1,14 +1,14 @@
 package app
 
 import (
-	"bytes"
 	"fmt"
 	"image"
 	"image/color"
-	"image/png"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,11 +54,12 @@ type TextMark struct {
 // rotation, flip, opacity, grayscale, click-through, thumbnail collapse,
 // direct OCR text selection/marking, and in-pin annotation.
 type PinWindow struct {
-	app  *App
-	kind PinKind
-	win  *mygo.Window
-	img  *image.RGBA
-	bmp  *ui.Bitmap
+	app       *App
+	kind      PinKind
+	win       *mygo.Window
+	img       *image.RGBA // immutable, shared with the unmodified bitmap and OCR
+	bmp       *ui.Bitmap
+	historyID int
 
 	textContent string
 	colorValue  color.RGBA
@@ -80,6 +81,7 @@ type PinWindow struct {
 	// Direct OCR text selection on pinned images (always active by default)
 	ocrReady            bool
 	ocrLoading          bool
+	ocrCancel           chan struct{}
 	ocrWords            []winapi.OCRWord
 	selDragging         bool
 	textHovered         bool
@@ -110,10 +112,16 @@ func (a *App) OpenImagePin(img *image.RGBA, x, y int) *PinWindow {
 	if img == nil || img.Bounds().Empty() {
 		return nil
 	}
+	return a.openOwnedImagePin(canvas.CloneRGBA(img), x, y, 0)
+}
+
+// openOwnedImagePin takes ownership of a detached, zero-origin image.
+func (a *App) openOwnedImagePin(img *image.RGBA, x, y, historyID int) *PinWindow {
 	p := &PinWindow{
 		app:          a,
 		kind:         PinKindImage,
-		img:          canvas.CloneRGBA(img),
+		img:          img,
+		historyID:    historyID,
 		bmp:          ui.NewBitmap(img),
 		baseW:        img.Bounds().Dx(),
 		baseH:        img.Bounds().Dy(),
@@ -200,19 +208,26 @@ func (p *PinWindow) createWindow(x, y, w, h int) {
 		p.win = win
 		win.OnClosed(func() {
 			p.closeSelectionBar()
-			p.snapshotToClosed()
+			if p.ocrCancel != nil {
+				close(p.ocrCancel)
+				p.ocrCancel = nil
+			}
 			p.app.mu.Lock()
+			quitting := p.app.quitting
 			var menuWin *mygo.Window
 			if p.app.pinMenuOwner == p {
 				menuWin = p.app.pinMenuWin
 			}
 			for i, item := range p.app.pins {
 				if item == p {
-					p.app.pins = append(p.app.pins[:i], p.app.pins[i+1:]...)
+					p.app.pins = slices.Delete(p.app.pins, i, i+1)
 					break
 				}
 			}
 			p.app.mu.Unlock()
+			if !quitting {
+				p.snapshotToClosed()
+			}
 			if menuWin != nil {
 				p.app.closePinContextMenu(menuWin)
 			}
@@ -260,6 +275,7 @@ func (p *PinWindow) snapshotToClosed() {
 	}
 	snap := ClosedPinSnapshot{
 		Kind:      p.kind,
+		historyID: p.historyID,
 		Text:      p.textContent,
 		ColorHex:  canvas.FormatColor(p.colorValue, canvas.ColorHEX),
 		FilePath:  p.filePath,
@@ -272,9 +288,24 @@ func (p *PinWindow) snapshotToClosed() {
 		Grayscale: p.grayscale,
 	}
 	if p.img != nil {
-		var buf bytes.Buffer
-		_ = png.Encode(&buf, p.img)
-		snap.PNG = buf.Bytes()
+		if p.historyID != 0 {
+			p.app.mu.Lock()
+			for _, item := range p.app.history {
+				if item.ID == p.historyID {
+					snap.PNG = item.PNG
+					break
+				}
+			}
+			p.app.mu.Unlock()
+		}
+		if snap.PNG == nil {
+			raw, err := encodeCapturePNG(p.img)
+			if err != nil {
+				slog.Warn("cannot encode restore snapshot", "error", err)
+				return
+			}
+			snap.PNG = compactPNG(raw)
+		}
 	}
 	p.app.pushClosedPin(snap)
 }
@@ -327,7 +358,10 @@ func (p *PinWindow) rebuildBitmap() {
 	if p.img == nil {
 		return
 	}
-	src := canvas.RenderFinal(p.img, p.anns, canvas.ExportStyle{})
+	src := p.img
+	if len(p.anns) > 0 || p.grayscale || p.flipH {
+		src = canvas.RenderFinal(p.img, p.anns, canvas.ExportStyle{})
+	}
 	if p.grayscale {
 		for i := 0; i < len(src.Pix); i += 4 {
 			l := uint8(0.299*float64(src.Pix[i]) + 0.587*float64(src.Pix[i+1]) + 0.114*float64(src.Pix[i+2]))
@@ -355,15 +389,34 @@ func (p *PinWindow) rebuildBitmap() {
 	}
 }
 
+// Only background pin recognition is limited. Explicit OCR requests can start
+// immediately even while a batch of new pins is waiting.
+var pinOCRSlots = make(chan struct{}, 2)
+
 func (p *PinWindow) ensureOCR(reportError bool) {
 	if p.ocrReady || p.ocrLoading || p.img == nil {
 		return
 	}
 	p.ocrLoading = true
-	imgCopy := canvas.CloneRGBA(p.img)
+	img := p.img
+	cancel := make(chan struct{})
+	p.ocrCancel = cancel
 	go func() {
-		res, err := p.app.RecognizeImage(imgCopy)
+		select {
+		case <-cancel:
+			return
+		case pinOCRSlots <- struct{}{}:
+		}
+		select {
+		case <-cancel:
+			<-pinOCRSlots
+			return
+		default:
+		}
+		res, err := p.app.RecognizeImage(img)
+		<-pinOCRSlots
 		mygo.RunOnMain(func() {
+			p.ocrCancel = nil
 			p.ocrLoading = false
 			if p.img == nil || p.win == nil || p.win.IsDestroyed() {
 				return
@@ -1187,7 +1240,10 @@ func (p *PinWindow) addMarkToSelection(st TextMarkStyle) {
 
 func (p *PinWindow) copyWholeImage() {
 	if p.img != nil {
-		final := canvas.RenderFinal(p.img, p.anns, canvas.ExportStyle{})
+		final := p.img
+		if len(p.anns) > 0 {
+			final = canvas.RenderFinal(p.img, p.anns, canvas.ExportStyle{})
+		}
 		p.app.CopyImageToClipboardOnly(final)
 	}
 }

@@ -25,7 +25,6 @@ type recordSession struct {
 	showInputs bool
 	frameWin   *mygo.Window
 	barWin     *mygo.Window
-	stopTick   chan struct{}
 }
 
 // StartRecordSession begins recording physRect with a minimal live HUD and post-record trimmer.
@@ -58,7 +57,6 @@ func (a *App) StartRecordSession(physRect image.Rectangle, scale float64) {
 		scale:      scale,
 		rec:        rec,
 		showInputs: a.settings.RecordInputs,
-		stopTick:   make(chan struct{}),
 	}
 
 	mygo.RunOnMain(func() {
@@ -73,7 +71,8 @@ func (a *App) StartRecordSession(physRect image.Rectangle, scale float64) {
 		defer tk.Stop()
 		for {
 			select {
-			case <-rs.stopTick:
+			case <-rec.Done():
+				mygo.RunOnMain(rs.stopAndOpenTrimmer)
 				return
 			case <-tk.C:
 				if rs.barWin != nil && !rs.barWin.IsDestroyed() {
@@ -203,21 +202,29 @@ func (rs *recordSession) openHUD() {
 }
 
 func (rs *recordSession) stopAndOpenTrimmer() {
-	close(rs.stopTick)
+	// The stop button and automatic completion may be delivered together.
+	rs.app.mu.Lock()
+	if rs.app.activeRecord != rs {
+		rs.app.mu.Unlock()
+		return
+	}
+	rs.app.activeRecord = nil
+	rs.app.mu.Unlock()
 	for _, w := range []*mygo.Window{rs.frameWin, rs.barWin} {
 		if w != nil && !w.IsDestroyed() {
 			w.Close()
 		}
 	}
-	rs.app.mu.Lock()
-	if rs.app.activeRecord == rs {
-		rs.app.activeRecord = nil
-	}
-	rs.app.mu.Unlock()
-
 	clip := rs.rec.Stop()
-	if clip == nil || len(clip.Frames) == 0 {
-		rs.app.ShowToast(rs.app.T("toast.no_recorded_frame"))
+	if err := rs.rec.Err(); err != nil {
+		slog.Error("recording stopped", "error", err)
+		rs.app.ShowToast(rs.app.T("record.storage"))
+	}
+	if clip.Len() == 0 {
+		clip.Close()
+		if rs.rec.Err() == nil {
+			rs.app.ShowToast(rs.app.T("toast.no_recorded_frame"))
+		}
 		return
 	}
 	rs.app.OpenRecordTrimWindow(clip)
@@ -225,19 +232,34 @@ func (rs *recordSession) stopAndOpenTrimmer() {
 
 // OpenRecordTrimWindow opens PinPix's post-recording clip trimmer & multi-format exporter.
 func (a *App) OpenRecordTrimWindow(clip *record.Clip) {
-	if clip == nil || len(clip.Frames) == 0 {
+	if clip.Len() == 0 {
+		clip.Close()
 		return
 	}
 	startIdx := 0
-	endIdx := len(clip.Frames) - 1
-	previewIdx := 0
+	lastIdx := clip.Len() - 1
+	endIdx := lastIdx
+	previewIdx := -1
 	fmtIdx := 0 // 0=GIF, 1=MP4, 2=WebP, 3=APNG
 	exporting := false
 	statusMsg := ""
-	previewBmp := ui.NewBitmap(clip.Frames[0])
+	var previewBmp *ui.Bitmap
 
 	mygo.RunOnMain(func() {
 		var win *mygo.Window
+		// Only keep the latest slider position while a seek is in flight.
+		seeks := make(chan int, 1)
+		seek := func(i int) {
+			if i == previewIdx {
+				return
+			}
+			previewIdx = i
+			select {
+			case <-seeks:
+			default:
+			}
+			seeks <- i
+		}
 		win = mygo.NewWindow(mygo.WindowOptions{
 			Title:     "PinPix · " + a.T("record.trim_title"),
 			Width:     620,
@@ -249,7 +271,7 @@ func (a *App) OpenRecordTrimWindow(clip *record.Clip) {
 				tk := a.Tokens()
 				c.SetTheme(tk.MyGoTheme())
 
-				maxIdx := max(1, len(clip.Frames)-1)
+				maxIdx := max(1, lastIdx)
 				ui.Column(c).Size(c.Size()).Background(tk.Bg).Padding(20).Gap(14).Children(func() {
 					trimmedCount := max(1, endIdx-startIdx+1)
 					dur := float64(trimmedCount) / float64(max(1, clip.FPS))
@@ -280,17 +302,15 @@ func (a *App) OpenRecordTrimWindow(clip *record.Clip) {
 								Width(76).Font(theme.FontMono).FontSize(11.5).TextColor(tk.TextSecondary)
 							if ui.Slider(c, &sv, 0, float64(maxIdx)).Grow(1).Changed() {
 								startIdx = min(endIdx, int(sv+0.5))
-								previewIdx = startIdx
-								previewBmp = ui.NewBitmap(clip.Frames[previewIdx])
+								seek(startIdx)
 							}
 						})
 						ui.Row(c).AlignItems(ui.Center).Gap(12).WidthPercent(100).Padding(10, 14).Children(func() {
 							ui.Textf(c, "%s #%d", a.T("record.end_frame"), endIdx+1).
 								Width(76).Font(theme.FontMono).FontSize(11.5).TextColor(tk.TextSecondary)
 							if ui.Slider(c, &ev, 0, float64(maxIdx)).Grow(1).Changed() {
-								endIdx = max(startIdx, int(ev+0.5))
-								previewIdx = endIdx
-								previewBmp = ui.NewBitmap(clip.Frames[previewIdx])
+								endIdx = min(lastIdx, max(startIdx, int(ev+0.5)))
+								seek(endIdx)
 							}
 						})
 					})
@@ -308,17 +328,19 @@ func (a *App) OpenRecordTrimWindow(clip *record.Clip) {
 								formats := []record.Format{record.FormatGIF, record.FormatMP4, record.FormatWebP, record.FormatAPNG}
 								chosenFmt := formats[fmtIdx]
 								trimmed := clip.Trim(startIdx, endIdx)
+								dir, title := a.settings.SaveDir, a.T("record.save_title")
 								exporting = true
 								statusMsg = a.T("record.exporting")
 								go func() {
+									defer trimmed.Close()
 									defName := fmt.Sprintf("PinPix_%s.%s", time.Now().Format("20060102_150405"), string(chosenFmt))
 									defPath := defName
-									if a.settings.SaveDir != "" {
-										_ = os.MkdirAll(a.settings.SaveDir, 0o755)
-										defPath = filepath.Join(a.settings.SaveDir, defName)
+									if dir != "" {
+										_ = os.MkdirAll(dir, 0o755)
+										defPath = filepath.Join(dir, defName)
 									}
 									outPath, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-										Title:       a.T("record.save_title"),
+										Title:       title,
 										DefaultPath: defPath,
 										Filters: []mygo.FileFilter{
 											{Name: string(chosenFmt), Extensions: []string{string(chosenFmt)}},
@@ -326,6 +348,9 @@ func (a *App) OpenRecordTrimWindow(clip *record.Clip) {
 									})
 									if err != nil || outPath == "" {
 										mygo.RunOnMain(func() {
+											if win.IsDestroyed() {
+												return
+											}
 											exporting = false
 											statusMsg = ""
 											win.Invalidate()
@@ -340,11 +365,15 @@ func (a *App) OpenRecordTrimWindow(clip *record.Clip) {
 										exporting = false
 										if encErr != nil {
 											statusMsg = a.T("toast.export_failed", encErr.Error())
+											if !win.IsDestroyed() {
+												win.Invalidate()
+											}
 										} else {
 											a.ShowFileSavedToast(a.T("toast.exported_file", filepath.Base(outPath)), outPath)
-											win.Close()
+											if !win.IsDestroyed() {
+												win.Close()
+											}
 										}
-										win.Invalidate()
 									})
 								}()
 							}
@@ -353,8 +382,36 @@ func (a *App) OpenRecordTrimWindow(clip *record.Clip) {
 				})
 			}),
 		})
+		preview := clip.Trim(0, lastIdx)
+		go func() {
+			defer preview.Close()
+			read := preview.NewPreviewReader()
+			var shown, spare *image.RGBA
+			for idx := range seeks {
+				img, err := read(idx, spare)
+				mygo.RunOnMain(func() {
+					if win.IsDestroyed() || previewIdx != idx {
+						spare = img
+						return
+					}
+					if err != nil {
+						statusMsg = a.T("record.storage")
+					} else {
+						if previewBmp == nil {
+							previewBmp = ui.NewBitmap(img)
+						} else {
+							previewBmp.Update(img)
+						}
+						spare, shown = shown, img
+					}
+					win.Invalidate()
+				})
+			}
+		}()
+		seek(0)
 		win.OnClosed(func() {
-			clip.Frames = nil
+			close(seeks)
+			clip.Close()
 			previewBmp = nil
 			a.scheduleMemoryTrim()
 		})

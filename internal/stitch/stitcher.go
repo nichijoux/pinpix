@@ -1,6 +1,7 @@
 package stitch
 
 import (
+	"bytes"
 	"image"
 	"image/draw"
 	"math"
@@ -16,11 +17,11 @@ const (
 
 // StitchResult summarizes what happened when a new frame was fed into the stitcher.
 type StitchResult struct {
-	Appended   bool
+	Appended    bool
 	AutoCropped bool
-	DeltaPx    int
-	TotalW     int
-	TotalH     int
+	DeltaPx     int
+	TotalW      int
+	TotalH      int
 }
 
 // Stitcher incrementally merges scrolling screenshots while stripping sticky
@@ -75,32 +76,78 @@ func (s *Stitcher) AddFrame(frame *image.RGBA) StitchResult {
 		return StitchResult{}
 	}
 	w, h := frame.Bounds().Dx(), frame.Bounds().Dy()
-	clean := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.Draw(clean, clean.Bounds(), frame, frame.Bounds().Min, draw.Src)
-
 	if s.canvas == nil {
-		s.canvas = clean
-		s.prevFrame = clean
+		s.canvas = image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.Draw(s.canvas, s.canvas.Rect, frame, frame.Rect.Min, draw.Src)
+		s.prevFrame = s.canvas
 		s.frameCount = 1
 		return StitchResult{Appended: true, TotalW: w, TotalH: h}
 	}
 
-	if s.dir == Horizontal {
-		return s.addHorizontal(clean)
+	// Treat a subimage as a zero-based view. The caller may overwrite its
+	// buffer after AddFrame returns, so only accepted frames are saved.
+	if frame.Rect.Size() != s.prevFrame.Rect.Size() || samePixels(s.prevFrame, frame) {
+		return StitchResult{TotalW: s.canvas.Rect.Dx(), TotalH: s.canvas.Rect.Dy()}
 	}
-	return s.addVertical(clean)
+	cur := *frame
+	cur.Rect = image.Rect(0, 0, w, h)
+	if s.dir == Horizontal {
+		return s.addHorizontal(&cur)
+	}
+	return s.addVertical(&cur)
+}
+
+func samePixels(a, b *image.RGBA) bool {
+	row, h := a.Rect.Dx()*4, a.Rect.Dy()
+	if a.Stride == row && b.Stride == row {
+		return bytes.Equal(a.Pix[:row*h], b.Pix[:row*h])
+	}
+	for y := range h {
+		if !bytes.Equal(a.Pix[y*a.Stride:][:row], b.Pix[y*b.Stride:][:row]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Stitcher) remember(cur *image.RGBA) {
+	if s.prevFrame == s.canvas {
+		s.prevFrame = image.NewRGBA(cur.Rect)
+	}
+	draw.Draw(s.prevFrame, cur.Rect, cur, image.Point{}, draw.Src)
+}
+
+// Grow along the scroll axis. Horizontal capacity is the row stride, while
+// vertical capacity is the number of rows. Shrink only on a large reversal.
+func (s *Stitcher) resize(w, h int) {
+	img := s.canvas
+	capacity, needed := len(img.Pix)/img.Stride, h
+	if s.dir == Horizontal {
+		capacity, needed = img.Stride/4, w
+	}
+	if needed > capacity || needed < capacity/3 {
+		reserve := needed
+		if needed > capacity {
+			reserve = min(s.maxDim, max(needed, capacity*2))
+		}
+		size := image.Rect(0, 0, w, reserve)
+		if s.dir == Horizontal {
+			size = image.Rect(0, 0, reserve, h)
+		}
+		next := image.NewRGBA(size)
+		draw.Draw(next, image.Rect(0, 0, w, h), img, image.Point{}, draw.Src)
+		s.canvas = next
+	}
+	s.canvas.Rect = image.Rect(0, 0, w, h)
 }
 
 func (s *Stitcher) addVertical(cur *image.RGBA) StitchResult {
 	w, h := cur.Bounds().Dx(), cur.Bounds().Dy()
 	prev := s.prevFrame
-	if prev.Bounds().Dx() != w || prev.Bounds().Dy() != h {
-		return StitchResult{TotalW: s.canvas.Bounds().Dx(), TotalH: s.canvas.Bounds().Dy()}
-	}
 
 	// Ignore right-edge 22px scrollbar and 8px left border during correlation.
 	x0 := min(8, w/8)
-	x1 := max(x0+8, w-22)
+	x1 := min(w, max(x0+8, w-22))
 
 	// Detect unchanged sticky header & footer bands between consecutive frames.
 	topSticky := detectStickyTop(prev, cur, x0, x1)
@@ -131,14 +178,12 @@ func (s *Stitcher) addVertical(cur *image.RGBA) StitchResult {
 			trim := -bestDY
 			newH := max(h, s.canvas.Bounds().Dy()-trim)
 			if newH < s.canvas.Bounds().Dy() {
-				trimmed := image.NewRGBA(image.Rect(0, 0, w, newH))
-				draw.Draw(trimmed, trimmed.Bounds(), s.canvas, image.Point{}, draw.Src)
-				s.canvas = trimmed
-				s.prevFrame = cur
+				s.resize(w, newH)
+				s.remember(cur)
 				return StitchResult{AutoCropped: true, DeltaPx: bestDY, TotalW: w, TotalH: newH}
 			}
 		}
-		s.prevFrame = cur
+		s.remember(cur)
 		return StitchResult{TotalW: s.canvas.Bounds().Dx(), TotalH: s.canvas.Bounds().Dy()}
 	}
 
@@ -153,11 +198,9 @@ func (s *Stitcher) addVertical(cur *image.RGBA) StitchResult {
 		return StitchResult{TotalW: w, TotalH: curH}
 	}
 
-	next := image.NewRGBA(image.Rect(0, 0, w, newH))
-	draw.Draw(next, image.Rect(0, 0, w, keepH), s.canvas, image.Point{}, draw.Src)
-	draw.Draw(next, image.Rect(0, keepH, w, newH), cur, image.Pt(0, appendSrcY), draw.Src)
-	s.canvas = next
-	s.prevFrame = cur
+	s.resize(w, newH)
+	draw.Draw(s.canvas, image.Rect(0, keepH, w, newH), cur, image.Pt(0, appendSrcY), draw.Src)
+	s.remember(cur)
 	s.frameCount++
 	return StitchResult{Appended: true, DeltaPx: bestDY, TotalW: w, TotalH: newH}
 }
@@ -165,20 +208,15 @@ func (s *Stitcher) addVertical(cur *image.RGBA) StitchResult {
 func (s *Stitcher) addHorizontal(cur *image.RGBA) StitchResult {
 	w, h := cur.Bounds().Dx(), cur.Bounds().Dy()
 	prev := s.prevFrame
-	if prev.Bounds().Dx() != w || prev.Bounds().Dy() != h {
-		return StitchResult{TotalW: s.canvas.Bounds().Dx(), TotalH: s.canvas.Bounds().Dy()}
-	}
 	y0 := min(8, h/8)
-	y1 := max(y0+8, h-20)
+	y1 := min(h, max(y0+8, h-20))
 	bestDX, bestScore := findHorizontalShift(prev, cur, y0, y1)
 	if bestScore > 14.0 || bestDX <= 0 {
 		if bestDX < 0 && s.autoCrop {
 			newW := max(w, s.canvas.Bounds().Dx()+bestDX)
 			if newW < s.canvas.Bounds().Dx() {
-				trimmed := image.NewRGBA(image.Rect(0, 0, newW, h))
-				draw.Draw(trimmed, trimmed.Bounds(), s.canvas, image.Point{}, draw.Src)
-				s.canvas = trimmed
-				s.prevFrame = cur
+				s.resize(newW, h)
+				s.remember(cur)
 				return StitchResult{AutoCropped: true, DeltaPx: bestDX, TotalW: newW, TotalH: h}
 			}
 		}
@@ -189,26 +227,35 @@ func (s *Stitcher) addHorizontal(cur *image.RGBA) StitchResult {
 	if newW > s.maxDim {
 		return StitchResult{TotalW: curW, TotalH: h}
 	}
-	next := image.NewRGBA(image.Rect(0, 0, newW, h))
-	draw.Draw(next, image.Rect(0, 0, curW, h), s.canvas, image.Point{}, draw.Src)
-	draw.Draw(next, image.Rect(curW, 0, newW, h), cur, image.Pt(w-bestDX, 0), draw.Src)
-	s.canvas = next
-	s.prevFrame = cur
+	s.resize(newW, h)
+	draw.Draw(s.canvas, image.Rect(curW, 0, newW, h), cur, image.Pt(w-bestDX, 0), draw.Src)
+	s.remember(cur)
 	s.frameCount++
 	return StitchResult{Appended: true, DeltaPx: bestDX, TotalW: newW, TotalH: h}
 }
 
-// Result returns the stitched image with manual top/bottom crops applied.
-func (s *Stitcher) Result() *image.RGBA {
+// View borrows the cropped pixels until the next stitch operation. Callers
+// must not mutate or retain them. The UI samples only its tiny preview here.
+func (s *Stitcher) View() *image.RGBA {
 	if s.canvas == nil {
 		return nil
 	}
-	b := s.canvas.Bounds()
-	top := min(s.cropTopPx, max(0, b.Dy()-32))
-	bot := min(s.cropBotPx, max(0, b.Dy()-top-32))
-	r := image.Rect(0, top, b.Dx(), b.Dy()-bot)
-	out := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
-	draw.Draw(out, out.Bounds(), s.canvas, r.Min, draw.Src)
+	w, h := s.Dimensions()
+	top := min(s.cropTopPx, max(0, s.canvas.Rect.Dy()-32))
+	stride := s.canvas.Stride
+	start := top * stride
+	end := start + (h-1)*stride + w*4
+	return &image.RGBA{Pix: s.canvas.Pix[start:end:end], Stride: stride, Rect: image.Rect(0, 0, w, h)}
+}
+
+// Result detaches a tightly packed copy for pinning, editing or export.
+func (s *Stitcher) Result() *image.RGBA {
+	v := s.View()
+	if v == nil {
+		return nil
+	}
+	out := image.NewRGBA(v.Rect)
+	draw.Draw(out, out.Rect, v, image.Point{}, draw.Src)
 	return out
 }
 
@@ -261,7 +308,7 @@ func detectStickyBottom(a, b *image.RGBA, x0, x1 int) int {
 func findVerticalShift(prev, cur *image.RGBA, x0, x1, bodyTop, bodyBot int) (int, float64) {
 	bodyH := bodyBot - bodyTop
 	maxShift := int(float64(bodyH) * 0.82)
-	if maxShift < 8 {
+	if maxShift < 8 || x1-x0 < 4 {
 		return 0, 999
 	}
 
@@ -270,7 +317,7 @@ func findVerticalShift(prev, cur *image.RGBA, x0, x1, bodyTop, bodyBot int) (int
 		return 0, 0
 	}
 
-	// Build compact 4-band per-row RGB signatures for O(H^2) exact 1px candidate scoring (~0.05ms).
+	// Build compact 4-band per-row RGB signatures for exact 1px candidate scoring.
 	sigPrev := rowSignatures(prev, x0, x1, bodyTop, bodyBot)
 	sigCur := rowSignatures(cur, x0, x1, bodyTop, bodyBot)
 
@@ -296,15 +343,21 @@ func findVerticalShift(prev, cur *image.RGBA, x0, x1, bodyTop, bodyBot int) (int
 		if ov < 24 {
 			continue
 		}
-		var sum float64
+		sum := 0
+		cutoff := top[3].score * float64(ov*12)
 		for i := 0; i < ov; i++ {
 			a := sigPrev[sp+i]
 			b := sigCur[scIdx+i]
 			for k := 0; k < 12; k++ {
-				sum += float64(absInt(int(a[k]) - int(b[k])))
+				sum += absInt(int(a[k]) - int(b[k]))
+			}
+			// All remaining distances are nonnegative. A rejected partial
+			// score cannot displace any of the four full candidates.
+			if i%16 == 15 && float64(sum) > cutoff+1 {
+				break
 			}
 		}
-		score := sum / float64(ov*12)
+		score := float64(sum) / float64(ov*12)
 		if score < top[3].score {
 			top[3] = cand{dy: dy, score: score}
 			for j := 3; j > 0 && top[j].score < top[j-1].score; j-- {

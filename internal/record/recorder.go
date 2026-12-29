@@ -5,15 +5,16 @@ import (
 	"image"
 	"image/color"
 	"math"
-	"os"
+	"runtime"
 	"sync"
 	"time"
 
+	"github.com/klauspost/compress/s2"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
 	"golang.org/x/image/math/fixed"
 
-	"pinpix/internal/canvas"
+	"pinpix/internal/storage"
 	"pinpix/internal/winapi"
 )
 
@@ -29,161 +30,114 @@ const (
 
 // Options configures a regional screen recording session.
 type Options struct {
-	Region       image.Rectangle
-	FPS          int
-	ShowInputs   bool // Bake keystroke pills & click ripples ("录制键盘与鼠标")
-	ShowCursor   bool
-	MaxFrames    int
+	Region     image.Rectangle
+	FPS        int
+	ShowInputs bool // Bake keystroke pills & click ripples ("录制键盘与鼠标")
+	ShowCursor bool
+	MaxFrames  int
 }
 
-// Clip holds recorded frames ready for post-record trimming and multi-format export.
-type Clip struct {
-	FPS    int
-	Width  int
-	Height int
-	Frames []*image.RGBA
-}
-
-// Duration returns total duration of the clip.
-func (c *Clip) Duration() time.Duration {
-	if c == nil || c.FPS <= 0 {
-		return 0
-	}
-	return time.Duration(len(c.Frames)) * time.Second / time.Duration(c.FPS)
-}
-
-// Trim returns a sliced view of frames in [startIdx, endIdx] inclusive.
-func (c *Clip) Trim(startIdx, endIdx int) *Clip {
-	if c == nil || len(c.Frames) == 0 {
-		return c
-	}
-	if startIdx < 0 {
-		startIdx = 0
-	}
-	if endIdx >= len(c.Frames) {
-		endIdx = len(c.Frames) - 1
-	}
-	if endIdx < startIdx {
-		endIdx = startIdx
-	}
-	return &Clip{
-		FPS:    c.FPS,
-		Width:  c.Width,
-		Height: c.Height,
-		Frames: c.Frames[startIdx : endIdx+1],
-	}
-}
-
-// Export writes the clip to outPath in the chosen format (GIF, MP4, APNG, or WebP).
-func (c *Clip) Export(outPath string, format Format) error {
-	if c == nil || len(c.Frames) == 0 {
-		return fmt.Errorf("record: empty clip")
-	}
-	switch format {
-	case FormatMP4:
-		return winapi.EncodeMP4H264(outPath, c.Frames, c.FPS)
-	case FormatAPNG:
-		data, err := EncodeAPNG(c.Frames, c.FPS)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(outPath, data, 0o644)
-	case FormatWebP:
-		data, err := EncodeAnimatedWebP(c.Frames, c.FPS)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(outPath, data, 0o644)
-	default:
-		data, err := EncodeGIF(c.Frames, c.FPS)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(outPath, data, 0o644)
-	}
-}
-
-// Recorder captures a desktop region into memory at a steady frame rate.
+// Recorder owns the native grabber on one OS thread. Only the capture loop
+// writes the clip; Stop transfers it after the loop has released the grabber.
 type Recorder struct {
 	mu      sync.Mutex
 	opts    Options
-	grabber *winapi.ScreenGrabber
-	frames  []*image.RGBA
-	running bool
+	count   int
+	clip    *Clip
+	err     error
+	stopped bool
 	paused  bool
 	stopCh  chan struct{}
 	doneCh  chan struct{}
-	started time.Time
-	elapsed time.Duration
 
 	lastCombo    string
 	comboExpires time.Time
 }
 
+type grabber interface {
+	GrabInto(*image.RGBA) (*image.RGBA, error)
+	Close()
+}
+
 // Start creates and starts a new screen recording session.
 func Start(opts Options) (*Recorder, error) {
+	return start(opts, func() (grabber, error) { return winapi.NewScreenGrabber(opts.Region) })
+}
+
+func start(opts Options, open func() (grabber, error)) (*Recorder, error) {
+	opts.Region = opts.Region.Canon()
+	w, h := opts.Region.Dx(), opts.Region.Dy()
+	if w <= 0 || h <= 0 || w > (1<<30)/h || s2.MaxEncodedLen(w*h*4) < 0 {
+		return nil, fmt.Errorf("record: invalid region %v", opts.Region)
+	}
 	if opts.FPS <= 0 {
 		opts.FPS = 15
 	}
-	if opts.FPS > 30 {
-		opts.FPS = 30
-	}
+	opts.FPS = min(opts.FPS, 30)
 	if opts.MaxFrames <= 0 {
-		opts.MaxFrames = opts.FPS * 120 // up to 2 minutes in memory
-	}
-	grab, err := winapi.NewScreenGrabber(opts.Region)
-	if err != nil {
-		return nil, err
+		opts.MaxFrames = opts.FPS * 120
 	}
 	rec := &Recorder{
-		opts:    opts,
-		grabber: grab,
-		running: true,
-		stopCh:  make(chan struct{}),
-		doneCh:  make(chan struct{}),
-		started: time.Now(),
+		opts: opts, clip: &Clip{Width: w, Height: h, FPS: opts.FPS},
+		stopCh: make(chan struct{}), doneCh: make(chan struct{}),
 	}
-	go rec.loop()
+	ready := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		defer close(rec.doneCh)
+		g, err := open()
+		ready <- err
+		if err != nil {
+			return
+		}
+		defer g.Close()
+		rec.err = rec.loop(g)
+	}()
+	if err := <-ready; err != nil {
+		return nil, err
+	}
 	return rec, nil
 }
 
-func (r *Recorder) loop() {
-	defer close(r.doneCh)
+func (r *Recorder) loop(g grabber) error {
 	interval := time.Second / time.Duration(r.opts.FPS)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-
+	writer := frameWriter{clip: r.clip, dir: storage.Default().Temp(), remaining: frameCacheBytes}
 	var scratch *image.RGBA
 	for {
 		select {
 		case <-r.stopCh:
-			return
+			return nil
 		case now := <-ticker.C:
 			r.mu.Lock()
-			if r.paused {
-				r.mu.Unlock()
+			paused, stopped := r.paused, r.stopped
+			r.mu.Unlock()
+			if stopped {
+				return nil
+			}
+			if paused {
 				continue
 			}
-			if len(r.frames) >= r.opts.MaxFrames {
-				r.mu.Unlock()
-				return
-			}
-			r.mu.Unlock()
-
-			img, err := r.grabber.GrabInto(scratch)
+			img, err := g.GrabInto(scratch)
 			if err != nil {
 				continue
 			}
 			scratch = img
-			frame := canvas.CloneRGBA(img)
 			if r.opts.ShowInputs || r.opts.ShowCursor {
-				r.overlayInputs(frame, now)
+				r.overlayInputs(img, now)
 			}
-
+			if err := writer.append(img); err != nil {
+				return err
+			}
 			r.mu.Lock()
-			r.frames = append(r.frames, frame)
-			r.elapsed = time.Duration(len(r.frames)) * interval
+			r.count++
+			full := r.count >= r.opts.MaxFrames
 			r.mu.Unlock()
+			if full {
+				return nil
+			}
 		}
 	}
 }
@@ -277,31 +231,35 @@ func (r *Recorder) TogglePause() bool {
 func (r *Recorder) Status() (paused bool, frameCount int, elapsed time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.paused, len(r.frames), r.elapsed
+	return r.paused, r.count, time.Duration(r.count) * time.Second / time.Duration(r.opts.FPS)
 }
 
-// Stop ends capture, releases GDI handles, and returns the recorded Clip.
+// Done reports both manual stops and automatic stops (duration or storage).
+func (r *Recorder) Done() <-chan struct{} { return r.doneCh }
+
+// Err reports the storage error that ended a recording, if any.
+func (r *Recorder) Err() error {
+	select {
+	case <-r.doneCh:
+		return r.err
+	default:
+		return nil
+	}
+}
+
+// Stop waits for the current frame to finish and returns the clip once.
 func (r *Recorder) Stop() *Clip {
 	r.mu.Lock()
-	if !r.running {
+	if r.stopped {
 		r.mu.Unlock()
 		return nil
 	}
-	r.running = false
+	r.stopped = true
 	close(r.stopCh)
 	r.mu.Unlock()
 
 	<-r.doneCh
-	r.grabber.Close()
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	clip := &Clip{
-		FPS:    r.opts.FPS,
-		Width:  r.opts.Region.Dx(),
-		Height: r.opts.Region.Dy(),
-		Frames: r.frames,
-	}
-	r.frames = nil
+	clip := r.clip
+	r.clip = nil
 	return clip
 }

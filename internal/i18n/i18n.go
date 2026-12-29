@@ -309,6 +309,7 @@ var catalogZhCN = map[string]string{
 	"record.resume":       "继续",
 	"record.stop_trim":    "停止",
 	"record.failed":       "录屏启动失败：%s",
+	"record.storage":      "无法读写录屏临时文件，请检查数据目录与剩余空间",
 	"record.trim_title":   "剪辑与导出",
 	"record.trim_heading": "剪辑与导出",
 	"record.start_frame":  "起点",
@@ -323,6 +324,8 @@ var catalogZhCN = map[string]string{
 	// Export Preview
 	"export.win_title":  "导出",
 	"export.heading":    "导出预览",
+	"export.working":    "正在生成预览…",
+	"export.error":      "预览失败",
 	"export.format":     "格式",
 	"export.quality":    "画质",
 	"export.radius":     "圆角",
@@ -651,6 +654,7 @@ var catalogEn = map[string]string{
 	"record.resume":       "Resume",
 	"record.stop_trim":    "Stop",
 	"record.failed":       "Recording failed: %s",
+	"record.storage":      "Cannot access recording data. Check the data directory and free space.",
 	"record.trim_title":   "Trim & Export",
 	"record.trim_heading": "Trim & Export",
 	"record.start_frame":  "Start",
@@ -665,6 +669,8 @@ var catalogEn = map[string]string{
 	// Export Preview
 	"export.win_title":  "Export",
 	"export.heading":    "Export",
+	"export.working":    "Preparing preview…",
+	"export.error":      "Preview failed",
 	"export.format":     "Format",
 	"export.quality":    "Quality",
 	"export.radius":     "Radius",

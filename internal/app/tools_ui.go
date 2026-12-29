@@ -404,6 +404,10 @@ func (a *App) OpenExportPreview(base *image.RGBA, anns []canvas.Annotation) {
 	fmts := []export.ImageFormat{export.FmtPNG, export.FmtJPEG, export.FmtWebP, export.FmtPDF}
 	var lastRes export.PreviewResult
 	var previewBmp *ui.Bitmap
+	anns = cloneAnnotations(anns)
+	jobs := make(previewQueue, 1)
+	var desired previewRequest
+	var status string
 
 	recalc := func() {
 		style := canvas.ExportStyle{
@@ -411,11 +415,14 @@ func (a *App) OpenExportPreview(base *image.RGBA, anns []canvas.Annotation) {
 			ShadowSize:   int(shadow + 0.5),
 			Watermark:    wm,
 		}
-		rendered := canvas.RenderFinal(base, anns, style)
-		previewBmp = ui.NewBitmap(makeThumbnail(rendered, 460, 280))
-		if r, err := export.EncodeImage(base, anns, style, fmts[fmtIdx], int(quality+0.5)); err == nil {
-			lastRes = r
+		req := previewRequest{style: style, format: fmts[fmtIdx], quality: int(quality + 0.5)}
+		if req == desired {
+			return
 		}
+		desired = req
+		lastRes = export.PreviewResult{}
+		status = a.T("export.working")
+		jobs.submit(req)
 	}
 	recalc()
 
@@ -437,8 +444,7 @@ func (a *App) OpenExportPreview(base *image.RGBA, anns []canvas.Annotation) {
 							uiIconWell(c, tk, icons.Save, 28, 14, false)
 							ui.Text(c, a.T("export.heading")).SingleLine().FontSize(15).FontWeight(600).TextColor(tk.Text)
 						})
-						uiBadgePill(c, tk.SurfaceSubtle, tk.Text,
-							fmt.Sprintf("%d×%d · %s", lastRes.Width, lastRes.Height, lastRes.SizeStr), true)
+						uiBadgePill(c, tk.SurfaceSubtle, tk.Text, status, true)
 					})
 
 					stage := ui.Box(c).Grow(1).WidthPercent(100).Clip()
@@ -483,22 +489,26 @@ func (a *App) OpenExportPreview(base *image.RGBA, anns []canvas.Annotation) {
 
 					ui.Row(c).Justify(ui.End).Gap(8).WidthPercent(100).Children(func() {
 						if uiSecondaryBtn(c, tk, icons.Copy, a.T("export.copy_image"), false) {
-							style := canvas.ExportStyle{CornerRadius: int(radius + 0.5), ShadowSize: int(shadow + 0.5), Watermark: wm}
-							a.CopyImageToClipboardOnly(canvas.RenderFinal(base, anns, style))
+							if lastRes.Format == export.FmtPNG && len(lastRes.Data) > 0 {
+								a.CopyPNGToClipboard(lastRes.Data)
+							} else {
+								a.CopyImageToClipboardOnly(export.RenderImage(base, anns, desired.style))
+							}
 						}
-						if uiPrimaryBtn(c, tk, icons.Save, a.T("export.save_file"), false) {
-							ext := string(fmts[fmtIdx])
+						if uiPrimaryBtn(c, tk, icons.Save, a.T("export.save_file"), len(lastRes.Data) == 0) {
+							ext := string(lastRes.Format)
 							data := lastRes.Data
 							sizeStr := lastRes.SizeStr
+							dir, title := a.settings.SaveDir, a.T("export.save_title")
 							go func() {
 								defName := fmt.Sprintf("PinPix_%s.%s", time.Now().Format("20060102_150405"), ext)
 								defPath := defName
-								if a.settings.SaveDir != "" {
-									_ = os.MkdirAll(a.settings.SaveDir, 0o755)
-									defPath = filepath.Join(a.settings.SaveDir, defName)
+								if dir != "" {
+									_ = os.MkdirAll(dir, 0o755)
+									defPath = filepath.Join(dir, defName)
 								}
 								chosen, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-									Title:       a.T("export.save_title"),
+									Title:       title,
 									DefaultPath: defPath,
 									Filters:     []mygo.FileFilter{{Name: strings.ToUpper(ext), Extensions: []string{ext}}},
 								})
@@ -516,6 +526,32 @@ func (a *App) OpenExportPreview(base *image.RGBA, anns []canvas.Annotation) {
 					})
 				})
 			}),
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		win.OnClosed(func() {
+			cancel()
+			previewBmp = nil
+			lastRes = export.PreviewResult{}
+		})
+		go jobs.run(ctx, base, anns, func(update previewUpdate) {
+			mygo.RunOnMain(func() {
+				if win.IsDestroyed() || update.request != desired {
+					return
+				}
+				if previewBmp == nil {
+					previewBmp = ui.NewBitmap(update.thumbnail)
+				} else {
+					previewBmp.Update(update.thumbnail)
+				}
+				lastRes = update.encoded
+				if update.err != nil {
+					status = a.T("export.error")
+					a.ShowToast(a.T("toast.export_failed", update.err.Error()))
+				} else {
+					status = fmt.Sprintf("%d×%d · %s", lastRes.Width, lastRes.Height, lastRes.SizeStr)
+				}
+				win.Invalidate()
+			})
 		})
 	})
 }
