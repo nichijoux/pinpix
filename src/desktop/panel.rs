@@ -221,6 +221,7 @@ impl Panel {
         let commands = [
             (0, "scan", l.t("home.capture_rect")),
             (3, "arrow-down-to-line", l.t("home.capture_scroll")),
+            (4, "video", l.t("home.capture_record")),
             (1, "pin", l.t("home.pin_clipboard")),
         ];
         for pair in commands.chunks(2) {
@@ -668,6 +669,7 @@ fn launch(i: usize, w: &mut Window, cx: &mut App) {
             after(cx, 120, move |cx| match i {
                 0 => overlay::start(cx),
                 3 => scroll::select(cx),
+                4 => recording::select(cx),
                 5 => fullscreen(cx),
                 _ => overlay::countdown(cx),
             });

@@ -23,6 +23,7 @@ pub(super) enum Mode {
     #[default]
     Region,
     Scroll,
+    Record,
 }
 #[derive(Default)]
 pub(super) struct Group {
@@ -331,6 +332,7 @@ impl Overlay {
             match mode {
                 Mode::Region => (),
                 Mode::Scroll => scroll::start(cx, area, scale),
+                Mode::Record => recording::start(cx, area, scale),
             }
         })
     }
