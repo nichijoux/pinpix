@@ -100,21 +100,10 @@ impl Dialog {
             });
         rx
     }
-    fn choose(self, owner: HWND, cancel: Cancel) -> Result<Option<PathBuf>> {
-        if cancel.stopped() {
-            return Ok(None);
-        }
-        struct Sta;
-        impl Drop for Sta {
-            fn drop(&mut self) {
-                unsafe {
-                    CoUninitialize();
-                }
-            }
-        }
+    // Keep the filter strings alive until the picker is released. Dialogs
+    // are always created and used on the same initialized STA.
+    fn prepare(&self) -> Result<(IFileDialog, HSTRING, HSTRING)> {
         unsafe {
-            CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
-            let _sta = Sta;
             let cls = match self.kind {
                 Kind::Save => &FileSaveDialog,
                 _ => &FileOpenDialog,
@@ -150,6 +139,25 @@ impl Dialog {
                 }])?;
                 dialog.SetDefaultExtension(&HSTRING::from(&self.extension))?;
             }
+            Ok((dialog, pattern, desc))
+        }
+    }
+    fn choose(self, owner: HWND, cancel: Cancel) -> Result<Option<PathBuf>> {
+        if cancel.stopped() {
+            return Ok(None);
+        }
+        struct Sta;
+        impl Drop for Sta {
+            fn drop(&mut self) {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
+            let _sta = Sta;
+            let (dialog, _filter, _description) = self.prepare()?;
             ensure!(IsWindow(Some(owner)).as_bool(), "dialog owner closed");
             if cancel.stopped() {
                 return Ok(None);
@@ -171,3 +179,6 @@ impl Dialog {
         }
     }
 }
+
+#[cfg(test)]
+mod contract;
