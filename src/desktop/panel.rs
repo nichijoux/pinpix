@@ -5,6 +5,7 @@ use gpui_component::{
 };
 #[cfg(test)]
 mod checks;
+mod home;
 mod preferences;
 mod shortcuts;
 use pinpix::geometry::Rect;
@@ -198,6 +199,7 @@ pub(super) fn show(cx: &mut App, tab: usize) {
             placement.record(w);
             Panel {
                 placement,
+                home_list: ListState::new(0, ListAlignment::Top, px(0.)),
                 thumbs: HashMap::new(),
                 drag_start: None,
                 inputs: HashMap::new(),
@@ -218,6 +220,7 @@ pub(super) fn show(cx: &mut App, tab: usize) {
 }
 
 struct Panel {
+    home_list: ListState,
     drag_start: Option<(u64, Point<Pixels>)>,
     placement: Placement,
     inputs: HashMap<&'static str, Entity<InputState>>,
@@ -227,283 +230,6 @@ struct Panel {
     focus: FocusHandle,
     thumbs: HashMap<u64, Arc<RenderImage>>,
 }
-impl Panel {
-    fn home(&mut self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let s = state(cx);
-        let history = s.history.entries().clone();
-        let l = lang(cx);
-        let mut capture = col().gap(px(11.));
-        let commands = [
-            (0, "scan", l.t("home.capture_rect")),
-            (3, "arrow-down-to-line", l.t("home.capture_scroll")),
-            (4, "video", l.t("home.capture_record")),
-            (1, "pin", l.t("home.pin_clipboard")),
-        ];
-        for pair in commands.chunks(2) {
-            let mut cards = row().gap(px(12.));
-            for (i, ico, title) in pair.iter().cloned() {
-                let shortcut = s.settings.hotkeys.entries()[i].to_string();
-                cards = cards.child(
-                    row()
-                        .id(("capture", i))
-                        .role(Role::Button)
-                        .tab_stop(true)
-                        .aria_label(title.clone())
-                        .cursor_pointer()
-                        .bg(p.surface)
-                        .rounded(px(18.))
-                        .p(px(18.))
-                        .gap(px(14.))
-                        .flex_1()
-                        .hover(move |e| e.bg(p.soft))
-                        .active(|e| e.opacity(0.78))
-                        .child(
-                            row()
-                                .size(px(42.))
-                                .justify_center()
-                                .rounded_full()
-                                .bg(p.soft)
-                                .child(icon(ico, p.accent, 22.)),
-                        )
-                        .child(
-                            col()
-                                .flex_1()
-                                .gap(px(5.))
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                                .child(
-                                    div().text_color(p.muted).text_size(px(12.)).child(shortcut),
-                                ),
-                        )
-                        .on_click(move |_, w, cx| launch(i, w, cx)),
-                );
-            }
-            capture = capture.child(cards);
-        }
-        let mut utilities = row().bg(p.surface).rounded(px(14.)).p(px(6.)).gap(px(3.));
-        for (i, ico, title) in [
-            (5, "monitor", l.t("home.fullscreen")),
-            (
-                6,
-                "timer",
-                l.format("home.delay_capture", &[&s.settings.delay_seconds]),
-            ),
-            (2, "history", l.t("home.restore_pin")),
-        ] {
-            let hint = s.settings.hotkeys.entries()[i].to_owned();
-            utilities = utilities.child(
-                row()
-                    .id(("utility", i))
-                    .role(Role::Button)
-                    .aria_label(title.clone())
-                    .tab_stop(true)
-                    .cursor_pointer()
-                    .flex_1()
-                    .gap(px(6.))
-                    .h(px(39.))
-                    .justify_center()
-                    .rounded(px(9.))
-                    .hover(move |d| d.bg(p.hover))
-                    .text_size(px(13.))
-                    .child(icon(ico, p.sub, 15.))
-                    .child(title)
-                    .tooltip(move |w, cx| {
-                        gpui_component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
-                    })
-                    .on_click(move |_, w, cx| launch(i, w, cx)),
-            );
-        }
-        capture = capture.child(
-            utilities.child(
-                button("qr", l.t("home.qrcode_tool"), p, false)
-                    .child(icon("qr-code", p.sub, 15.))
-                    .on_click(|_, _, cx| recognition::generator(cx)),
-            ),
-        );
-        let (count, through) = s.pins.stats();
-        if count > 0 {
-            capture = capture.child(
-                row()
-                    .bg(p.surface)
-                    .rounded(px(14.))
-                    .p(px(11.))
-                    .gap(px(8.))
-                    .text_size(px(12.))
-                    .child(icon("pin", p.accent, 16.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(l.format("home.active_pins", &[&count])),
-                    )
-                    .when(through > 0, |el| {
-                        el.child(
-                            div()
-                                .text_color(p.danger)
-                                .child(l.format("home.passthrough_badge", &[&through])),
-                        )
-                        .child(
-                            button("recover", l.t("home.disable_passthrough"), p, true)
-                                .on_click(|_, _, cx| pins::recover(cx)),
-                        )
-                    })
-                    .child(
-                        button("close-all", l.t("home.close_all_pins"), p, false)
-                            .text_color(p.danger)
-                            .on_click(|_, _, cx| pins::close_all(cx)),
-                    ),
-            );
-        }
-        for (_, image) in self
-            .thumbs
-            .extract_if(|id, _| !history.iter().any(|e| e.id == *id))
-        {
-            cx.defer(move |cx| cx.drop_image(image, None));
-        }
-        let mut list = col().gap(px(12.)).child(capture).child(
-            row()
-                .justify_between()
-                .mt(px(12.))
-                .child(lang(cx).format("home.recent_captures", &[&history.len()]))
-                .when(!history.is_empty(), |d| {
-                    d.child(
-                        button("clear", t(cx, "home.clear"), p, false).on_click(|_, _, cx| {
-                            edit(cx).history.clear();
-                            cx.refresh_windows()
-                        }),
-                    )
-                }),
-        );
-        for e in history {
-            let thumb = self
-                .thumbs
-                .entry(e.id)
-                .or_insert_with(|| render_image((*e.thumb).clone()))
-                .clone();
-            let id = e.id;
-            let export = e.clone();
-            let pin = e.clone();
-            let drag = e.clone();
-            let ocr = e.clone();
-            let scan = e.clone();
-            list = list.child(
-                row()
-                    .gap(px(12.))
-                    .bg(p.surface)
-                    .p(px(12.))
-                    .rounded(px(16.))
-                    .child(
-                        div()
-                            .id(("thumb", id))
-                            .role(Role::Button)
-                            .aria_label(l.format("home.pin_item_label", &[&e.title]))
-                            .tab_stop(true)
-                            .cursor_pointer()
-                            .w(px(128.))
-                            .h(px(72.))
-                            .rounded(px(9.))
-                            .overflow_hidden()
-                            .bg(p.bg)
-                            .child(img(thumb).size_full().object_fit(ObjectFit::Contain))
-                            .tooltip(move |w, cx| {
-                                gpui_component::tooltip::Tooltip::new(t(cx, "home.click_to_pin"))
-                                    .build(w, cx)
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, _, _| {
-                                    this.drag_start = Some((id, ev.position))
-                                }),
-                            )
-                            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                                if ev.pressed_button != Some(MouseButton::Left) {
-                                    this.drag_start = None;
-                                    return;
-                                }
-                                if let Some((key, start)) = this.drag_start
-                                    && key == id
-                                    && ((ev.position.x - start.x).abs() > px(4.)
-                                        || (ev.position.y - start.y).abs() > px(4.))
-                                {
-                                    this.drag_start = None;
-                                    if state(cx).system_integration {
-                                        pinpix::native::drag::enqueue(
-                                            state(cx).host.hwnd,
-                                            drag.clone(),
-                                        )
-                                    }
-                                }
-                            }))
-                            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                                if this.drag_start.take().is_some()
-                                    || matches!(ev, ClickEvent::Keyboard(_))
-                                {
-                                    pins::from_history(cx, &pin)
-                                }
-                            })),
-                    )
-                    .child(col().flex_1().gap(px(4.)).child(e.title.clone()).child(
-                        div().text_color(p.muted).text_size(px(12.)).child(format!(
-                            "{} × {}     {}",
-                            e.size.0,
-                            e.size.1,
-                            e.time.format("%H:%M:%S")
-                        )),
-                    ))
-                    .child(
-                        icon_button(("ocr", id), "scan-text", t(cx, "home.ocr"), p, false)
-                            .on_click(move |_, _, cx| {
-                                if let Ok(image) = ocr.decode() {
-                                    recognition::ocr(cx, Arc::new(image))
-                                }
-                            }),
-                    )
-                    .child(
-                        icon_button(
-                            ("scan", id),
-                            "scan-qr-code",
-                            t(cx, "home.scan_qrcode"),
-                            p,
-                            false,
-                        )
-                        .on_click(move |_, _, cx| {
-                            if let Ok(image) = scan.decode() {
-                                recognition::scan(cx, Arc::new(image))
-                            }
-                        }),
-                    )
-                    .child(
-                        icon_button(("save", id), "save", t(cx, "home.export_preview"), p, false)
-                            .on_click(move |_, _, cx| {
-                                if let Ok(image) = export.decode() {
-                                    preview::show(cx, Arc::new(image), &[])
-                                }
-                            }),
-                    )
-                    .child(button(("copy", id), t(cx, "home.copy"), p, false).on_click(
-                        move |_, _, cx| {
-                            if let Ok(image) = e.decode() {
-                                copy_image(cx, Arc::new(image), None)
-                            }
-                        },
-                    ))
-                    .child(
-                        icon_button(
-                            ("delete", id),
-                            "trash-2",
-                            t(cx, "home.delete_item"),
-                            p,
-                            false,
-                        )
-                        .on_click(move |_, _, cx| {
-                            edit(cx).history.remove(id);
-                            cx.refresh_windows()
-                        }),
-                    ),
-            );
-        }
-        list
-    }
-}
-
 const PAGES: [(&str, &str); 5] = [
     ("nav.quick_start", "layout-grid"),
     ("nav.general", "settings"),
@@ -633,17 +359,32 @@ impl Render for Panel {
                 icon_button("close", "x", l.pick("关闭", "Close"), p, false)
                     .on_click(|_, w, _| w.remove_window()),
             );
-        let page = match active {
-            1 => self.general(w, p, cx),
-            2 => self.shortcuts(p, cx),
-            3 => self.ai(w, p, cx),
-            4 => self.about(p, cx),
-            _ => self.home(p, cx),
+        let page = if active == 0 {
+            self.home(p, cx).into_any()
+        } else {
+            let body = match active {
+                1 => self.general(w, p, cx),
+                2 => self.shortcuts(p, cx),
+                3 => self.ai(w, p, cx),
+                _ => self.about(p, cx),
+            };
+            col()
+                .id(("page-scroll", active))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(
+                    col()
+                        .w_full()
+                        .flex_shrink_0()
+                        .px(px(27.))
+                        .pb(px(28.))
+                        .gap(px(18.))
+                        .child(heading(active, cx))
+                        .child(body),
+                )
+                .into_any()
         };
-        let heading = div()
-            .text_size(px(25.))
-            .font_weight(FontWeight::BOLD)
-            .child(t(cx, PAGES[active].0));
         row()
             .track_focus(&self.focus)
             .size_full()
@@ -653,26 +394,15 @@ impl Render for Panel {
             .capture_key_down(cx.listener(Self::key_down))
             .on_modifiers_changed(cx.listener(Self::modifiers))
             .child(sidebar)
-            .child(
-                col().flex_1().min_w_0().h_full().child(title).child(
-                    col()
-                        .id(("page-scroll", active))
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(
-                            col()
-                                .w_full()
-                                .flex_shrink_0()
-                                .px(px(27.))
-                                .pb(px(28.))
-                                .gap(px(18.))
-                                .child(heading)
-                                .child(page),
-                        ),
-                ),
-            )
+            .child(col().flex_1().min_w_0().h_full().child(title).child(page))
     }
+}
+
+fn heading(tab: usize, cx: &App) -> Div {
+    div()
+        .text_size(px(25.))
+        .font_weight(FontWeight::BOLD)
+        .child(t(cx, PAGES[tab].0))
 }
 
 fn launch(i: usize, w: &mut Window, cx: &mut App) {
