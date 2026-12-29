@@ -30,6 +30,7 @@ VIAddVersionKey "LegalCopyright" "PinPix"
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !include "i18n.nsh"
+!include "close-host.nsh"
 
 LangString DesktopLink ${LANG_ENGLISH} "Create a desktop shortcut"
 LangString DesktopLink ${LANG_SIMPCHINESE} "创建桌面快捷方式"
@@ -59,6 +60,12 @@ Function ${PREFIX}CloseApp
   MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(Running)" IDOK close
   Abort
   close:
+    ; CloseMainWindow cannot reach a tray-only process. Signal the verified
+    ; native host after confirmation and retain the old-version fallback.
+    FindWindow $3 "PinPix.Native.Host" "PinPix"
+    ${If} $3 P<> 0
+      !insertmacro PinPixRequestClose "$3" "$INSTDIR\PinPix.exe"
+    ${EndIf}
     nsExec::Exec '"$1" -NoProfile -NonInteractive -Command "Get-Process PinPix -ErrorAction SilentlyContinue | Where-Object Path -EQ $$env:PINPIX_SETUP_TARGET | ForEach-Object { [void]$$_.CloseMainWindow(); if (!$$_.WaitForExit(10000) -and $$_.Path -eq $$env:PINPIX_SETUP_TARGET) { $$_.Kill(); if (!$$_.WaitForExit(10000)) { exit 1 } } }"'
     Pop $2
     StrCmp $2 "0" done
