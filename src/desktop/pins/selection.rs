@@ -19,8 +19,11 @@ impl Render for SelectionBar {
             .shadow_md()
             .h(px(30.))
             .rounded(px(12.))
-            .px(px(5.))
-            .gap(px(2.))
+            .px(px(6.))
+            .gap(px(3.))
+            .absolute()
+            .left(px(12.))
+            .top(px(12.))
             .text_size(px(11.))
             .text_color(p.text);
         for (key, a) in std::iter::once(("pin.copy_text", Action::Copy))
@@ -28,13 +31,13 @@ impl Render for SelectionBar {
         {
             line = line.child(
                 button(key, t(cx, key), p, false)
-                    .text_size(px(11.))
-                    .px(px(6.))
-                    .h(px(23.))
+                    .text_size(px(11.5))
+                    .px(px(7.))
+                    .h(px(22.))
                     .on_click(move |_, _, cx| dispatch(cx, handle, a)),
             );
         }
-        row().size_full().justify_center().child(line)
+        div().relative().size_full().child(line)
     }
 }
 impl Pin {
@@ -90,6 +93,7 @@ impl Pin {
                 })
                 .unwrap_or(false);
             if visible {
+                w.set_window_title("PinPix Selection Bar");
                 let _ = win::popup(win::hwnd(w), r, false, true);
             } else {
                 w.remove_window()

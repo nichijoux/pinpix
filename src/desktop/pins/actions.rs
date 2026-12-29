@@ -1,4 +1,15 @@
 use super::*;
+
+// The plain-text selection is projected during paint. A quick Ctrl+C can
+// arrive in the same turn as the release, before GPUI's next animation frame.
+pub(super) fn project_note_selection(w: &mut Window, cx: &mut App) {
+    if gpui_base::TextSelection::has_selection(w, cx) {
+        w.refresh();
+        w.draw(cx).clear(cx);
+        w.refresh();
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Copy,
@@ -31,8 +42,11 @@ impl Pin {
                 };
                 copy_image(cx, output, None)
             }
-            Payload::Color(c) => copy_text(cx, &paint::color_forms(*c)[0]),
-            Payload::File(path) => copy_text(cx, &path.to_string_lossy()),
+            Payload::Color(c) => copy_color(cx, &paint::color_forms(*c)[0]),
+            Payload::File(path) if !path.as_os_str().is_empty() => {
+                copy_with_message(cx, &path.to_string_lossy(), t(cx, "toast.copied"))
+            }
+            Payload::File(_) => (),
             Payload::Text(s) => copy_text(cx, s),
         }
     }
@@ -41,6 +55,21 @@ impl Pin {
         let image = self.card.image().is_some();
         match action {
             Copy if !self.words.selected.is_empty() => copy_text(cx, &self.words.text()),
+            Copy if matches!(self.card, Payload::Text(_))
+                && !self.small
+                && gpui_base::TextSelection::has_selection(w, cx) =>
+            {
+                w.defer(cx, |w, cx| {
+                    if cx.has_global::<Desktop>() {
+                        project_note_selection(w, cx);
+                        let selected = gpui_base::TextSelection::selected_text(w, cx);
+                        if !selected.is_empty() {
+                            copy_text(cx, &selected);
+                        }
+                    }
+                });
+                return;
+            }
             Copy | CopyAll => self.copy_all(cx),
             Ocr | Scan if image => {
                 let source = self.card.image().unwrap().clone();

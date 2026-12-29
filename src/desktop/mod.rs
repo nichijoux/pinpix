@@ -336,6 +336,12 @@ fn copy_image(cx: &mut App, img: Arc<RgbaImage>, title: Option<String>) {
     .detach()
 }
 fn copy_text(cx: &mut App, text: &str) {
+    copy_with_message(cx, text, t(cx, "toast.copied_text"))
+}
+fn copy_color(cx: &mut App, value: &str) {
+    copy_with_message(cx, value, lang(cx).format("toast.copied_color", &[&value]))
+}
+fn copy_with_message(cx: &mut App, text: &str, message: String) {
     let s = state(cx);
     if s.system_integration
         && let Err(e) = clipboard::write_text(s.host.hwnd, text)
@@ -343,7 +349,7 @@ fn copy_text(cx: &mut App, text: &str) {
         toast::show(cx, s.lang.format("toast.copy_failed", &[&e]));
         return;
     }
-    toast::show(cx, t(cx, "toast.copied_text"));
+    toast::show(cx, message);
 }
 fn explore(path: &std::path::Path) {
     let mut cmd = std::process::Command::new("explorer.exe");

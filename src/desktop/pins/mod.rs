@@ -290,6 +290,13 @@ impl Pin {
     fn down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(w, cx);
         self.drag_start = None;
+        if matches!(self.card, Payload::Text(_))
+            && !self.small
+            && !e.modifiers.alt
+            && gpui_base::TextSelection::is_selectable_at(e.position, w, cx)
+        {
+            return;
+        }
         if self.card.image().is_some() && !self.small && !e.modifiers.alt {
             let p = self.point(e.position, w);
             if self.annotating {
@@ -380,7 +387,7 @@ impl Pin {
         self.hud_id += 1;
         let id = self.hud_id;
         let weak = cx.weak_entity();
-        after(cx, 850, move |cx| {
+        after(cx, 900, move |cx| {
             let _ = weak.update(cx, |this, cx| {
                 if this.hud_id == id {
                     this.hud = None;
@@ -512,3 +519,6 @@ mod native_words {
         })
     }
 }
+
+#[cfg(test)]
+mod gestures;

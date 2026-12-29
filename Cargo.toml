@@ -40,6 +40,7 @@ anyhow = "1"
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 gpui = "=0.3.0"
+gpui-base = "=1.2.0"
 gpui_platform = "=0.3.0"
 gpui-component = "=1.2.0"
 gpui-kit-assets = {version = "=1.2.0", features = ["bundled"] }
