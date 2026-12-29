@@ -5,6 +5,7 @@ mod exit_check;
 #[cfg(test)]
 mod fullscreen_contract;
 mod hud;
+mod idle;
 mod kit;
 mod menu;
 mod overlay;
@@ -258,23 +259,7 @@ pub fn start_with_jobs(
         if s.panel.is_some_and(|h| h.window_id() == id) {
             s.panel = None;
         }
-        s.idle_id += 1;
-        let generation = s.idle_id;
-        if cx.windows().is_empty() {
-            after(cx, 4000, move |cx| {
-                let s = state(cx);
-                if s.idle_id == generation
-                    && cx.windows().is_empty()
-                    && s.recording.is_none()
-                    && s.scroll.is_none()
-                    && s.pins.stats().0 == 0
-                    && !s.capture.busy()
-                    && s.jobs.idle()
-                {
-                    win::trim()
-                }
-            });
-        }
+        idle::on_close(cx);
     })
     .detach();
     cx.on_app_quit(|cx| {
