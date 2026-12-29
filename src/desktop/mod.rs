@@ -2,6 +2,8 @@
 //! results. Native broadcasts and subsequent launches enter via queues.
 #[cfg(test)]
 mod exit_check;
+#[cfg(test)]
+mod fullscreen_contract;
 mod hud;
 mod kit;
 mod menu;
@@ -288,8 +290,16 @@ pub fn start_with_jobs(
 }
 
 fn fullscreen(cx: &mut App) {
-    after(cx, 120, |cx| {
-        let frame = background(cx, None, async { capture::primary() });
+    if state(cx).system_integration {
+        schedule_fullscreen(cx, capture::primary);
+    }
+}
+fn schedule_fullscreen(
+    cx: &App,
+    grab: impl FnOnce() -> anyhow::Result<RgbaImage> + Send + 'static,
+) {
+    after(cx, 120, move |cx| {
+        let frame = background(cx, None, async move { grab() });
         cx.spawn(async move |cx| {
             let img = frame.await;
             cx.update(|cx| {

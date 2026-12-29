@@ -87,11 +87,23 @@ pub fn virtual_desktop() -> Rect {
     }
 }
 pub fn primary() -> Result<RgbaImage> {
-    if let Some(m) = monitors().into_iter().find(|m| m.primary) {
-        return capture_monitor(&m);
-    }
-    Grabber::new(virtual_desktop())?.frame()
+    primary_from(&monitors(), capture_monitor, || {
+        Grabber::new(virtual_desktop())?.frame()
+    })
 }
+fn primary_from(
+    displays: &[Monitor],
+    grab: impl FnOnce(&Monitor) -> Result<RgbaImage>,
+    desktop: impl FnOnce() -> Result<RgbaImage>,
+) -> Result<RgbaImage> {
+    if let Some(m) = displays.iter().find(|m| m.primary) {
+        // A failed primary capture must not silently include other displays.
+        return grab(m);
+    }
+    desktop()
+}
+#[cfg(test)]
+mod primary_contract;
 pub fn capture_monitor(m: &Monitor) -> Result<RgbaImage> {
     if let Some(image) = super::hdr::frame(m) {
         return Ok(image);
