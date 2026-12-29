@@ -10,6 +10,7 @@ pub(super) struct Item {
     action: Option<Callback>,
     danger: bool,
     enabled: bool,
+    checked: bool,
 }
 impl Item {
     pub fn new(
@@ -24,6 +25,7 @@ impl Item {
             action: Some(Rc::new(action)),
             danger: false,
             enabled: true,
+            checked: false,
         }
     }
     pub fn hint(mut self, value: &str) -> Self {
@@ -38,6 +40,10 @@ impl Item {
         self.enabled = value;
         self
     }
+    pub fn checked(mut self, value: bool) -> Self {
+        self.checked = value;
+        self
+    }
     pub fn line() -> Self {
         Self {
             label: String::new(),
@@ -46,10 +52,14 @@ impl Item {
             action: None,
             danger: false,
             enabled: false,
+            checked: false,
         }
     }
 }
 pub(super) fn tray(cx: &mut App) {
+    present(cx, capture::cursor(), tray_items(cx), Kind::Tray)
+}
+fn tray_items(cx: &App) -> Vec<Item> {
     let s = state(cx);
     let mut items = vec![
         Item::new(t(cx, "tray.capture"), "scan", overlay::start).hint(&s.settings.hotkeys.capture),
@@ -73,11 +83,14 @@ pub(super) fn tray(cx: &mut App) {
     ];
     let (count, through) = s.pins.stats();
     if through != 0 {
-        items.push(Item::new(
-            lang(cx).format("tray.disable_passthrough", &[&through]),
-            "ghost",
-            pins::recover,
-        ));
+        items.push(
+            Item::new(
+                lang(cx).format("tray.disable_passthrough", &[&through]),
+                "ghost",
+                pins::recover,
+            )
+            .checked(true),
+        );
     }
     if count != 0 {
         items.push(
@@ -90,8 +103,8 @@ pub(super) fn tray(cx: &mut App) {
         );
     }
     items.extend([
-        Item::line(),
         Item::new(t(cx, "tray.qrcode"), "qr-code", recognition::generator),
+        Item::line(),
         Item::new(t(cx, "tray.open_panel"), "layout-grid", |cx| {
             panel::show(cx, 0)
         }),
@@ -110,14 +123,39 @@ pub(super) fn tray(cx: &mut App) {
         Item::line(),
         Item::new(t(cx, "tray.quit"), "power", |cx| cx.quit()).danger(),
     ]);
-    show(cx, capture::cursor(), items);
+    items
 }
 
+#[derive(Default)]
+pub(super) struct Open {
+    window: Option<AnyWindowHandle>,
+    owner: Option<WindowId>,
+    generation: u64,
+}
+pub(super) fn closed(cx: &mut App, id: WindowId) {
+    let popup = &mut edit(cx).menu;
+    if popup.window.is_some_and(|h| h.window_id() == id) {
+        popup.window = None;
+        popup.owner = None;
+    } else if popup.owner == Some(id) {
+        popup.generation += 1;
+        popup.owner = None;
+        let window = popup.window.take();
+        cx.defer(move |cx| close(window, cx));
+    }
+}
+enum Kind {
+    Tray,
+    Pin(WindowId),
+    Options,
+}
 struct Menu {
     scroll: ScrollHandle,
     focus: FocusHandle,
     items: Vec<Item>,
     selected: Option<usize>,
+    pad: f32,
+    row: f32,
 }
 fn next(items: &[Item], selected: Option<usize>, up: bool) -> Option<usize> {
     let n = items.len();
@@ -144,23 +182,68 @@ fn choose(w: &mut Window, cx: &mut App, item: &Item) {
     }
 }
 pub(super) fn show(cx: &mut App, pos: Pt, items: Vec<Item>) {
+    present(cx, pos, items, Kind::Options)
+}
+pub(super) fn pin(cx: &mut App, owner: AnyWindowHandle, items: Vec<Item>) {
+    present(cx, capture::cursor(), items, Kind::Pin(owner.window_id()))
+}
+fn place(cursor: Pt, work: Rect, scale: f32, w: f32, h: f32, pad: f32) -> Rect {
+    let scale = if scale > 0. { scale as f64 } else { 1. };
+    let physical = |n: f32| (n as f64 * scale).round() as i32;
+    let (w, h) = (physical(w).max(1), physical(h).max(1));
+    let mut card = Rect::xywh(cursor.x, cursor.y, w, h);
+    if !work.empty() {
+        let x = if card.r > work.r {
+            cursor.x - w
+        } else {
+            cursor.x
+        };
+        let y = if card.b > work.b {
+            cursor.y - h
+        } else {
+            cursor.y
+        };
+        card = Rect::xywh(x, y, w, h).fit(work);
+    }
+    card.grow(physical(pad).max(0))
+}
+fn present(cx: &mut App, pos: Pt, items: Vec<Item>, kind: Kind) {
     let Some(m) = capture::at(pos) else { return };
+    let mut work = if m.work.empty() { m.bounds } else { m.work };
+    let (w, row, pad, owner) = match kind {
+        Kind::Tray => {
+            let area = work.grow(-((8. * m.scale).round() as i32));
+            if !area.empty() {
+                work = area;
+            }
+            (228., 28, 14., None)
+        }
+        Kind::Pin(id) => (216., 28, 14., Some(id)),
+        Kind::Options => (260., 31, 0., None),
+    };
     let h = items
         .iter()
-        .map(|i| if i.action.is_none() { 9 } else { 31 })
+        .map(|i| if i.action.is_none() { 9 } else { row })
         .sum::<i32>()
-        + 14;
-    let r = Rect::xywh(
-        pos.x,
-        pos.y,
-        (260. * m.scale).round() as _,
-        (h as f32 * m.scale).ceil() as _,
-    )
-    .fit(m.work);
-    open(popup_opts(r, true, false), cx, move |w, cx| {
+        + 12;
+    let r = place(pos, work, m.scale, w, h as f32, pad);
+    let popup = &mut edit(cx).menu;
+    let last = popup.window.take();
+    popup.owner = owner;
+    popup.generation += 1;
+    let generation = popup.generation;
+    close(last, cx);
+    open(popup_opts(r, true, pad > 0.), cx, move |w, cx| {
+        let live = cx.has_global::<Desktop>() && state(cx).menu.generation == generation;
         let h = win::hwnd(w);
-        let _ = win::popup(h, r, true, true);
-        win::foreground(h);
+        if live {
+            edit(cx).menu.window = Some(w.window_handle());
+            w.set_window_title("PinPix Menu");
+            let _ = win::popup(h, r, true, true);
+            win::foreground(h);
+        } else {
+            w.remove_window();
+        }
         cx.new(|cx| {
             let focus = cx.focus_handle();
             focus.focus(w, cx);
@@ -174,6 +257,8 @@ pub(super) fn show(cx: &mut App, pos: Pt, items: Vec<Item>) {
                 scroll: ScrollHandle::new(),
                 focus,
                 items,
+                row: row as f32,
+                pad,
                 selected: None,
             }
         })
@@ -187,9 +272,13 @@ impl Render for Menu {
             .track_focus(&self.focus)
             .size_full()
             .bg(p.surface)
-            .p(px(6.))
+            .border_1()
+            .border_color(p.line)
+            .p(px(5.))
+            .when(self.pad > 0., |d| d.shadow_lg().rounded(px(13.)))
+            .on_mouse_down_out(|_, w, _| w.remove_window())
             .text_color(p.text)
-            .text_size(px(13.))
+            .text_size(px(12.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
@@ -239,13 +328,13 @@ impl Render for Menu {
                     .rounded(px(7.))
                     .px(px(8.))
                     .gap(px(9.))
-                    .h(px(31.))
+                    .h(px(self.row))
                     .flex_shrink_0()
                     .when(self.selected == Some(i), |v| v.bg(p.hover))
                     .when(item.enabled, |v| {
                         v.cursor_pointer()
-                            .on_hover(cx.listener(move |this, hover: &bool, _, cx| {
-                                if *hover {
+                            .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                                if this.selected != Some(i) {
                                     this.selected = Some(i);
                                     cx.notify()
                                 }
@@ -254,8 +343,16 @@ impl Render for Menu {
                                 cx.listener(move |this, _, w, cx| choose(w, cx, &this.items[i])),
                             )
                     })
-                    .child(icon(item.icon, fg, 15.))
+                    .child(icon(
+                        item.icon,
+                        if item.checked { p.accent } else { fg },
+                        13.5,
+                    ))
                     .child(div().flex_1().truncate().child(item.label.clone()))
+                    .when(item.checked, |v| {
+                        v.font_weight(FontWeight::MEDIUM)
+                            .child(icon("check", p.accent, 12.))
+                    })
                     .child(
                         div()
                             .text_size(px(11.))
@@ -264,7 +361,7 @@ impl Render for Menu {
                     ),
             );
         }
-        root
+        div().size_full().p(px(self.pad)).child(root)
     }
 }
 #[cfg(test)]
@@ -287,3 +384,6 @@ mod tests {
         assert_eq!(next(&items[2..4], None, true), None);
     }
 }
+
+#[cfg(test)]
+mod checks;

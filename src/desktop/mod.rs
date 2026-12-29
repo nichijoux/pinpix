@@ -40,6 +40,7 @@ use pinpix::{
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 struct Desktop {
+    menu: menu::Open,
     jobs: Jobs,
     updates: updates::State,
     recording: Option<recording::Session>,
@@ -169,6 +170,7 @@ pub fn start_with_jobs(
         .into_rgba8();
     let lang = Language::resolve(&settings.language);
     cx.set_global(Desktop {
+        menu: Default::default(),
         jobs,
         updates: Default::default(),
         recording: None,
@@ -239,6 +241,7 @@ pub fn start_with_jobs(
         overlay::closed(cx, id);
         scroll::closed(cx, id);
         recording::closed(cx, id);
+        menu::closed(cx, id);
         toast::closed(cx, id);
         let s = edit(cx);
         if s.panel.is_some_and(|h| h.window_id() == id) {

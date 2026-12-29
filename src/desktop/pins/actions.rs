@@ -158,7 +158,7 @@ impl Pin {
         let mut items = Vec::new();
         if self.card.image().is_some() {
             let selected = !self.words.selected.is_empty();
-            if selected {
+            if selected && !self.small {
                 items.push(entry("pin.menu_copy_text", "copy", Action::Copy, "Ctrl+C"));
                 for (label, style) in selection::MARKS {
                     items.push(entry(label, "pencil", Action::Mark(style), ""))
@@ -174,39 +174,18 @@ impl Pin {
                     if selected { "" } else { "Ctrl+C" },
                 ),
                 entry("pin.menu_export", "save", Action::Export, ""),
-                entry("pin.menu_ocr", "scan-text", Action::Ocr, ""),
+                entry("pin.menu_annotate", "pencil", Action::Annotate, "").checked(self.annotating),
                 entry("pin.menu_translate", "languages", Action::Translate, ""),
+                entry("pin.menu_ocr", "scan-text", Action::Ocr, ""),
                 entry("pin.menu_scan_qrcode", "scan-qr-code", Action::Scan, ""),
-                entry(
-                    "pin.menu_annotate",
-                    if self.annotating { "check" } else { "pencil" },
-                    Action::Annotate,
-                    "",
-                )
-                .enabled(!self.small),
                 Item::line(),
                 entry("pin.menu_rotate", "rotate-cw", Action::Rotate, "R"),
-                entry(
-                    "pin.menu_flip_h",
-                    if self.transform.flipped {
-                        "check"
-                    } else {
-                        "flip-horizontal"
-                    },
-                    Action::Flip,
-                    "H",
-                ),
-                entry(
-                    "pin.menu_grayscale",
-                    if self.transform.gray {
-                        "check"
-                    } else {
-                        "contrast"
-                    },
-                    Action::Gray,
-                    "G",
-                ),
-                entry("pin.menu_reset_size", "maximize", Action::Actual, "0"),
+                entry("pin.menu_flip_h", "flip-horizontal", Action::Flip, "H")
+                    .checked(self.transform.flipped),
+                entry("pin.menu_grayscale", "contrast", Action::Gray, "G")
+                    .checked(self.transform.gray),
+                entry("pin.menu_reset_size", "maximize", Action::Actual, "0")
+                    .enabled(self.small || (self.transform.scale - 1.).abs() >= 0.01),
             ]);
         } else {
             let k = match self.card {
@@ -217,16 +196,11 @@ impl Pin {
             items.push(entry(k, "copy", Action::Copy, "Ctrl+C"));
         }
         items.extend([
-            entry(
-                "pin.menu_thumbnail",
-                if self.small { "check" } else { "minimize-2" },
-                Action::Small,
-                "M",
-            ),
-            entry("pin.menu_passthrough", "ghost", Action::Pass, "T"),
+            entry("pin.menu_thumbnail", "minimize-2", Action::Small, "M").checked(self.small),
+            entry("pin.menu_passthrough", "ghost", Action::Pass, "T").checked(self.through),
             Item::line(),
             entry("pin.menu_close", "x", Action::Close, "Esc").danger(),
         ]);
-        menu::show(cx, capture::cursor(), items);
+        menu::pin(cx, self.handle, items);
     }
 }
