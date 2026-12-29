@@ -14,6 +14,7 @@ pub mod locale;
 pub mod native;
 pub mod ocr;
 pub mod pin;
+pub mod record;
 pub mod redact;
 pub mod scroll;
 pub mod settings;
