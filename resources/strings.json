@@ -1,0 +1,1262 @@
+{
+  "app.tooltip": [
+    "PinPix",
+    "PinPix"
+  ],
+  "app.version_prefix": [
+    "v%s",
+    "v%s"
+  ],
+  "nav.quick_start": [
+    "工作台",
+    "Workspace"
+  ],
+  "nav.general": [
+    "常规",
+    "General"
+  ],
+  "nav.hotkeys": [
+    "快捷键",
+    "Shortcuts"
+  ],
+  "nav.ai": [
+    "识别与 AI",
+    "OCR & AI"
+  ],
+  "nav.about": [
+    "关于",
+    "About"
+  ],
+  "nav.about_title": [
+    "关于",
+    "About"
+  ],
+  "theme.switch_dark": [
+    "深色",
+    "Dark"
+  ],
+  "theme.switch_light": [
+    "浅色",
+    "Light"
+  ],
+  "home.section_capture": [
+    "工作台",
+    "Workspace"
+  ],
+  "home.capture_rect": [
+    "区域截图",
+    "Area Capture"
+  ],
+  "home.capture_scroll": [
+    "长截图",
+    "Scroll Capture"
+  ],
+  "home.capture_record": [
+    "录屏",
+    "Record"
+  ],
+  "home.pin_clipboard": [
+    "贴剪贴板",
+    "Pin Clipboard"
+  ],
+  "home.fullscreen": [
+    "全屏",
+    "Fullscreen"
+  ],
+  "home.delay_capture": [
+    "%d 秒延时",
+    "%ds Delay"
+  ],
+  "home.restore_pin": [
+    "恢复贴图",
+    "Restore Pin"
+  ],
+  "home.qrcode_tool": [
+    "二维码",
+    "QR Code"
+  ],
+  "home.scan_qrcode": [
+    "识别二维码",
+    "Scan QR"
+  ],
+  "home.recent_captures": [
+    "最近截图 (%d)",
+    "Recent (%d)"
+  ],
+  "home.clear": [
+    "清空",
+    "Clear"
+  ],
+  "home.empty_hint": [
+    "按 %s 开始截图",
+    "Press %s to capture"
+  ],
+  "home.pin_item_label": [
+    "贴图 %s",
+    "Pin %s"
+  ],
+  "home.click_to_pin": [
+    "点击贴图，或拖出为 PNG",
+    "Click to pin, or drag out PNG"
+  ],
+  "home.pin": [
+    "贴图",
+    "Pin"
+  ],
+  "home.copy": [
+    "复制",
+    "Copy"
+  ],
+  "home.export_preview": [
+    "导出",
+    "Export"
+  ],
+  "home.ocr": [
+    "提取文字",
+    "Extract Text"
+  ],
+  "home.delete_item": [
+    "删除",
+    "Delete"
+  ],
+  "home.active_pins": [
+    "屏幕贴图 (%d)",
+    "Active Pins (%d)"
+  ],
+  "home.passthrough_badge": [
+    "%d 个穿透",
+    "%d pass-through"
+  ],
+  "home.disable_passthrough": [
+    "取消穿透",
+    "Disable Pass-Through"
+  ],
+  "home.close_all_pins": [
+    "全部关闭",
+    "Close All"
+  ],
+  "gen.section_startup": [
+    "启动与外观",
+    "Startup & Appearance"
+  ],
+  "gen.launch_at_startup": [
+    "开机启动",
+    "Launch at Startup"
+  ],
+  "gen.section_appearance": [
+    "外观与语言",
+    "Appearance & Language"
+  ],
+  "gen.theme": [
+    "外观",
+    "Appearance"
+  ],
+  "gen.theme_auto": [
+    "跟随系统",
+    "Auto"
+  ],
+  "gen.theme_light": [
+    "浅色",
+    "Light"
+  ],
+  "gen.theme_dark": [
+    "深色",
+    "Dark"
+  ],
+  "gen.language": [
+    "语言",
+    "Language"
+  ],
+  "gen.lang_auto": [
+    "自动",
+    "Auto"
+  ],
+  "gen.lang_zh": [
+    "简体中文",
+    "简体中文"
+  ],
+  "gen.lang_en": [
+    "English",
+    "English"
+  ],
+  "gen.section_export": [
+    "导出样式",
+    "Export Style"
+  ],
+  "gen.default_format": [
+    "默认格式",
+    "Format"
+  ],
+  "gen.corner_radius": [
+    "圆角",
+    "Radius"
+  ],
+  "gen.shadow_size": [
+    "阴影",
+    "Shadow"
+  ],
+  "gen.save_dir": [
+    "保存目录",
+    "Save Directory"
+  ],
+  "gen.browse": [
+    "选择…",
+    "Browse…"
+  ],
+  "gen.choose_save_dir": [
+    "选择保存目录",
+    "Choose Save Directory"
+  ],
+  "gen.watermark": [
+    "水印",
+    "Watermark"
+  ],
+  "gen.section_scroll_rec": [
+    "长截图与录屏",
+    "Scroll & Recording"
+  ],
+  "gen.auto_crop_scroll": [
+    "回滚自动裁剪",
+    "Auto-Crop Reverse Scroll"
+  ],
+  "gen.record_inputs": [
+    "显示按键与点击",
+    "Show Keys & Clicks"
+  ],
+  "gen.record_fps": [
+    "帧率",
+    "FPS"
+  ],
+  "gen.section_sync": [
+    "同步与备份",
+    "Sync & Backup"
+  ],
+  "gen.sync_path": [
+    "同步目录",
+    "Sync Folder"
+  ],
+  "gen.sync_path_empty": [
+    "未设置",
+    "Not set"
+  ],
+  "gen.choose_sync_dir": [
+    "选择同步目录",
+    "Choose Sync Folder"
+  ],
+  "gen.import_export": [
+    "配置迁移",
+    "Settings File"
+  ],
+  "gen.export_cfg": [
+    "导出…",
+    "Export…"
+  ],
+  "gen.import_cfg": [
+    "导入…",
+    "Import…"
+  ],
+  "gen.export_cfg_title": [
+    "导出配置",
+    "Export Settings"
+  ],
+  "gen.import_cfg_title": [
+    "导入配置",
+    "Import Settings"
+  ],
+  "hk.capture": [
+    "区域截图",
+    "Area Capture"
+  ],
+  "hk.pin_clipboard": [
+    "贴剪贴板",
+    "Pin Clipboard"
+  ],
+  "hk.restore_pin": [
+    "恢复贴图",
+    "Restore Pin"
+  ],
+  "hk.scroll": [
+    "长截图",
+    "Scroll Capture"
+  ],
+  "hk.record": [
+    "录屏",
+    "Record"
+  ],
+  "hk.fullscreen": [
+    "全屏截图",
+    "Fullscreen"
+  ],
+  "hk.delay": [
+    "延时截图",
+    "Delayed Capture"
+  ],
+  "hk.reset_default": [
+    "恢复默认",
+    "Reset Defaults"
+  ],
+  "hk.set_label": [
+    "设置%s快捷键",
+    "Set %s Shortcut"
+  ],
+  "hk.press_prompt": [
+    "按下组合键…",
+    "Press shortcut…"
+  ],
+  "hk.esc_cancel": [
+    "Esc 取消",
+    "Esc cancel"
+  ],
+  "hk.click_to_record": [
+    "未绑定",
+    "Unbound"
+  ],
+  "hk.click_to_edit": [
+    "修改",
+    "Edit"
+  ],
+  "hk.need_mod_hint": [
+    "需配合 Ctrl / Alt / Shift 或 F1–F12",
+    "Use Ctrl / Alt / Shift or F1–F12"
+  ],
+  "ai.section_ocr": [
+    "本地 OCR",
+    "Local OCR"
+  ],
+  "ai.ocr_engine": [
+    "识别引擎",
+    "Engine"
+  ],
+  "ai.ocr_system": [
+    "系统原生",
+    "Windows Native"
+  ],
+  "ai.ocr_ppocr": [
+    "PP-OCRv6",
+    "PP-OCRv6"
+  ],
+  "ai.ppocr_title": [
+    "PP-OCRv6 离线模型",
+    "PP-OCRv6 Offline Model"
+  ],
+  "ai.ppocr_not_ready": [
+    "未安装 · 约 35 MB",
+    "Not installed · ~35 MB"
+  ],
+  "ai.ppocr_ready_sub": [
+    "已就绪 · %s",
+    "Ready · %s"
+  ],
+  "ai.ppocr_connecting": [
+    "下载模型中…",
+    "Downloading model…"
+  ],
+  "ai.ppocr_canceled": [
+    "已取消下载",
+    "Download canceled"
+  ],
+  "ai.download_engine": [
+    "下载",
+    "Download"
+  ],
+  "ai.remove_model": [
+    "移除",
+    "Remove"
+  ],
+  "ai.cancel": [
+    "取消",
+    "Cancel"
+  ],
+  "ai.redact_keywords": [
+    "敏感词打码",
+    "Redact Keywords"
+  ],
+  "ai.redact_ph": [
+    "API_KEY, Secret",
+    "API_KEY, Secret"
+  ],
+  "ai.section_vision": [
+    "AI 接口",
+    "AI Providers"
+  ],
+  "ai.active_profile": [
+    "当前配置",
+    "Active AI Profile"
+  ],
+  "ai.profile_count": [
+    "%d 套配置",
+    "%d profiles"
+  ],
+  "ai.add_profile": [
+    "新增",
+    "Add"
+  ],
+  "ai.delete_profile": [
+    "删除",
+    "Delete"
+  ],
+  "ai.profile_name": [
+    "名称",
+    "Name"
+  ],
+  "ai.base_url": [
+    "接口地址",
+    "Base URL"
+  ],
+  "ai.api_key": [
+    "API Key",
+    "API Key"
+  ],
+  "ai.model_name": [
+    "模型",
+    "Model"
+  ],
+  "ai.model_input": [
+    "输入模型名称",
+    "Enter vision model name"
+  ],
+  "ai.remote_models": [
+    "远端模型",
+    "Remote Models"
+  ],
+  "ai.fetch_models": [
+    "获取列表",
+    "Fetch Models"
+  ],
+  "ai.choose_model": [
+    "选择模型…",
+    "Choose a model…"
+  ],
+  "ai.models_loading": [
+    "获取中…",
+    "Fetching…"
+  ],
+  "ai.models_count": [
+    "已获取 %d 个",
+    "%d models"
+  ],
+  "ai.models_empty": [
+    "未返回模型",
+    "No models returned"
+  ],
+  "ai.models_error": [
+    "获取失败：%s",
+    "Fetch failed: %s"
+  ],
+  "ai.target_lang": [
+    "翻译目标语言",
+    "Target Language"
+  ],
+  "ai.new_profile_name": [
+    "配置 %d",
+    "Profile %d"
+  ],
+  "about.section_update": [
+    "更新",
+    "Updates"
+  ],
+  "about.auto_check": [
+    "自动检查更新",
+    "Check Automatically"
+  ],
+  "about.version_status": [
+    "版本状态",
+    "Status"
+  ],
+  "about.up_to_date": [
+    "已是最新",
+    "Up to date"
+  ],
+  "about.update_found": [
+    "发现 v%s",
+    "v%s available"
+  ],
+  "about.update_now": [
+    "立即更新",
+    "Update Now"
+  ],
+  "about.checking": [
+    "检查中…",
+    "Checking…"
+  ],
+  "about.check_updates": [
+    "检查更新",
+    "Check Updates"
+  ],
+  "about.section_data": [
+    "数据",
+    "Data"
+  ],
+  "about.config_dir": [
+    "配置目录",
+    "Config Directory"
+  ],
+  "about.copy_path": [
+    "复制路径",
+    "Copy Path"
+  ],
+  "tray.capture": [
+    "区域截图",
+    "Area Capture"
+  ],
+  "tray.scroll": [
+    "长截图",
+    "Scroll Capture"
+  ],
+  "tray.record": [
+    "录屏",
+    "Record"
+  ],
+  "tray.fullscreen": [
+    "全屏截图",
+    "Fullscreen"
+  ],
+  "tray.delay": [
+    "%d 秒延时截图",
+    "%ds Delay Capture"
+  ],
+  "tray.pin_clipboard": [
+    "贴剪贴板",
+    "Pin Clipboard"
+  ],
+  "tray.restore_pin": [
+    "恢复贴图",
+    "Restore Pin"
+  ],
+  "tray.disable_passthrough": [
+    "取消贴图穿透 (%d)",
+    "Disable Pass-Through (%d)"
+  ],
+  "tray.close_all_pins": [
+    "关闭全部贴图 (%d)",
+    "Close All Pins (%d)"
+  ],
+  "tray.qrcode": [
+    "生成二维码…",
+    "QR Code…"
+  ],
+  "tray.open_panel": [
+    "主窗口",
+    "Workspace"
+  ],
+  "tray.preferences": [
+    "设置…",
+    "Settings…"
+  ],
+  "tray.update_found": [
+    "更新至 v%s…",
+    "Update to v%s…"
+  ],
+  "tray.check_updates": [
+    "检查更新…",
+    "Check Updates…"
+  ],
+  "tray.quit": [
+    "退出",
+    "Quit"
+  ],
+  "ov.entire_screen": [
+    "全屏",
+    "Entire Screen"
+  ],
+  "ov.snap_hint": [
+    "单击选中 / 拖拽框选",
+    "Click to select / Drag to crop"
+  ],
+  "ov.loupe_copy": [
+    "C 复制 · Shift 切换",
+    "C Copy · Shift Format"
+  ],
+  "ov.shape_rect": [
+    "矩形",
+    "Rect"
+  ],
+  "ov.shape_free": [
+    "自由",
+    "Free"
+  ],
+  "ov.shape_poly": [
+    "多边形",
+    "Poly"
+  ],
+  "ov.tool_rect": [
+    "矩形 (R)",
+    "Rectangle (R)"
+  ],
+  "ov.tool_ellipse": [
+    "椭圆 (O)",
+    "Ellipse (O)"
+  ],
+  "ov.tool_arrow": [
+    "箭头 (A)",
+    "Arrow (A)"
+  ],
+  "ov.tool_brush": [
+    "画笔 (P)",
+    "Brush (P)"
+  ],
+  "ov.tool_highlight": [
+    "荧光笔 (H)",
+    "Highlighter (H)"
+  ],
+  "ov.tool_text": [
+    "文字 (T)",
+    "Text (T)"
+  ],
+  "ov.tool_step": [
+    "序号 (N)",
+    "Step (N)"
+  ],
+  "ov.tool_mosaic": [
+    "马赛克 (X)",
+    "Mosaic (X)"
+  ],
+  "ov.tool_automosaic": [
+    "自动打码",
+    "Auto Redact"
+  ],
+  "ov.tool_more": [
+    "更多工具",
+    "More Tools"
+  ],
+  "ov.switch_scroll": [
+    "长截图",
+    "Scroll Capture"
+  ],
+  "ov.switch_record": [
+    "录屏",
+    "Record"
+  ],
+  "ov.local_ocr": [
+    "提取文字",
+    "Extract Text"
+  ],
+  "ov.scan_qrcode": [
+    "识别二维码",
+    "Scan QR"
+  ],
+  "ov.ai_suite": [
+    "AI 工具",
+    "AI Tools"
+  ],
+  "ov.undo": [
+    "撤销 (Ctrl+Z)",
+    "Undo (Ctrl+Z)"
+  ],
+  "ov.redo": [
+    "重做 (Ctrl+Y)",
+    "Redo (Ctrl+Y)"
+  ],
+  "ov.pin": [
+    "贴图",
+    "Pin"
+  ],
+  "ov.export": [
+    "导出",
+    "Export"
+  ],
+  "ov.done": [
+    "完成",
+    "Done"
+  ],
+  "ov.copy_tip": [
+    "复制并完成 (Enter)",
+    "Copy & Done (Enter)"
+  ],
+  "ov.cancel": [
+    "取消 (Esc)",
+    "Cancel (Esc)"
+  ],
+  "ov.more_select": [
+    "选择",
+    "Select"
+  ],
+  "ov.more_spotlight": [
+    "聚光灯",
+    "Spotlight"
+  ],
+  "ov.more_polyline": [
+    "折线",
+    "Polyline"
+  ],
+  "ov.more_magnifier": [
+    "放大镜",
+    "Magnifier"
+  ],
+  "ov.more_watermark": [
+    "水印",
+    "Watermark"
+  ],
+  "ov.more_blur": [
+    "模糊",
+    "Blur"
+  ],
+  "ov.more_eraser": [
+    "擦除",
+    "Erase"
+  ],
+  "ov.more_ruler": [
+    "测距",
+    "Ruler"
+  ],
+  "ov.ai_translate": [
+    "翻译",
+    "Translate"
+  ],
+  "ov.ai_document": [
+    "文档",
+    "Document"
+  ],
+  "ov.ai_table": [
+    "表格",
+    "Table"
+  ],
+  "ov.ai_formula": [
+    "公式",
+    "LaTeX"
+  ],
+  "ov.ai_barcode": [
+    "扫码",
+    "Scan QR"
+  ],
+  "ov.stroke_weight": [
+    "粗细 %.0f",
+    "Stroke %.0f"
+  ],
+  "ov.color_swatch": [
+    "颜色",
+    "Color"
+  ],
+  "ov.fill_toggle": [
+    "填充切换",
+    "Fill Toggle"
+  ],
+  "ov.filled": [
+    "实心",
+    "Fill"
+  ],
+  "ov.stroked": [
+    "描边",
+    "Stroke"
+  ],
+  "pin.copy_text": [
+    "复制文字",
+    "Copy Text"
+  ],
+  "pin.mark_highlight": [
+    "荧光笔",
+    "Highlight"
+  ],
+  "pin.mark_wavy": [
+    "波浪线",
+    "Wavy"
+  ],
+  "pin.mark_underline": [
+    "下划线",
+    "Underline"
+  ],
+  "pin.mark_strike": [
+    "删除线",
+    "Strike"
+  ],
+  "pin.text_card": [
+    "文本贴图",
+    "Text Pin"
+  ],
+  "pin.menu_copy_text": [
+    "复制选中文字",
+    "Copy Selected Text"
+  ],
+  "pin.menu_copy_image": [
+    "复制图片",
+    "Copy Image"
+  ],
+  "pin.menu_copy_content": [
+    "复制文本",
+    "Copy Text"
+  ],
+  "pin.menu_copy_color": [
+    "复制 HEX",
+    "Copy HEX"
+  ],
+  "pin.menu_copy_path": [
+    "复制路径",
+    "Copy Path"
+  ],
+  "pin.menu_clear_selection": [
+    "取消选择",
+    "Clear Selection"
+  ],
+  "pin.menu_export": [
+    "导出…",
+    "Export…"
+  ],
+  "pin.menu_annotate": [
+    "标注",
+    "Annotate"
+  ],
+  "pin.menu_ocr": [
+    "提取文字",
+    "Extract Text"
+  ],
+  "pin.menu_scan_qrcode": [
+    "识别二维码",
+    "Scan QR"
+  ],
+  "pin.menu_translate": [
+    "AI 翻译",
+    "AI Translate"
+  ],
+  "pin.menu_rotate": [
+    "旋转 90°",
+    "Rotate 90°"
+  ],
+  "pin.menu_flip_h": [
+    "水平翻转",
+    "Flip Horizontal"
+  ],
+  "pin.menu_grayscale": [
+    "灰度",
+    "Grayscale"
+  ],
+  "pin.menu_reset_size": [
+    "原始大小",
+    "Actual Size"
+  ],
+  "pin.menu_thumbnail": [
+    "缩略图",
+    "Thumbnail"
+  ],
+  "pin.menu_passthrough": [
+    "鼠标穿透",
+    "Pass-Through"
+  ],
+  "pin.menu_close": [
+    "关闭",
+    "Close"
+  ],
+  "pin.annotate_arrow": [
+    "箭头",
+    "Arrow"
+  ],
+  "pin.annotate_brush": [
+    "画笔",
+    "Brush"
+  ],
+  "pin.annotate_rect": [
+    "矩形",
+    "Rect"
+  ],
+  "pin.annotate_undo": [
+    "撤销",
+    "Undo"
+  ],
+  "pin.annotate_done": [
+    "完成",
+    "Done"
+  ],
+  "scroll.live_preview": [
+    "预览",
+    "Preview"
+  ],
+  "scroll.stop_auto": [
+    "停止",
+    "Stop"
+  ],
+  "scroll.start_auto": [
+    "自动滚动",
+    "Auto Scroll"
+  ],
+  "scroll.horizontal": [
+    "横向",
+    "Horizontal"
+  ],
+  "scroll.vertical": [
+    "纵向",
+    "Vertical"
+  ],
+  "scroll.auto_crop": [
+    "自动裁剪",
+    "Auto Crop"
+  ],
+  "scroll.crop_top": [
+    "裁顶",
+    "Crop Top"
+  ],
+  "scroll.crop_bottom": [
+    "裁底",
+    "Crop Bottom"
+  ],
+  "scroll.failed": [
+    "长截图启动失败：%s",
+    "Scroll capture failed: %s"
+  ],
+  "record.pause": [
+    "暂停",
+    "Pause"
+  ],
+  "record.resume": [
+    "继续",
+    "Resume"
+  ],
+  "record.stop_trim": [
+    "停止",
+    "Stop"
+  ],
+  "record.failed": [
+    "录屏启动失败：%s",
+    "Recording failed: %s"
+  ],
+  "record.storage": [
+    "无法读写录屏临时文件，请检查数据目录与剩余空间",
+    "Cannot access recording data. Check the data directory and free space."
+  ],
+  "record.trim_title": [
+    "剪辑与导出",
+    "Trim & Export"
+  ],
+  "record.trim_heading": [
+    "剪辑与导出",
+    "Trim & Export"
+  ],
+  "record.start_frame": [
+    "起点",
+    "Start"
+  ],
+  "record.end_frame": [
+    "终点",
+    "End"
+  ],
+  "record.format": [
+    "格式",
+    "Format"
+  ],
+  "record.exporting": [
+    "导出中…",
+    "Exporting…"
+  ],
+  "record.export_save": [
+    "导出文件",
+    "Export"
+  ],
+  "record.save_title": [
+    "保存录制",
+    "Save Recording"
+  ],
+  "record.frames_meta": [
+    "%d×%d · %d FPS · %.1fs (%d 帧)",
+    "%d×%d · %d FPS · %.1fs (%d frames)"
+  ],
+  "delay.countdown": [
+    "%d 秒",
+    "%ds"
+  ],
+  "export.win_title": [
+    "导出",
+    "Export"
+  ],
+  "export.heading": [
+    "导出预览",
+    "Export"
+  ],
+  "export.working": [
+    "正在生成预览…",
+    "Preparing preview…"
+  ],
+  "export.error": [
+    "预览失败",
+    "Preview failed"
+  ],
+  "export.format": [
+    "格式",
+    "Format"
+  ],
+  "export.quality": [
+    "画质",
+    "Quality"
+  ],
+  "export.radius": [
+    "圆角",
+    "Radius"
+  ],
+  "export.shadow": [
+    "阴影",
+    "Shadow"
+  ],
+  "export.copy_image": [
+    "复制图片",
+    "Copy Image"
+  ],
+  "export.save_file": [
+    "保存文件",
+    "Save"
+  ],
+  "export.save_title": [
+    "保存截图",
+    "Save Capture"
+  ],
+  "ocr.win_title": [
+    "提取文字",
+    "Extract Text"
+  ],
+  "ocr.heading": [
+    "提取文字",
+    "Extract Text"
+  ],
+  "ocr.privacy_badge": [
+    "本地离线",
+    "Offline"
+  ],
+  "ocr.recognizing": [
+    "识别中…",
+    "Recognizing…"
+  ],
+  "ocr.no_text": [
+    "未检测到文字",
+    "No text detected"
+  ],
+  "ocr.pin_as_text": [
+    "贴为文本",
+    "Pin as Text"
+  ],
+  "ocr.copy_all": [
+    "复制全部",
+    "Copy All"
+  ],
+  "ai.win_translate": [
+    "AI 翻译",
+    "AI Translate"
+  ],
+  "ai.win_document": [
+    "文档识别",
+    "Document OCR"
+  ],
+  "ai.win_table": [
+    "表格识别",
+    "Table OCR"
+  ],
+  "ai.win_formula": [
+    "公式识别",
+    "Formula LaTeX"
+  ],
+  "ai.analyzing": [
+    "解析中…",
+    "Analyzing…"
+  ],
+  "ai.goto_settings": [
+    "配置 AI",
+    "AI Settings"
+  ],
+  "ai.retry": [
+    "重试",
+    "Retry"
+  ],
+  "ai.export_docx": [
+    "导出 Word",
+    "Export Word"
+  ],
+  "ai.export_md": [
+    "导出 Markdown",
+    "Export Markdown"
+  ],
+  "ai.export_xlsx": [
+    "导出 Excel",
+    "Export Excel"
+  ],
+  "ai.export_csv": [
+    "导出 CSV",
+    "Export CSV"
+  ],
+  "ai.rerun": [
+    "重新识别",
+    "Re-run"
+  ],
+  "ai.copy_result": [
+    "复制结果",
+    "Copy Result"
+  ],
+  "barcode.win_title": [
+    "二维码",
+    "QR Code"
+  ],
+  "barcode.heading": [
+    "二维码",
+    "QR Code"
+  ],
+  "barcode.results": [
+    "识别",
+    "Scan"
+  ],
+  "barcode.generate": [
+    "生成",
+    "Generate"
+  ],
+  "barcode.format": [
+    "格式：%s",
+    "Format: %s"
+  ],
+  "barcode.pin_text": [
+    "贴为文本",
+    "Pin as Text"
+  ],
+  "barcode.copy_content": [
+    "复制内容",
+    "Copy"
+  ],
+  "barcode.pin_image": [
+    "贴图",
+    "Pin"
+  ],
+  "barcode.copy_qrcode": [
+    "复制图片",
+    "Copy Image"
+  ],
+  "barcode.qrcode": [
+    "二维码",
+    "QR Code"
+  ],
+  "barcode.scanning": [
+    "识别中…",
+    "Scanning…"
+  ],
+  "barcode.not_found": [
+    "未检测到二维码或条码",
+    "No QR or barcode found"
+  ],
+  "toast.open_folder": [
+    "打开目录",
+    "Open Folder"
+  ],
+  "toast.startup_failed": [
+    "开机启动设置失败：%s",
+    "Startup update failed: %s"
+  ],
+  "toast.copied": [
+    "已复制",
+    "Copied"
+  ],
+  "toast.copied_text": [
+    "已复制文字",
+    "Text copied"
+  ],
+  "toast.copied_color": [
+    "已复制 %s",
+    "Copied %s"
+  ],
+  "toast.copy_failed": [
+    "复制失败：%s",
+    "Copy failed: %s"
+  ],
+  "toast.export_failed": [
+    "导出失败：%s",
+    "Export failed: %s"
+  ],
+  "toast.save_failed": [
+    "保存失败：%s",
+    "Save failed: %s"
+  ],
+  "toast.saved_file": [
+    "已保存 %s (%s)",
+    "Saved %s (%s)"
+  ],
+  "toast.exported_file": [
+    "已导出 %s",
+    "Exported %s"
+  ],
+  "toast.config_exported": [
+    "配置已导出",
+    "Settings exported"
+  ],
+  "toast.config_imported": [
+    "配置已导入",
+    "Settings imported"
+  ],
+  "toast.save_dir_updated": [
+    "保存目录已更新",
+    "Save directory updated"
+  ],
+  "toast.sync_path_updated": [
+    "同步目录已更新",
+    "Sync folder updated"
+  ],
+  "toast.hk_cleared": [
+    "已清除快捷键",
+    "Shortcut cleared"
+  ],
+  "toast.hk_bound": [
+    "已绑定 %s",
+    "Bound %s"
+  ],
+  "toast.hk_reset": [
+    "已恢复默认快捷键",
+    "Shortcuts reset"
+  ],
+  "toast.path_copied": [
+    "路径已复制",
+    "Path copied"
+  ],
+  "toast.ai_profile_added": [
+    "已新增配置",
+    "Profile added"
+  ],
+  "toast.ai_profile_deleted": [
+    "已删除配置",
+    "Profile deleted"
+  ],
+  "toast.capture_failed": [
+    "捕获失败",
+    "Capture failed"
+  ],
+  "toast.fullscreen_failed": [
+    "全屏截图失败",
+    "Fullscreen capture failed"
+  ],
+  "toast.clipboard_empty": [
+    "剪贴板为空",
+    "Clipboard is empty"
+  ],
+  "toast.no_closed_pin": [
+    "暂无可恢复贴图",
+    "No closed pin to restore"
+  ],
+  "toast.watermark_added": [
+    "已添加水印",
+    "Watermark added"
+  ],
+  "toast.no_sensitive": [
+    "未检测到敏感信息",
+    "No sensitive data found"
+  ],
+  "toast.redacted_count": [
+    "已打码 %d 处",
+    "Redacted %d item(s)"
+  ],
+  "toast.pin_passthrough": [
+    "已开启鼠标穿透",
+    "Pass-through enabled"
+  ],
+  "toast.passthrough_disabled": [
+    "已取消 %d 个贴图穿透",
+    "Pass-through disabled (%d)"
+  ],
+  "toast.all_pins_closed": [
+    "已关闭全部贴图",
+    "All pins closed"
+  ],
+  "toast.no_recorded_frame": [
+    "未录制到画面",
+    "No frames captured"
+  ],
+  "toast.ppocr_ready": [
+    "PP-OCRv6 已启用",
+    "PP-OCRv6 enabled"
+  ],
+  "toast.ppocr_removed": [
+    "已移除 PP-OCRv6",
+    "PP-OCRv6 removed"
+  ],
+  "toast.ppocr_remove_failed": [
+    "移除失败：%s",
+    "Remove failed: %s"
+  ]
+}

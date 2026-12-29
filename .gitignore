@@ -1,4 +1,5 @@
 # Build outputs & installers
+/target/
 build/
 dist/
 *.exe
