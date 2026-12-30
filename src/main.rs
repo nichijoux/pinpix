@@ -17,6 +17,15 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 fn run() -> anyhow::Result<()> {
+    match pinpix::update::apply::parse_args(env::args_os()) {
+        pinpix::update::Action::Apply { pid, target } => {
+            return pinpix::update::apply::run_apply(pid, &target);
+        }
+        pinpix::update::Action::Cleanup { staged, backup } => {
+            pinpix::update::apply::spawn_cleanup(staged, backup);
+        }
+        pinpix::update::Action::None => {}
+    }
     let Some(mut instance) = Instance::acquire(production_path(), Launch::current())? else {
         return Ok(());
     };

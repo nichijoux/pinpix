@@ -266,3 +266,182 @@ fn cancel_during_body_removes_only_partial() {
     assert_eq!(fs::read(dest).unwrap(), b"valid");
     assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn portable_mode_prefers_portable_asset_and_extracts_checksum() {
+    let body = json!({
+        "tag_name": "v1.3.0",
+        "name": "PinPix v1.3.0",
+        "body": "- 便携版原地更新\n- 支持 SHA256 校验",
+        "html_url": "https://example.invalid/releases/v1.3.0",
+        "assets": [
+            {"name": "pinpix-setup-1.3.0-amd64.exe", "size": 500, "browser_download_url": "https://example.invalid/setup.exe"},
+            {"name": "PinPix-1.3.0-windows-amd64-portable.exe", "size": 400, "browser_download_url": "https://example.invalid/portable.exe"},
+            {"name": "PinPix.exe", "size": 400, "browser_download_url": "https://example.invalid/PinPix.exe"},
+            {"name": "SHA256SUMS.txt", "size": 128, "browser_download_url": "https://example.invalid/SHA256SUMS.txt"}
+        ]
+    })
+    .to_string();
+    let server = Server::new(move |_, _| reply(200, &body));
+    let portable = fetch_for(
+        &server.url(),
+        REPO,
+        "1.1.1",
+        "amd64",
+        InstallMode::Portable,
+        &Cancel::default(),
+    )
+    .unwrap();
+    let pr = portable.release.unwrap();
+    assert_eq!(pr.asset.name, "PinPix-1.3.0-windows-amd64-portable.exe");
+    assert_eq!(pr.asset_kind, InstallMode::Portable);
+    assert_eq!(pr.checksum.as_ref().unwrap().name, "SHA256SUMS.txt");
+
+    let installer = fetch_for(
+        &server.url(),
+        REPO,
+        "1.1.1",
+        "amd64",
+        InstallMode::Installer,
+        &Cancel::default(),
+    )
+    .unwrap();
+    let ir = installer.release.unwrap();
+    assert_eq!(ir.asset.name, "pinpix-setup-1.3.0-amd64.exe");
+    assert_eq!(ir.asset_kind, InstallMode::Installer);
+    assert_eq!(ir.checksum.as_ref().unwrap().name, "SHA256SUMS.txt");
+}
+
+#[test]
+fn sha256_verification_accepts_valid_and_rejects_tampered_or_missing() {
+    let payload = b"pinpix-portable-release-binary";
+    let digest = format!("{:x}", Sha256::digest(payload));
+    let good_manifest = format!(
+        "0000000000000000000000000000000000000000000000000000000000000000  other.exe\n{digest}  PinPix-1.3.0-windows-amd64-portable.exe\n"
+    );
+    let bad_manifest = format!(
+        "{}  PinPix-1.3.0-windows-amd64-portable.exe\n",
+        "f".repeat(64)
+    );
+    let missing_manifest = format!("{digest}  other.exe\n");
+    assert_eq!(
+        parse_sha256sums(&good_manifest, "pinpix-1.3.0-windows-amd64-portable.exe").as_deref(),
+        Some(digest.as_str())
+    );
+    assert!(
+        parse_sha256sums(&missing_manifest, "PinPix-1.3.0-windows-amd64-portable.exe").is_none()
+    );
+
+    let manifest_len = good_manifest.len() as u64;
+    let server = Server::new(move |i, _| match i {
+        0 | 2 | 4 => reply(200, std::str::from_utf8(payload).unwrap()),
+        1 => reply(200, &good_manifest),
+        3 => reply(200, &bad_manifest),
+        _ => reply(200, &missing_manifest),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let asset = Asset {
+        name: "PinPix-1.3.0-windows-amd64-portable.exe".into(),
+        size: payload.len() as u64,
+        url: format!("{}/portable.exe", server.url()),
+    };
+    let checksum = Asset {
+        name: "SHA256SUMS.txt".into(),
+        size: manifest_len,
+        url: format!("{}/SHA256SUMS.txt", server.url()),
+    };
+    let ok_path = download_verified(
+        &asset,
+        Some(&checksum),
+        dir.path(),
+        &Cancel::default(),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(fs::read(&ok_path).unwrap(), payload);
+    fs::remove_file(&ok_path).unwrap();
+
+    let tampered = download_verified(
+        &asset,
+        Some(&checksum),
+        dir.path(),
+        &Cancel::default(),
+        |_| {},
+    )
+    .unwrap_err();
+    assert!(tampered.to_string().contains("SHA-256"), "{tampered}");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    let missing = download_verified(
+        &asset,
+        Some(&checksum),
+        dir.path(),
+        &Cancel::default(),
+        |_| {},
+    )
+    .unwrap_err();
+    assert!(missing.to_string().contains("SHA256SUMS.txt"), "{missing}");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn apply_mode_detection_args_and_safe_replace() {
+    use std::ffi::OsString;
+
+    let d = tempfile::tempdir().unwrap();
+    let portable_dir = d.path().join("portable");
+    let installed_dir = d.path().join("installed");
+    fs::create_dir_all(&portable_dir).unwrap();
+    fs::create_dir_all(&installed_dir).unwrap();
+    let p_exe = portable_dir.join("PinPix.exe");
+    let i_exe = installed_dir.join("PinPix.exe");
+    fs::write(&p_exe, b"old-portable").unwrap();
+    fs::write(&i_exe, b"old-installed").unwrap();
+
+    assert_eq!(apply::detect_mode_with(&p_exe, None), InstallMode::Portable);
+    assert_eq!(
+        apply::detect_mode_with(&i_exe, Some(&installed_dir)),
+        InstallMode::Installer
+    );
+    fs::write(portable_dir.join("uninstall.exe"), b"uninst").unwrap();
+    assert_eq!(
+        apply::detect_mode_with(&p_exe, None),
+        InstallMode::Installer
+    );
+
+    assert_eq!(
+        apply::parse_args([
+            OsString::from("PinPix.exe"),
+            OsString::from(apply::APPLY_FLAG),
+            OsString::from("4242"),
+            OsString::from(r"C:\Tools\PinPix.exe"),
+        ]),
+        Action::Apply {
+            pid: 4242,
+            target: PathBuf::from(r"C:\Tools\PinPix.exe"),
+        }
+    );
+    assert_eq!(
+        apply::parse_args([
+            OsString::from("PinPix.exe"),
+            OsString::from(apply::CLEANUP_FLAG),
+            OsString::from(r"C:\tmp\new.exe"),
+            OsString::from(r"C:\Tools\PinPix.exe.bak"),
+        ]),
+        Action::Cleanup {
+            staged: PathBuf::from(r"C:\tmp\new.exe"),
+            backup: PathBuf::from(r"C:\Tools\PinPix.exe.bak"),
+        }
+    );
+    assert_eq!(
+        apply::parse_args([OsString::from("PinPix.exe")]),
+        Action::None
+    );
+
+    let staged = d.path().join("new-version.exe");
+    fs::write(&staged, b"new-portable-binary").unwrap();
+    let backup = apply::replace_executable(&staged, &p_exe).unwrap();
+    assert_eq!(fs::read(&p_exe).unwrap(), b"new-portable-binary");
+    assert_eq!(fs::read(&backup).unwrap(), b"old-portable");
+    assert!(apply::replace_executable(&p_exe, &p_exe).is_err());
+}

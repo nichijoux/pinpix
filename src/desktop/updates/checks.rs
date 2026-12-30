@@ -119,6 +119,7 @@ fn installer_intent_only_after_complete_transfer_and_quit_only_on_success() {
                             percent: 33.,
                             received: 3,
                             total: 9,
+                            speed_bps: 0,
                         });
                         rx.recv_blocking().unwrap();
                         if stage == 0 {
@@ -128,6 +129,7 @@ fn installer_intent_only_after_complete_transfer_and_quit_only_on_success() {
                             percent: 100.,
                             received: 9,
                             total: 9,
+                            speed_bps: 1024,
                         });
                         Ok(expected)
                     },
@@ -178,4 +180,62 @@ fn installer_intent_only_after_complete_transfer_and_quit_only_on_success() {
             }
         }
     })
+}
+
+#[test]
+fn cancel_download_resets_state_and_dialog_lifecycle_is_clean() {
+    probe::run(async |cx| {
+        let mut offer = result(true, true);
+        offer.release.as_mut().unwrap().notes = "- 修复问题\n- 优化便携版原地升级".into();
+        offer.release.as_mut().unwrap().asset_kind = InstallMode::Portable;
+        respond(cx, false, Ok(offer)).await;
+
+        cx.update(show_dialog);
+        probe::until(cx, |cx| state(cx).updates.dialog.is_some()).await;
+        probe::tick(cx).await;
+
+        let (started_tx, started_rx) = async_channel::bounded(1);
+        cx.update(|cx| {
+            install_with(
+                cx,
+                move |_, _, cancel, report| {
+                    report(Progress {
+                        percent: 25.,
+                        received: 2 << 20,
+                        total: 8 << 20,
+                        speed_bps: 1 << 20,
+                    });
+                    let _ = started_tx.try_send(());
+                    cancel.wait(Duration::from_secs(5))?;
+                    anyhow::bail!("unexpected completion")
+                },
+                |_| panic!("cancelled download must not launch"),
+                |_| panic!("cancelled download must not quit"),
+            );
+        });
+        let _ = started_rx.recv().await;
+        probe::until(cx, |cx| {
+            let s = &state(cx).updates;
+            s.downloading && s.speed_bps == (1 << 20) && s.status.contains("/s")
+        })
+        .await;
+
+        cx.update(cancel_download);
+        probe::until(cx, |cx| !state(cx).updates.downloading).await;
+        cx.update(|cx| {
+            let s = &state(cx).updates;
+            assert!(s.error.is_empty());
+            assert!(s.newer);
+            assert!(s.download_cancel.is_none());
+            assert_eq!(s.percent, 0.);
+            let h = s.dialog.unwrap();
+            h.update(cx, |_, w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+                w.remove_window();
+            })
+            .unwrap();
+        });
+        probe::until(cx, |cx| state(cx).updates.dialog.is_none()).await;
+    });
 }

@@ -314,6 +314,7 @@ pub fn start_with_jobs(
         overlay::closed(cx, id);
         scroll::closed(cx, id);
         recording::closed(cx, id);
+        updates::closed(cx, id);
         menu::closed(cx, id);
         toast::closed(cx, id);
         let s = edit(cx);
