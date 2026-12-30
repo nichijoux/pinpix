@@ -10,7 +10,7 @@ fn base() -> RgbaImage {
         Rgba([
             (3 * x + y) as u8,
             (x + 5 * y) as u8,
-            ((x / 6 ^ y / 5) * 17) as u8,
+            (((x / 6) ^ (y / 5)) * 17) as u8,
             255,
         ])
     })

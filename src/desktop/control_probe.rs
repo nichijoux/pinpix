@@ -34,9 +34,7 @@ fn bounds(desk: usize, handle: usize, name: &str) -> windows::core::Result<Optio
         let mut matched = None;
         for n in 0..children.Length()? {
             let el = children.GetElement(n)?;
-            if el.CurrentControlType()? == UIA_ButtonControlTypeId
-                && el.CurrentName()?.to_string() == name
-            {
+            if el.CurrentControlType()? == UIA_ButtonControlTypeId && el.CurrentName()? == name {
                 let r = Rect::from(el.CurrentBoundingRectangle()?);
                 if !r.empty() {
                     assert!(matched.is_none(), "multiple buttons named {name}");

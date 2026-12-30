@@ -6,7 +6,7 @@ fn lookup_matches_scalar_for_every_half_float() {
         .flat_map(|v| [v, 0x3c00, 0x3800, 0])
         .collect();
     for white in [80., 203.6] {
-        let img = tone_rows(256, 256, white, words.chunks_exact(256 * 4)).unwrap();
+        let img = tone_rows(256, 256, white, words.chunks(256 * 4)).unwrap();
         for (v, pixel) in (0..=u16::MAX).zip(img.pixels()) {
             assert_eq!(pixel.0, tone_pixel([v, 0x3c00, 0x3800], white), "{v:#06x}");
         }

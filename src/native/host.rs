@@ -285,9 +285,11 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn conflict_and_invalid_accelerator_keep_other_slots_live() {
-    let mut keys = Hotkeys::default();
-    keys.delay_capture = "Unknown+5".into();
-    keys.restore_pin.clear();
+    let keys = Hotkeys {
+        delay_capture: "Unknown+5".into(),
+        restore_pin: String::new(),
+        ..Hotkeys::default()
+    };
     let mut attempted = vec![];
     let (bound, failed) = register(&keys, &[0, 1, 2, 3, 4, 5, 6], |id, mods, vk| {
         assert!(mods.contains(MOD_NOREPEAT));

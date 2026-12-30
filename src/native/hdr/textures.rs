@@ -22,8 +22,8 @@ fn create(device: &ID3D11Device, width: u32, format: DXGI_FORMAT, step: usize) -
         format,
         HDR_FORMAT | DXGI_FORMAT_R16G16B16A16_UNORM
     ));
-    let mut rows = vec![[0x3c00u16; 4]; SOURCE_STRIDE * SIZE.1 as usize];
-    for (y, row) in rows.chunks_exact_mut(SOURCE_STRIDE).enumerate() {
+    let mut rows = [[[0x3c00u16; 4]; SOURCE_STRIDE]; SIZE.1 as usize];
+    for (y, row) in rows.iter_mut().enumerate() {
         for (x, pixel) in row[..width as usize].iter_mut().enumerate() {
             *pixel = COLORS[(x + 3 * y + step) % 4];
         }

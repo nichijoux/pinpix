@@ -77,13 +77,8 @@ fn update<R>(
     op: impl FnOnce(Entity<Overlay>, &mut Window, &mut App) -> R,
 ) -> R {
     cx.update(|cx| {
-        let h = state(cx)
-            .capture
-            .windows
-            .iter()
-            .copied()
-            .collect::<Vec<_>>();
-        for h in h {
+        let windows = state(cx).capture.windows.to_vec();
+        for h in windows {
             let v = probe::root::<Overlay>(h, cx);
             if v.read(cx).i == i {
                 return h.update(cx, |_, w, cx| op(v, w, cx)).unwrap();
