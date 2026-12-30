@@ -77,6 +77,6 @@ cargo build --locked --release --target aarch64-pc-windows-msvc
 
 ## 迁移与验证
 
-[验证记录和复跑说明](verification/README.md) 区分了模拟测试、Windows 系统集成和仍需真机的场景，包含性能和资源数据。[用例映射](verification/map.tsv) 关联了 `1660413` 的回归、`e90ea57` 的补充用例和 Rust 测试。根目录保留旧版 Go 源码和原测试用于独立对照。CI 中 Go 对照使用单独的检出目录，Rust 构建、运行和打包不调用它。
+[验证记录和复跑说明](verification/README.md) 区分了模拟测试、Windows 系统集成和仍需真机的场景，包含性能和资源数据。[用例映射](verification/map.tsv) 关联了 `1660413` 的回归、`e90ea57` 的补充用例和 Rust 测试。旧版 Go 源码与原测试保留在对应历史提交中，验证脚本可按需从历史归档恢复；当前工作区与 CI 仅保留 Rust 与 GPUI 实现。
 
 既有版本记录见 [CHANGELOG.md](CHANGELOG.md)。字体及图标等资源说明位于 [resources](resources)，并嵌入程序的 `RCDATA 101` 资源。
