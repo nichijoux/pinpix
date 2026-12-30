@@ -18,11 +18,13 @@ pub fn run<T>(cancel: &Cancel, work: impl Future<Output = Result<T>>) -> Result<
     }))
 }
 pub fn client(timeout_secs: u64) -> Result<Client> {
-    let builder = Client::builder()
+    Ok(client_builder(timeout_secs).build()?)
+}
+pub fn client_builder(timeout_secs: u64) -> reqwest::ClientBuilder {
+    Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(timeout_secs))
-        .user_agent("PinPix/1.0");
-    Ok(builder.build()?)
+        .user_agent("PinPix/1.0")
 }
 
 #[cfg(test)]

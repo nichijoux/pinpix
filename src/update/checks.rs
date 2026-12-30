@@ -13,6 +13,7 @@ fn repository_and_legacy_settings() {
     let s = Settings::load(&file, d.path().into(), None);
     assert_eq!(s.language, "zh-CN");
     assert_eq!(REPO, "nichijoux/pinpix");
+    assert_eq!(WEB, "https://github.com");
     assert_eq!(API, "https://api.github.com");
 }
 
@@ -70,15 +71,10 @@ fn release_status_and_lexical_suffix() {
         assert_eq!(compare(a, b) as i32, sign);
         assert_eq!(compare(b, a) as i32, -sign);
     }
-    let check = |base: &str| {
-        fetch(
-            base,
-            "v1.1.1",
-            ARCH,
-            InstallMode::Installer,
-            &Cancel::default(),
-        )
-    };
+    let web = Server::new(|_, _| reply(503, ""));
+    let mode = InstallMode::Installer;
+    let cancel = Cancel::default();
+    let check = |api: &str| fetch(&web.url(), api, "v1.1.1", ARCH, mode, &cancel);
     for (status, body, fail) in [
         (404, "", ""),
         (429, "", "HTTP 429"),
@@ -89,6 +85,12 @@ fn release_status_and_lexical_suffix() {
     ] {
         let server = Server::new(move |_, _| reply(status, body));
         let res = check(&server.url());
+        let requests = server.requests();
+        assert!(
+            requests[0]
+                .head
+                .starts_with("GET /repos/nichijoux/pinpix/releases/latest ")
+        );
         if fail.is_empty() {
             assert!(res.unwrap().is_none());
         } else {
@@ -97,6 +99,64 @@ fn release_status_and_lexical_suffix() {
     }
     let server = Server::new(|_, _| reply(200, &" ".repeat(BODY_LIMIT + 1)));
     assert!(check(&server.url()).is_err());
+}
+
+fn redirect(location: &str) -> Vec<u8> {
+    format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n").into_bytes()
+}
+
+#[test]
+fn current_tag_skips_api_and_invalid_redirects_fall_back() {
+    let api = Server::new(|_, _| reply(429, ""));
+    let mode = current_mode();
+    let cancel = Cancel::default();
+    let check = |location: String| {
+        let web = Server::new(move |_, _| redirect(&location));
+        fetch(&web.url(), &api.url(), "1.2.0", ARCH, mode, &cancel)
+    };
+    let path = "/nichijoux/pinpix/releases/tag/v1.2.0";
+    assert!(check(path.into()).unwrap().is_none());
+    assert!(api.requests().is_empty());
+    for bad in [
+        format!("{}{path}", api.url()),
+        path.replace("nichijoux", "other"),
+        format!("{path}/extra"),
+    ] {
+        assert!(check(bad).unwrap_err().to_string().contains("429"));
+    }
+    assert_eq!(api.requests().len(), 3);
+}
+
+#[test]
+fn rate_limited_updates_download_from_the_tag() {
+    let mode = current_mode();
+    let cancel = Cancel::default();
+    let name = mode.package_name("1.3.0", ARCH);
+    let sums = format!("{:x}  {name}", Sha256::digest(b"package"));
+    let asset = format!("/{REPO}/releases/download/v1.3.0/{name}");
+    let web = Server::new(move |_, req| match req.head.split_whitespace().nth(1) {
+        Some("/nichijoux/pinpix/releases/latest") => {
+            redirect("/nichijoux/pinpix/releases/tag/v1.3.0")
+        }
+        Some("/nichijoux/pinpix/releases/download/v1.3.0/SHA256SUMS.txt") => reply(200, &sums),
+        Some(path) if path == asset => reply(200, "package"),
+        _ => reply(404, ""),
+    });
+    let base = web.url();
+    for status in [403, 429] {
+        let api = Server::new(move |_, _| reply(status, ""));
+        let r = fetch(&base, &api.url(), "1.2.0", ARCH, mode, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.html_url, format!("{base}/{REPO}/releases/tag/v1.3.0"));
+        assert_eq!(api.requests().len(), 1);
+        let dir = tempfile::tempdir().unwrap();
+        let path = r.download(dir.path(), &cancel, |_| {}).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"package");
+    }
+    let requests = web.requests();
+    assert!(requests[0].head.starts_with("HEAD "));
+    assert!(requests[1].head.contains("/SHA256SUMS.txt "));
 }
 
 fn package(url: String, size: u64, payload: &[u8]) -> (Release, Server) {
@@ -260,6 +320,8 @@ fn portable_mode_prefers_portable_asset_and_extracts_checksum() {
         ]
     })
     .to_string();
+    let web = Server::new(|_, _| redirect("/nichijoux/pinpix/releases/tag/v1.3.0"));
+    let cancel = Cancel::default();
     let server = Server::new(move |_, _| reply(200, &body));
     for (mode, name) in [
         (
@@ -268,7 +330,7 @@ fn portable_mode_prefers_portable_asset_and_extracts_checksum() {
         ),
         (InstallMode::Installer, "pinpix-setup-1.3.0-amd64.exe"),
     ] {
-        let r = fetch(&server.url(), "1.1.1", "amd64", mode, &Cancel::default())
+        let r = fetch(&web.url(), &server.url(), "1.1.1", "amd64", mode, &cancel)
             .unwrap()
             .unwrap();
         assert_eq!(r.version, "1.3.0");
@@ -288,7 +350,7 @@ fn portable_mode_prefers_portable_asset_and_extracts_checksum() {
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
     let head = requests[0].head.to_ascii_lowercase();
-    assert!(head.starts_with("get /repos/nichijoux/pinpix/releases/latest http/"));
+    assert!(head.starts_with("get /repos/nichijoux/pinpix/releases/tags/v1.3.0 http/"));
     assert!(head.contains("accept: application/vnd.github+json"));
     assert!(head.contains("user-agent: pinpix-updater/1.1.1"));
     let portable = InstallMode::Portable;

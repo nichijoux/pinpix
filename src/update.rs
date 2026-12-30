@@ -8,8 +8,8 @@ pub use apply::{Action, InstallMode, launch_upgrade};
 use crate::{VERSION, http, storage, task::Cancel};
 use anyhow::{Context, Result, ensure};
 use reqwest::{
-    Response,
-    header::{ACCEPT, USER_AGENT},
+    Client, Response,
+    header::{ACCEPT, LOCATION, USER_AGENT},
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -26,6 +26,7 @@ pub const ARCH: &str = if cfg!(target_arch = "aarch64") {
 } else {
     "amd64"
 };
+const WEB: &str = "https://github.com";
 const API: &str = "https://api.github.com";
 const BODY_LIMIT: usize = 2 << 20;
 const CHECKSUM_LIMIT: usize = 64 << 10;
@@ -177,40 +178,96 @@ async fn read_limited(mut response: Response, limit: usize, cancel: &Cancel) -> 
 }
 
 pub fn latest(cancel: &Cancel) -> Result<Option<Release>> {
-    fetch(API, VERSION, ARCH, current_mode(), cancel)
+    fetch(WEB, API, VERSION, ARCH, current_mode(), cancel)
 }
 
 fn fetch(
-    base: &str,
+    web: &str,
+    api: &str,
     current: &str,
     arch: &str,
     mode: InstallMode,
     cancel: &Cancel,
 ) -> Result<Option<Release>> {
     http::run(cancel, async {
-        let response = http::client(15)?
-            .get(format!("{base}/repos/{REPO}/releases/latest"))
-            .header(ACCEPT, "application/vnd.github+json")
-            .header(
-                USER_AGENT,
-                format!("PinPix-Updater/{}", normalized(current)),
-            )
-            .send()
-            .await
-            .map_err(|e| e.without_url())
-            .context("检查更新网络失败")?;
-        let status = response.status().as_u16();
-        if status == 404 {
+        let client = http::client_builder(15)
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(format!("PinPix-Updater/{}", normalized(current)))
+            .build()?;
+        let api = format!("{api}/repos/{REPO}/releases");
+        let tag = latest_tag(&client, web).await;
+        cancel.check()?;
+        let Some(tag) = tag else {
+            return metadata(&client, format!("{api}/latest"), cancel)
+                .await?
+                .newer(current, arch, mode);
+        };
+        let version = normalized(&tag);
+        if !compare(version, current).is_gt() {
             return Ok(None);
         }
-        ensure!(status == 200, "GitHub API 返回 HTTP {status}");
-        let data = read_limited(response, BODY_LIMIT, cancel)
-            .await
-            .context("解析更新信息失败")?;
-        serde_json::from_slice::<Metadata>(&data)
-            .context("解析更新信息失败")?
-            .newer(current, arch, mode)
+
+        // The API adds notes, date and size. The release workflow fixes the file names.
+        let info = metadata(&client, format!("{api}/tags/{tag}"), cancel).await;
+        cancel.check()?;
+        if let Ok(info) = info
+            && info.tag_name == tag
+        {
+            return info.newer(current, arch, mode);
+        }
+        let base = format!("{web}/{REPO}/releases/download/{tag}");
+        let name = mode.package_name(version, arch);
+        Ok(Some(Release {
+            version: version.into(),
+            html_url: format!("{web}/{REPO}/releases/tag/{tag}"),
+            asset: Asset {
+                url: format!("{base}/{name}"),
+                name,
+                size: 0,
+            },
+            mode,
+            checksum_url: format!("{base}/SHA256SUMS.txt"),
+            ..Default::default()
+        }))
     })
+}
+
+async fn latest_tag(client: &Client, web: &str) -> Option<String> {
+    let response = client
+        .head(format!("{web}/{REPO}/releases/latest"))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_redirection() {
+        return None;
+    }
+    let location = response.headers().get(LOCATION)?.to_str().ok()?;
+    let url = response.url().join(location).ok()?;
+    if url.origin() != response.url().origin() {
+        return None;
+    }
+    let tag = url.path().strip_prefix(&format!("/{REPO}/releases/tag/"))?;
+    let valid = regex::Regex::new(r"^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$").unwrap();
+    valid.is_match(tag).then(|| tag.to_owned())
+}
+
+async fn metadata(client: &Client, url: String, cancel: &Cancel) -> Result<Metadata> {
+    let response = client
+        .get(url)
+        .header(ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| e.without_url())
+        .context("检查更新网络失败")?;
+    let status = response.status().as_u16();
+    if status == 404 {
+        return Ok(Metadata::default());
+    }
+    ensure!(status == 200, "GitHub API 返回 HTTP {status}");
+    let data = read_limited(response, BODY_LIMIT, cancel)
+        .await
+        .context("解析更新信息失败")?;
+    serde_json::from_slice(&data).context("解析更新信息失败")
 }
 
 #[derive(Clone, Copy, Debug, Default)]
