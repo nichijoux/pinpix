@@ -12,7 +12,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $out = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $extractor = (Get-Command -CommandType Application $SevenZip).Source
 $manifest = Get-Content -LiteralPath (Join-Path $root 'Cargo.toml') -Raw
-$version = [regex]::Match($manifest,'(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
+$version = [regex]::Match($manifest,'(?m)^version = "(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)"').Groups[1].Value
 if (!$version) { throw 'Missing package version' }
 $work = (New-Item -ItemType Directory -Path (Join-Path $root ('target\payload-' + [guid]::NewGuid().ToString('N')))).FullName
 $files = @('PinPix.exe')

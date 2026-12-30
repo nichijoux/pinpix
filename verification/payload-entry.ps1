@@ -10,7 +10,7 @@ Set-StrictMode -Version Latest
 $root = Split-Path -Parent $PSScriptRoot
 $pkg = (Resolve-Path -LiteralPath $PackageDirectory).Path
 if (!$pkg.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) { throw 'Expected a local workspace package' }
-$version = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $root 'Cargo.toml')), '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
+$version = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $root 'Cargo.toml')), '(?m)^version = "(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)"').Groups[1].Value
 if (!$version) { throw 'Missing version' }
 $arch = switch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()) {
     'X64' { 'amd64' }
