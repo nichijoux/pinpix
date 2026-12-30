@@ -297,10 +297,17 @@ mod tests {
         assert!(Paths::resolve(&blocked, Some(old), None).unwrap().fallback);
         let age = Duration::from_secs(86400 * 7);
         let dir = home.join("updates");
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         for n in ["a.EXE", "b.Part", "c.zip"] {
-            save(&dir.join(n), b"x").unwrap();
+            let file = dir.join(n);
+            save(&file, b"x").unwrap();
+            File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(now)
+                .unwrap();
         }
-        let now = SystemTime::now();
         cleanup_updates(&dir, now + age - Duration::from_secs(1));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
         cleanup_updates(&dir, now + age);
