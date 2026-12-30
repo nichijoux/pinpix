@@ -82,7 +82,9 @@ fn marked_text_commits_once_then_escape_and_enter_return_to_the_overlay() {
         .await;
         let expected = cx.update(|cx| {
             let o = v.read(cx);
-            let pixels = o.finished(cx);
+            let pixels = o
+                .selection()
+                .render(&o.editor.annotations, &Overlay::style(cx));
             let (_, preview) = o.preview.as_ref().unwrap();
             assert!(pixels.pixels().any(|p| p.0 != [22, 55, 88, 255]));
             assert!(render_borrowed(&pixels).as_bytes(0) == preview.as_bytes(0));

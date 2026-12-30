@@ -4,6 +4,7 @@
 mod accessibility;
 #[cfg(test)]
 mod control_probe;
+mod copy;
 #[cfg(test)]
 mod exit_check;
 #[cfg(test)]
@@ -36,6 +37,7 @@ mod toast;
 mod updates;
 mod vision;
 
+use copy::{copy_color, copy_image, copy_text, copy_with_message};
 use gpui::{prelude::*, *};
 use image::RgbaImage;
 use pinpix::{
@@ -68,6 +70,7 @@ struct Desktop {
     lang: Language,
     appearance: WindowAppearance,
     history: History,
+    clipboard_tail: Option<Task<()>>,
     host: Host,
     system_integration: bool,
     panel: Option<AnyWindowHandle>,
@@ -137,6 +140,42 @@ fn background<T: Send + 'static>(
         let _lease = lease;
         work.await
     })
+}
+
+// Serialize related requests without blocking GPUI or holding a worker
+// lease while waiting for an earlier UI callback.
+fn in_order(
+    cx: &mut App,
+    tail: fn(&mut Desktop) -> &mut Option<Task<()>>,
+    action: impl AsyncFnOnce(&mut AsyncApp) + 'static,
+) {
+    let previous = tail(edit(cx)).take();
+    let task = cx.spawn(async move |cx| {
+        if let Some(previous) = previous {
+            previous.await;
+        }
+        if cx.update(|cx| cx.has_global::<Desktop>()) {
+            action(cx).await;
+        }
+    });
+    *tail(edit(cx)) = Some(task);
+}
+
+fn run_background<T: Send + 'static>(
+    cx: &App,
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(&mut App, T) + 'static,
+) {
+    let job = background(cx, None, async move { work() });
+    cx.spawn(async move |cx| {
+        let result = job.await;
+        cx.update(|cx| {
+            if cx.has_global::<Desktop>() {
+                done(cx, result);
+            }
+        });
+    })
+    .detach()
 }
 
 // Use the window-capable platform including its real DirectWrite system.
@@ -216,6 +255,7 @@ pub fn start_with_jobs(
         appearance: cx.window_appearance(),
         host,
         history: History::default(),
+        clipboard_tail: None,
         system_integration,
         opening: false,
         panel: None,
@@ -328,54 +368,6 @@ fn schedule_fullscreen(
     });
 }
 
-fn copy_image(cx: &mut App, img: Arc<RgbaImage>, title: Option<String>) {
-    let worker = background(
-        cx,
-        None,
-        async move { history::PreparedCopy::new(img, title) },
-    );
-    cx.spawn(async move |cx| {
-        let prepared = worker.await;
-        cx.update(move |cx| {
-            if !cx.has_global::<Desktop>() {
-                return;
-            }
-            let s = edit(cx);
-            let result = prepared.map_err(anyhow::Error::from).and_then(|copy| {
-                copy.publish(&mut s.history, |img, bytes| {
-                    if s.system_integration {
-                        clipboard::write_image(s.host.hwnd, img, bytes)?;
-                    }
-                    Ok(())
-                })
-            });
-            match result {
-                Ok(()) => {
-                    toast::show(cx, t(cx, "toast.copied"));
-                    panel::refresh_home(cx);
-                }
-                Err(e) => toast::show(cx, lang(cx).format("toast.copy_failed", &[&e])),
-            }
-        });
-    })
-    .detach()
-}
-fn copy_text(cx: &mut App, text: &str) {
-    copy_with_message(cx, text, t(cx, "toast.copied_text"))
-}
-fn copy_color(cx: &mut App, value: &str) {
-    copy_with_message(cx, value, lang(cx).format("toast.copied_color", &[&value]))
-}
-fn copy_with_message(cx: &mut App, text: &str, message: String) {
-    let s = state(cx);
-    if s.system_integration
-        && let Err(e) = clipboard::write_text(s.host.hwnd, text)
-    {
-        toast::show(cx, s.lang.format("toast.copy_failed", &[&e]));
-        return;
-    }
-    toast::show(cx, message);
-}
 fn explore(path: &std::path::Path) {
     let mut cmd = std::process::Command::new("explorer.exe");
     if path.is_file() {

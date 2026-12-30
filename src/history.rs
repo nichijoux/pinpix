@@ -128,6 +128,9 @@ pub struct PreparedCopy {
     record: Option<(String, [u8; 32])>,
 }
 impl PreparedCopy {
+    pub fn data(&self) -> (&RgbaImage, &Png) {
+        (&self.source, &self.bytes)
+    }
     pub fn new(source: Arc<RgbaImage>, title: Option<String>) -> image::ImageResult<Self> {
         let bytes = encode(&source)?;
         let record = title.map(|title| (title, Sha256::digest(&bytes).into()));
@@ -143,10 +146,18 @@ impl PreparedCopy {
         send: impl FnOnce(&RgbaImage, &Png) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         send(&self.source, &self.bytes)?;
-        if let Some((title, digest)) = self.record {
-            history.insert(&self.source, self.bytes, title, digest);
-        }
+        self.record_delivery(history, None);
         Ok(())
+    }
+    /// Only call after successful clipboard publication. A reserved stamp
+    /// keeps asynchronous captures in order and respects a subsequent clear.
+    pub fn record_delivery(self, history: &mut History, stamp: Option<CaptureStamp>) {
+        if let Some((title, digest)) = self.record {
+            let stamp = stamp.unwrap_or_else(|| history.reserve());
+            if stamp.sequence > history.cleared {
+                history.insert_at(stamp, &self.source, self.bytes, title, digest);
+            }
+        }
     }
 }
 

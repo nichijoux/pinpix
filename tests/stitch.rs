@@ -75,6 +75,7 @@ fn manual_crop_retains_last_rows() {
         let out = s.result().unwrap();
         assert_eq!(out.height(), n as u32);
         assert_eq!(out.as_raw(), &page.as_raw()[y * 320..(y + n) * 320]);
+        assert_eq!(s.into_result().unwrap(), out);
     }
 }
 #[test]
@@ -118,6 +119,10 @@ fn offset_views_resize_and_ownership() {
         }
         let (before, want) = detached.unwrap();
         assert_eq!(before, want);
+        let expected = s.result();
+        let (finished, count) = memory::measure(|| s.into_result());
+        assert_eq!(count, memory::Count::default());
+        assert_eq!(finished, expected);
     }
 }
 #[test]

@@ -145,16 +145,7 @@ impl ExportView {
     fn copy(&self, cx: &mut App) {
         let source = self.source.clone();
         let style = self.request.style.clone();
-        let task = background(cx, None, async move { source.render(&style) });
-        cx.spawn(async move |cx| {
-            let img = task.await;
-            cx.update(|cx| {
-                if cx.has_global::<Desktop>() {
-                    copy_image(cx, img, None)
-                }
-            });
-        })
-        .detach();
+        copy::render(cx, None, move || source.render(&style));
     }
 }
 impl Render for ExportView {

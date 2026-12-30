@@ -303,9 +303,9 @@ fn late_panes_refine_hover_but_never_change_a_press_or_selection() {
             assert_eq!(overlay.read(cx).editor.region, pane);
             overlay.update(cx, |v, _| {
                 v.editor.region = bounds;
-                assert!(Arc::ptr_eq(&v.selected_pixels(), &v.frame.rgba));
+                assert!(Arc::ptr_eq(&v.selection().pixels(), &v.frame.rgba));
                 v.editor.region = pane;
-                assert_eq!(v.selected_pixels().dimensions(), (330, 290));
+                assert_eq!(v.selection().pixels().dimensions(), (330, 290));
             });
             dismiss(cx)
         })

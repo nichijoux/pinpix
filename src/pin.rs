@@ -7,7 +7,8 @@ use crate::{
     native::clipboard::Content,
 };
 use anyhow::Result;
-use image::{RgbaImage, imageops};
+use image::RgbaImage;
+mod pixels;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashSet, VecDeque},
@@ -160,24 +161,6 @@ impl Transform {
         let map = |p: Pt| self.to_view(p.into(), base, display).pixel();
         Rect::between(map(r.start()), map(r.end()))
     }
-    pub fn display(self, base: &RgbaImage, marks: &[Annotation]) -> RgbaImage {
-        let mut view = canvas::render(base, marks, &Default::default());
-        if self.gray {
-            for px in view.pixels_mut() {
-                let g = (px[0] as f64 * 0.299 + px[1] as f64 * 0.587 + px[2] as f64 * 0.114) as u8;
-                px.0[..3].fill(g);
-            }
-        }
-        if self.flipped {
-            imageops::flip_horizontal_in_place(&mut view)
-        }
-        match self.rotation % 360 {
-            90 => imageops::rotate90(&view),
-            180 => imageops::rotate180(&view),
-            270 => imageops::rotate270(&view),
-            _ => view,
-        }
-    }
 }
 
 enum Snapshot {
@@ -186,16 +169,6 @@ enum Snapshot {
     Card(Payload),
 }
 impl Snapshot {
-    fn spill(&mut self, dir: &Path) -> io::Result<()> {
-        if let Self::Ram(data) = self {
-            fs::create_dir_all(dir)?;
-            let mut f = tempfile::tempfile_in(dir)?;
-            f.write_all(data)?;
-            f.rewind()?;
-            *self = Self::Spilled(f);
-        }
-        Ok(())
-    }
     fn restore(self) -> Result<Payload> {
         let data = match self {
             Self::Ram(bytes) => bytes,
@@ -215,6 +188,35 @@ impl Snapshot {
         })
     }
 }
+
+/// Removal is synchronous so repeated restore commands preserve close order.
+/// The file and the PNG decoder belong to the worker that calls load.
+pub struct ClosedPin(Snapshot, Transform);
+impl ClosedPin {
+    pub fn pending(&self) -> Option<&Arc<RgbaImage>> {
+        match &self.0 {
+            Snapshot::Card(card) => card.image(),
+            _ => None,
+        }
+    }
+    pub fn load(self) -> Result<(Payload, Transform)> {
+        Ok((self.0.restore()?, self.1))
+    }
+}
+
+pub struct Spill {
+    source: Png,
+    file: File,
+}
+impl Spill {
+    fn write(source: Png, dir: &Path) -> io::Result<Self> {
+        fs::create_dir_all(dir)?;
+        let mut file = tempfile::tempfile_in(dir)?;
+        file.write_all(&source)?;
+        file.rewind()?;
+        Ok(Self { source, file })
+    }
+}
 #[derive(Default)]
 pub struct Restore {
     stack: VecDeque<(Snapshot, Transform)>,
@@ -226,37 +228,49 @@ impl Restore {
     pub fn is_empty(&self) -> bool {
         self.stack.is_empty()
     }
-    pub fn push(&mut self, card: Payload, transform: Transform, dir: &Path) -> Result<()> {
+    pub fn push(&mut self, mut card: Payload, transform: Transform, dir: &Path) -> Result<()> {
+        if let Payload::Image { base, original } = &mut card
+            && original.is_none()
+        {
+            *original = Some(history::encode(base)?);
+        }
+        self.stage(card, transform);
+        self.enforce(dir, history::BUDGET);
+        Ok(())
+    }
+    /// No encoding or file I/O here. An unencoded image can be reopened
+    /// immediately while the background encoder still owns its source.
+    pub fn stage(&mut self, card: Payload, transform: Transform) {
         let (data, transform) = match card {
-            Payload::Image { base, original } => {
-                let png = if let Some(shared) = original {
-                    shared
-                } else {
-                    history::encode(&base)?
-                };
-                (Snapshot::Ram(png), transform)
-            }
+            Payload::Image {
+                original: Some(png),
+                ..
+            } => (Snapshot::Ram(png), transform),
+            image @ Payload::Image { .. } => (Snapshot::Card(image), transform),
             card => {
                 let init = card.initial();
                 (Snapshot::Card(card), init)
             }
         };
         self.push_snapshot(data, transform);
-        self.enforce(dir, history::BUDGET);
-        Ok(())
     }
     /// A close may outrun the background encoder. Keep the original restorable
     /// immediately, in close order, without encoding it a second time.
     pub fn push_pending(&mut self, base: Arc<RgbaImage>, transform: Transform) {
-        self.push_snapshot(
-            Snapshot::Card(Payload::Image {
+        self.stage(
+            Payload::Image {
                 base,
                 original: None,
-            }),
+            },
             transform,
         );
     }
     pub fn finish_pending(&mut self, base: &Arc<RgbaImage>, png: &Png, dir: &Path) {
+        if self.resolve(base, png) {
+            self.enforce(dir, history::BUDGET);
+        }
+    }
+    pub fn resolve(&mut self, base: &Arc<RgbaImage>, png: &Png) -> bool {
         let mut changed = false;
         for (snapshot, _) in &mut self.stack {
             if let Snapshot::Card(Payload::Image { base: pending, .. }) = snapshot
@@ -266,9 +280,7 @@ impl Restore {
                 changed = true;
             }
         }
-        if changed {
-            self.enforce(dir, history::BUDGET);
-        }
+        changed
     }
     fn push_snapshot(&mut self, data: Snapshot, transform: Transform) {
         self.stack.push_back((data, transform));
@@ -276,30 +288,50 @@ impl Restore {
             self.stack.pop_front();
         }
     }
-    fn enforce(&mut self, dir: &Path, mut bytes: usize) {
+    fn overflow(&self, mut bytes: usize) -> Option<(usize, &Png)> {
         let mut shared = HashSet::new();
-        for (snapshot, _) in self.stack.iter_mut().rev() {
-            if let Snapshot::Ram(png) = snapshot {
-                if shared.contains(&png.as_ptr()) {
-                    continue;
-                }
+        for (i, (snapshot, _)) in self.stack.iter().enumerate().rev() {
+            if let Snapshot::Ram(png) = snapshot
+                && shared.insert(png.as_ptr())
+            {
                 if png.len() > bytes {
-                    if let Err(e) = snapshot.spill(dir) {
-                        log::warn!("pin snapshot retained in RAM: {:?}", e.kind());
-                        break;
-                    }
-                } else {
-                    bytes -= png.len();
-                    shared.insert(png.as_ptr());
+                    return Some((i, png));
+                }
+                bytes -= png.len();
+            }
+        }
+        None
+    }
+    fn enforce(&mut self, dir: &Path, bytes: usize) {
+        while let Some((i, png)) = self.overflow(bytes) {
+            match Spill::write(png.clone(), dir) {
+                Ok(spill) => self.stack[i].0 = Snapshot::Spilled(spill.file),
+                Err(e) => {
+                    log::warn!("pin snapshot retained in RAM: {:?}", e.kind());
+                    break;
                 }
             }
         }
     }
-    pub fn pop(&mut self) -> Result<Option<(Payload, Transform)>> {
+    pub fn spill_job(&self, dir: PathBuf) -> Option<impl FnOnce() -> io::Result<Spill> + use<>> {
+        let source = self.overflow(history::BUDGET)?.1.clone();
+        Some(move || Spill::write(source, &dir))
+    }
+    pub fn finish_spill(&mut self, spill: Spill) {
+        // A restore or eviction may have changed the stack while writing.
+        if let Some((i, png)) = self.overflow(history::BUDGET)
+            && Arc::ptr_eq(png, &spill.source)
+        {
+            self.stack[i].0 = Snapshot::Spilled(spill.file);
+        }
+    }
+    pub fn take(&mut self) -> Option<ClosedPin> {
         self.stack
             .pop_back()
-            .map(|(data, state)| data.restore().map(|p| (p, state)))
-            .transpose()
+            .map(|(data, state)| ClosedPin(data, state))
+    }
+    pub fn pop(&mut self) -> Result<Option<(Payload, Transform)>> {
+        self.take().map(ClosedPin::load).transpose()
     }
 }
 

@@ -2,7 +2,8 @@
 //! a protected display, unsupported format or timeout falls back to GDI.
 use super::capture::Monitor;
 use anyhow::{Result, anyhow, ensure};
-use image::{Rgba, RgbaImage};
+use image::RgbaImage;
+use std::{thread, time::Instant};
 use windows::{
     Win32::{
         Devices::Display::*,
@@ -15,7 +16,7 @@ use windows::{
     core::Interface,
 };
 
-fn white_level(device: &str) -> Option<f64> {
+fn display_paths() -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
     let (mut count, mut modes) = (0, 0);
     unsafe {
         GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut count, &mut modes)
@@ -36,7 +37,26 @@ fn white_level(device: &str) -> Option<f64> {
         )
         .ok()
         .ok()?;
-        for p in paths.into_iter().take(count as usize) {
+        paths.truncate(count as usize);
+        Some(paths)
+    }
+}
+
+pub(super) fn white_level(device: &str) -> Option<f64> {
+    lookup_white(&display_paths()?, device)
+}
+
+pub(super) fn white_levels(displays: &[Monitor]) -> Vec<Option<f64>> {
+    let paths = display_paths().unwrap_or_default();
+    displays
+        .iter()
+        .map(|m| lookup_white(&paths, &m.name))
+        .collect()
+}
+
+fn lookup_white(paths: &[DISPLAYCONFIG_PATH_INFO], device: &str) -> Option<f64> {
+    unsafe {
+        for p in paths {
             let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
                 header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
                     r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
@@ -85,13 +105,24 @@ fn white_level(device: &str) -> Option<f64> {
     }
 }
 
+fn white_scale(white: f64) -> f64 {
+    80. / if (80.0..=1000.0).contains(&white) {
+        white
+    } else {
+        240.
+    }
+}
+fn srgb(value: f64) -> u8 {
+    let x = value.clamp(0., 1.);
+    let s = if x <= 0.0031308 {
+        12.92 * x
+    } else {
+        1.055 * x.powf(1. / 2.4) - 0.055
+    };
+    (s * 255. + 0.5) as u8
+}
 pub fn tone_pixel(channels: [u16; 3], white: f64) -> [u8; 4] {
-    let scale = 80.
-        / if (80.0..=1000.0).contains(&white) {
-            white
-        } else {
-            240.
-        };
+    let scale = white_scale(white);
     let rgb = channels.map(|v| half::f16::from_bits(v).to_f64() * scale);
     let max = rgb[0].max(rgb[1]).max(rgb[2]);
     let ratio = if max > 1. {
@@ -99,34 +130,98 @@ pub fn tone_pixel(channels: [u16; 3], white: f64) -> [u8; 4] {
     } else {
         1.
     };
-    let [r, g, b] = rgb.map(|v| {
-        let x = (v * ratio).clamp(0., 1.);
-        let s = if x <= 0.0031308 {
-            12.92 * x
-        } else {
-            1.055 * x.powf(1. / 2.4) - 0.055
-        };
-        (s * 255. + 0.5) as u8
-    });
+    let [r, g, b] = rgb.map(|v| srgb(v * ratio));
     [r, g, b, 255]
 }
+
+struct ToneMap {
+    white: f64,
+    limit: i16,
+    bytes: Box<[u8; 1 << 16]>,
+}
+impl ToneMap {
+    fn new(white: f64) -> Self {
+        let scale = white_scale(white);
+        let mut bytes = Box::new([0; 1 << 16]);
+        // Positive half-floats are ordered by their bit patterns. Test the
+        // original f64 product so even a non-representable white is exact.
+        let mut limit = 0;
+        for bits in 0..=0x7bff {
+            let x = half::f16::from_bits(bits).to_f64() * scale;
+            if x > 1. {
+                break;
+            }
+            bytes[bits as usize] = srgb(x);
+            limit = bits as i16;
+        }
+        Self {
+            white,
+            limit,
+            bytes,
+        }
+    }
+    fn convert(&self, [r, g, b, _]: [u16; 4]) -> [u8; 4] {
+        // Negative channels clamp to zero. If any channel is above white,
+        // the rolloff depends on the peak of all three channels.
+        if (r as i16).max(g as i16).max(b as i16) > self.limit {
+            return tone_pixel([r, g, b], self.white);
+        }
+        [
+            self.bytes[r as usize],
+            self.bytes[g as usize],
+            self.bytes[b as usize],
+            255,
+        ]
+    }
+}
+
 fn tone_rows<'a>(
     width: u32,
     height: u32,
     white: f64,
-    mut rows: impl Iterator<Item = &'a [u16]>,
+    rows: impl Iterator<Item = &'a [u16]>,
 ) -> Result<RgbaImage> {
     ensure!(width > 0 && height > 0, "empty HDR frame");
+    let stride = width as usize * 4;
+    let rows = rows
+        .take(height as usize)
+        .map(|row| row.get(..stride).ok_or_else(|| anyhow!("short HDR frame")))
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(rows.len() == height as usize, "short HDR frame");
     let mut img = RgbaImage::new(width, height);
-    for row in img.rows_mut() {
-        let words = rows
-            .next()
-            .and_then(|s| s.get(..width as usize * 4))
-            .ok_or_else(|| anyhow!("short HDR frame"))?;
-        for (pixel, p) in row.zip(words.as_chunks::<4>().0) {
-            *pixel = Rgba(tone_pixel([p[0], p[1], p[2]], white));
+    let pixels = img.len() / 4;
+    let map = (pixels >= 65536).then(|| ToneMap::new(white));
+    let convert = |src: &[&[u16]], dst: &mut [u8]| {
+        for (words, row) in src.iter().zip(dst.chunks_exact_mut(stride)) {
+            let input = words.as_chunks::<4>().0;
+            let output = row.as_chunks_mut::<4>().0;
+            if let Some(map) = &map {
+                for (p, q) in input.iter().zip(output) {
+                    *q = map.convert(*p);
+                }
+            } else {
+                for (p, q) in input.iter().zip(output) {
+                    *q = tone_pixel([p[0], p[1], p[2]], white);
+                }
+            }
         }
-    }
+    };
+    // Only borrow visible data while the texture is mapped. All D3D calls
+    // stay on this thread, including Unmap after the workers have joined.
+    let workers = (pixels / (512 * 1024))
+        .clamp(1, 8)
+        .min(thread::available_parallelism().map_or(1, usize::from));
+    let lines = rows.len().div_ceil(workers);
+    thread::scope(|scope| -> Result<()> {
+        let mut chunks = rows.chunks(lines).zip(img.chunks_mut(lines * stride));
+        let (first, dst) = chunks.next().unwrap();
+        for (src, out) in chunks {
+            let convert = &convert;
+            thread::Builder::new().spawn_scoped(scope, move || convert(src, out))?;
+        }
+        convert(first, dst);
+        Ok(())
+    })?;
     Ok(img)
 }
 
@@ -145,6 +240,11 @@ impl Drop for Mapping<'_> {
     }
 }
 const HDR_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+const TIMING: log::Level = if cfg!(feature = "performance-test") {
+    log::Level::Info
+} else {
+    log::Level::Debug
+};
 
 /// One staging texture per capture. The duplication frame is released
 /// immediately after CopyResource. Only the final copy needs a CPU map.
@@ -209,6 +309,7 @@ impl Readback {
             .as_ref()
             .ok_or_else(|| anyhow!("HDR capture timed out"))?;
         let mut data = D3D11_MAPPED_SUBRESOURCE::default();
+        let start = Instant::now();
         unsafe {
             self.context
                 .Map(stage, 0, D3D11_MAP_READ, 0, Some(&mut data))?
@@ -224,7 +325,8 @@ impl Readback {
         );
         // The mapped texture stays pinned until tone_rows returns. Never
         // include driver padding (which need not be initialized) in a slice.
-        tone_rows(
+        let mapped = start.elapsed();
+        let image = tone_rows(
             w,
             h,
             white,
@@ -232,7 +334,14 @@ impl Readback {
                 let src = data.pData.cast::<u8>().add(y * data.RowPitch as usize);
                 std::slice::from_raw_parts(src.cast::<u16>(), w as usize * 4)
             }),
-        )
+        )?;
+        drop(_map);
+        log::log!(
+            TIMING,
+            "HDR map {mapped:?}, tone mapping {:?}",
+            start.elapsed() - mapped
+        );
+        Ok(image)
     }
 }
 
@@ -242,8 +351,10 @@ fn duplicate(
     m: &Monitor,
     white: f64,
 ) -> Result<RgbaImage> {
+    let start = Instant::now();
     let mut readback = Readback::new(&adapter, (m.bounds.w() as u32, m.bounds.h() as u32))?;
     let dup = unsafe { output.DuplicateOutput1(&readback.device, 0, &[HDR_FORMAT])? };
+    let setup = start.elapsed();
     for timeout in [80, 25, 25] {
         let mut res = None;
         match unsafe { dup.AcquireNextFrame(timeout, &mut Default::default(), &mut res) } {
@@ -256,6 +367,11 @@ fn duplicate(
         let tex: ID3D11Texture2D = res.ok_or_else(|| anyhow!("no desktop resource"))?.cast()?;
         readback.copy(&tex)?;
     }
+    log::log!(
+        TIMING,
+        "HDR setup {setup:?}, acquire and copy {:?}",
+        start.elapsed() - setup
+    );
     readback.image(white)
 }
 
@@ -281,8 +397,7 @@ fn acquire(m: &Monitor, white: f64) -> Result<RgbaImage> {
     }
     Err(anyhow!("no matching DXGI output"))
 }
-pub(super) fn frame(m: &Monitor) -> Option<RgbaImage> {
-    let white = white_level(&m.name)?;
+pub(super) fn frame(m: &Monitor, white: f64) -> Option<RgbaImage> {
     match acquire(m, white) {
         Ok(image) => Some(image),
         Err(e) => {

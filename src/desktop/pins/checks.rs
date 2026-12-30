@@ -31,10 +31,18 @@ fn pending_pin_can_close_restore_and_close_again_before_encoding() {
                 image::Rgba([11, 22, 33, 255]),
             ));
             let weak = Arc::downgrade(&base);
-            capture_with(cx, base, pt(80, 90), "pending".into(), move |image| {
-                rx.recv_timeout(Duration::from_secs(12)).unwrap();
-                history::PreparedPin::new(image)
-            });
+            let stamp = edit(cx).history.reserve();
+            capture_with(
+                cx,
+                base,
+                pt(80, 90),
+                "pending".into(),
+                stamp,
+                move |image| {
+                    rx.recv_timeout(Duration::from_secs(12)).unwrap();
+                    history::PreparedPin::new(image)
+                },
+            );
             weak
         });
         for i in 0..2 {
@@ -129,8 +137,12 @@ fn transform_select_recover_and_restore() {
             assert!(this.bar.is_none());
         });
         cx.update(recover);
+        let window = cx.update(|cx| state(cx).pins.live[0].window.downcast::<Pin>().unwrap());
+        probe::until(cx, |cx| window.read(cx).unwrap().render_stop.is_none()).await;
         send(cx, |this, w, cx| {
             assert!(!this.through);
+            let pixels = this.texture.as_ref().unwrap().as_bytes(0).unwrap();
+            assert_eq!(&pixels[..4], &[29, 29, 29, 255]);
             assert_eq!(
                 unsafe { GetWindowLongPtrW(win::hwnd(w), GWL_EXSTYLE) } as u32
                     & WS_EX_TRANSPARENT.0,

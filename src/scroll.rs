@@ -119,9 +119,11 @@ impl State {
         match c {
             Cancel => return Event::Closed,
             Pin | Copy => {
+                let page =
+                    std::mem::replace(&mut self.page, Stitcher::new(status.direction, status.crop));
                 return Event::Finished {
                     pin: c == Pin,
-                    image: self.page.result(),
+                    image: page.into_result(),
                 };
             }
             Auto => status.auto = !status.auto,

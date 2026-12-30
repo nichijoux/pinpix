@@ -6,7 +6,13 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use image::{Rgba, RgbaImage};
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use windows::{
     Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap},
     Media::Ocr::OcrEngine,
@@ -151,14 +157,20 @@ pub fn system(src: &RgbaImage, cancel: &Cancel) -> Result<Recognition> {
     };
     drop(data);
     let op = engine.RecognizeAsync(&bitmap.0)?;
-    let start = Instant::now();
-    while op.Status()? == windows_future::AsyncStatus::Started {
-        if cancel.stopped() || start.elapsed() > Duration::from_secs(15) {
-            let _ = op.Cancel();
-            cancel.check()?;
-            anyhow::bail!("OCR recognition timed out")
-        }
-        std::thread::sleep(Duration::from_millis(5));
+    let done = Arc::new(AtomicBool::new(false));
+    let completed = done.clone();
+    let wake = cancel.clone();
+    op.SetCompleted(&windows_future::AsyncOperationCompletedHandler::new(
+        move |_, _| {
+            completed.store(true, Ordering::Release);
+            wake.wake();
+            Ok(())
+        },
+    ))?;
+    if !cancel.wait_until(Duration::from_secs(15), || done.load(Ordering::Acquire)) {
+        let _ = op.Cancel();
+        cancel.check()?;
+        anyhow::bail!("OCR recognition timed out")
     }
     cancel.check()?;
     let lines = op.GetResults()?.Lines()?;

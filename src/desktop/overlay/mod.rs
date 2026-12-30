@@ -3,6 +3,7 @@ mod checks;
 mod delay;
 #[cfg(test)]
 mod displays;
+mod draft;
 #[cfg(all(test, feature = "performance-test"))]
 mod timing;
 mod toolbar;
@@ -114,15 +115,7 @@ pub(super) fn synthetic(cx: &mut App, image: RgbaImage) -> std::sync::Weak<RgbaI
 }
 
 fn freeze() -> anyhow::Result<Vec<Frozen>> {
-    let monitors = capture::monitors();
-    anyhow::ensure!(!monitors.is_empty(), "no displays");
-    monitors
-        .into_iter()
-        .map(|m| {
-            let image = capture::capture_monitor(&m)?;
-            Ok(Frozen::new(m, image))
-        })
-        .collect()
+    capture::freeze(capture::monitors(), Frozen::new)
 }
 pub(super) fn start(cx: &mut App) {
     select(cx, Mode::Region)
@@ -337,6 +330,7 @@ fn present_session(
                     more: false,
                     ai_open: false,
                     preview: None,
+                    draft_base: None,
                     rendering: false,
                     mosaic: None,
                     rendered: 0,
@@ -353,6 +347,34 @@ fn present_session(
     }
 }
 
+// Own only the source and selection geometry. Undo stacks, textures and
+// window state can all be released before the crop is computed.
+struct Selection {
+    base: Arc<RgbaImage>,
+    region: Rect,
+    shape: Shape,
+    contour: Vec<paint::Pos>,
+}
+impl Selection {
+    fn pixels(self) -> Arc<RgbaImage> {
+        if self.shape == Shape::Rectangle && self.region == Rect::image(&self.base) {
+            self.base
+        } else {
+            Arc::new(self.shape.crop(&self.base, self.region, &self.contour))
+        }
+    }
+    fn render(self, marks: &[paint::Annotation], style: &Style) -> Arc<RgbaImage> {
+        let image = self.pixels();
+        if marks.is_empty() && style.plain() {
+            return image;
+        }
+        Arc::new(match Arc::try_unwrap(image) {
+            Ok(crop) => paint::render_owned(crop, marks, style),
+            Err(shared) => paint::render(&shared, marks, style),
+        })
+    }
+}
+
 struct Overlay {
     mosaic: Option<pinpix::task::Cancel>,
     id: u64,
@@ -366,6 +388,7 @@ struct Overlay {
     more: bool,
     ai_open: bool,
     preview: Option<(Rect, Arc<RenderImage>)>,
+    draft_base: Option<draft::Base>,
     rendering: bool,
     rendered: u64,
 }
@@ -419,14 +442,7 @@ impl Overlay {
             Reply::Color => {
                 let color = self.color();
                 dismiss(cx);
-                if state(cx).system_integration
-                    && let Err(e) = clipboard::write_text(state(cx).host.hwnd, &color)
-                {
-                    toast::show(cx, e.to_string());
-                } else {
-                    let msg = lang(cx).format("toast.copied_color", &[&color]);
-                    toast::show(cx, msg);
-                }
+                copy_color(cx, &color);
             }
             Reply::Text => {
                 // The parent tracks focus for capture shortcuts. Suppress
@@ -468,41 +484,35 @@ impl Overlay {
             }
         })
     }
-    fn full_frame(&self) -> bool {
-        self.editor.shape == Shape::Rectangle && self.editor.region == Rect::image(&self.frame.rgba)
-    }
-    fn selected_pixels(&self) -> Arc<RgbaImage> {
-        if self.full_frame() {
-            self.frame.rgba.clone()
-        } else {
-            Arc::new(self.editor.pixels(&self.frame.rgba))
+    fn selection(&self) -> Selection {
+        Selection {
+            base: self.frame.rgba.clone(),
+            region: self.editor.region,
+            shape: self.editor.shape,
+            contour: self.editor.contour.clone(),
         }
     }
-    fn finished(&self, cx: &App) -> Arc<RgbaImage> {
+    fn style(cx: &App) -> Style {
         let s = &state(cx).settings;
-        let style = Style {
+        Style {
             corner_radius: s.corner_radius,
             shadow_size: s.shadow_size,
             ..Default::default()
-        };
-        if self.editor.annotations.is_empty() && style.plain() {
-            return self.selected_pixels();
         }
-        let marks = &self.editor.annotations;
-        Arc::new(if self.full_frame() {
-            paint::render(&self.frame.rgba, marks, &style)
-        } else {
-            paint::render_owned(self.editor.pixels(&self.frame.rgba), marks, &style)
-        })
+    }
+    fn finish(&mut self, cx: &mut App) -> impl FnOnce() -> Arc<RgbaImage> + use<> {
+        let source = self.selection();
+        let marks = std::mem::take(&mut self.editor.annotations);
+        let style = Self::style(cx);
+        dismiss(cx);
+        move || source.render(&marks, &style)
     }
     fn copy(&mut self, cx: &mut Context<Self>) {
         if !state(cx).capture.matches(self.id) {
             return;
         }
-        let image = self.finished(cx);
-        let title = "区域截图".into();
-        dismiss(cx);
-        copy_image(cx, image, Some(title));
+        let render = self.finish(cx);
+        copy::render(cx, Some("区域截图".into()), render);
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if !self.active() || !state(cx).capture.matches(self.id) {
@@ -576,44 +586,42 @@ impl Overlay {
         if self.rendered == rev || self.rendering {
             return;
         }
-        let mut marks = self.editor.annotations.clone();
-        if let Some(current) = &self.editor.current
-            && current.kind != Tool::Ruler
+        let mut current = self
+            .editor
+            .current
+            .clone()
+            .filter(|a| a.kind != Tool::Ruler);
+        if let Some(a) = &mut current
+            && a.kind == Tool::Polyline
         {
-            let mut a = current.clone();
-            if a.kind == Tool::Polyline {
-                a.points
-                    .push((self.editor.cursor - self.editor.region.start()).into());
-            }
-            marks.push(a)
+            a.points
+                .push((self.editor.cursor - self.editor.region.start()).into());
         }
-        if marks.is_empty() || !self.editor.selected {
+        if (self.editor.annotations.is_empty() && current.is_none()) || !self.editor.selected {
             self.rendered = rev;
+            self.draft_base = None;
             if let Some((_, old)) = self.preview.take() {
                 cx.drop_image(old, None)
             }
             return;
         }
         let area = self.editor.region;
+        let base = draft::Base::matching(self.draft_base.take(), area, &self.editor.annotations);
         let frozen = self.frame.rgba.clone();
         self.rendering = true;
         let task = background(cx, None, async move {
-            let style = Style::default();
-            render_image(if area == Rect::image(&frozen) {
-                paint::render(&frozen, &marks, &style)
-            } else {
-                paint::render_owned(paint::crop(&frozen, area), &marks, &style)
-            })
+            let (pixels, base) = base.render(&frozen, current);
+            (render_image(pixels), base)
         });
         cx.spawn(async move |this, cx| {
-            let image = task.await;
+            let (image, base) = task.await;
             let _ = this.update(cx, |view, cx| {
                 view.rendering = false;
-                if area == view.editor.region
-                    && view.editor.selected
-                    && let Some((_, old)) = view.preview.replace((area, image))
-                {
-                    cx.drop_image(old, None);
+                if area == view.editor.region && view.editor.selected {
+                    view.draft_base = base;
+                    if let Some((_, old)) = view.preview.replace((area, image)) {
+                        cx.drop_image(old, None);
+                    }
                 }
                 view.rendered = rev;
                 cx.notify()

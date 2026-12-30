@@ -224,12 +224,33 @@ impl Stitcher {
     }
     pub fn view(&self) -> Option<View<'_>> {
         let c = self.canvas.as_ref()?;
-        let top = self.crop.0.min(c.height.saturating_sub(32));
-        let bottom = self.crop.1.min((c.height - top).saturating_sub(32));
-        Some(c.view(top, c.height - top - bottom))
+        let (top, height) = self.visible_rows(c.height);
+        Some(c.view(top, height))
+    }
+    fn visible_rows(&self, height: usize) -> (usize, usize) {
+        let top = self.crop.0.min(height.saturating_sub(32));
+        let bottom = self.crop.1.min((height - top).saturating_sub(32));
+        (top, height - top - bottom)
     }
     pub fn result(&self) -> Option<RgbaImage> {
         self.view().map(View::to_image)
+    }
+    /// Transfer the canvas allocation. Horizontal growth leaves row padding,
+    /// so pack visible rows forward in place before handing them to image.
+    pub fn into_result(mut self) -> Option<RgbaImage> {
+        let mut c = self.canvas.take()?;
+        let (top, height) = self.visible_rows(c.height);
+        let row = c.width * 4;
+        if c.stride != row {
+            for y in 0..height {
+                let start = (top + y) * c.stride;
+                c.data.copy_within(start..start + row, y * row);
+            }
+        } else if top != 0 {
+            c.data.copy_within(top * row..(top + height) * row, 0);
+        }
+        c.data.truncate(height * row);
+        RgbaImage::from_raw(c.width as u32, height as u32, c.data)
     }
     pub fn add(&mut self, img: &RgbaImage) -> Change {
         self.add_view(img.into())
@@ -322,6 +343,9 @@ impl Stitcher {
             .previous
             .get_or_insert_with(|| RgbaImage::new(w as u32, h as u32));
         cur.copy_to(saved);
+        if dir == Direction::Vertical {
+            self.scratch.accepted();
+        }
         change.total_w = canvas.width;
         change.total_h = canvas.height;
         change

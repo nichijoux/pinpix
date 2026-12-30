@@ -38,6 +38,10 @@ impl Content {
 
 pub fn dib(img: &RgbaImage) -> Vec<u8> {
     let mut out = vec![0; 40 + img.len()];
+    fill_dib(img, &mut out);
+    out
+}
+fn fill_dib(img: &RgbaImage, out: &mut [u8]) {
     out[0..4].copy_from_slice(&40u32.to_le_bytes());
     out[4..8].copy_from_slice(&img.width().to_le_bytes());
     out[8..12].copy_from_slice(&(-(img.height() as i32)).to_le_bytes());
@@ -51,7 +55,6 @@ pub fn dib(img: &RgbaImage) -> Vec<u8> {
     {
         p.copy_from_slice(&[c[2], c[1], c[0], c[3]]);
     }
-    out
 }
 pub fn decode_dib(data: &[u8]) -> Option<RgbaImage> {
     if data.len() < 40 {
@@ -98,17 +101,18 @@ pub fn decode_dib(data: &[u8]) -> Option<RgbaImage> {
 
 struct Open;
 impl Open {
-    fn with_owner(owner: HWND) -> Result<Self> {
+    fn once(owner: Option<HWND>) -> Result<Self> {
+        unsafe { OpenClipboard(owner)? };
+        Ok(Self)
+    }
+    fn with_retry(owner: Option<HWND>) -> Result<Self> {
         for _ in 0..10 {
-            if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
-                return Ok(Self);
+            if let Ok(open) = Self::once(owner) {
+                return Ok(open);
             }
             thread::sleep(Duration::from_millis(8));
         }
-        unsafe {
-            OpenClipboard(Some(owner))?;
-        }
-        Ok(Self)
+        Self::once(owner)
     }
 }
 fn bytes(memory: HGLOBAL) -> Option<Vec<u8>> {
@@ -150,6 +154,18 @@ impl Drop for Open {
 
 pub(super) struct Block(HGLOBAL);
 impl Block {
+    fn bitmap(img: &RgbaImage) -> Result<Self> {
+        let len = 40 + img.len();
+        unsafe {
+            let mem = Self(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, len)?);
+            let p = GlobalLock(mem.0);
+            ensure!(!p.is_null(), "GlobalLock");
+            // This locked, zero-initialized allocation is exclusively ours.
+            fill_dib(img, std::slice::from_raw_parts_mut(p.cast(), len));
+            let _ = GlobalUnlock(mem.0);
+            Ok(mem)
+        }
+    }
     pub(super) fn copy(data: &[u8]) -> Result<Self> {
         unsafe {
             let mem = Self(GlobalAlloc(GMEM_MOVEABLE, data.len())?);
@@ -185,67 +201,116 @@ pub fn png_format() -> u32 {
     unsafe { RegisterClipboardFormatW(w!("PNG")) }
 }
 pub fn read(owner: HWND) -> Result<Option<Content>> {
-    let _open = Open::with_owner(owner)?;
-    Ok(decode(|format| unsafe {
-        Some(HGLOBAL(GetClipboardData(format).ok()?.0))
-    }))
+    read_from(Some(owner))
+}
+/// Readers need no owner. Open, copy and close on the same worker thread.
+pub fn read_unowned() -> Result<Option<Content>> {
+    read_from(None)
+}
+fn read_from(owner: Option<HWND>) -> Result<Option<Content>> {
+    let mut sequence = None;
+    decode(
+        || {
+            let open = Open::with_retry(owner)?;
+            let current = unsafe { GetClipboardSequenceNumber() };
+            ensure!(
+                sequence.replace(current).is_none_or(|last| last == current),
+                "clipboard changed"
+            );
+            Ok(open)
+        },
+        |format| unsafe { Some(HGLOBAL(GetClipboardData(format).ok()?.0)) },
+    )
 }
 
-// Consume each borrowed block while the owner still has the clipboard open.
-fn decode(get: impl Fn(u32) -> Option<HGLOBAL>) -> Option<Content> {
-    if let Some(p) = get(CF_HDROP.0.into()).and_then(first_file) {
-        return Some(Content::File(p));
-    }
-    if let Some(data) = get(png_format()).and_then(bytes)
-        && let Ok(img) = image::load_from_memory(&data)
-    {
-        return Some(Content::Image(img.into_rgba8()));
-    }
-    for f in [CF_DIB, CF_DIBV5] {
-        if let Some(img) = get(f.0.into())
-            .and_then(bytes)
-            .as_deref()
-            .and_then(decode_dib)
-        {
-            return Some(Content::Image(img));
-        }
-    }
-    get(CF_UNICODETEXT.0.into())
-        .and_then(bytes)
-        .and_then(|bytes| {
-            let u: Vec<_> = bytes
+fn decode<G>(
+    mut open: impl FnMut() -> Result<G>,
+    get: impl Fn(u32) -> Option<HGLOBAL>,
+) -> Result<Option<Content>> {
+    let png = png_format();
+    let text = u32::from(CF_UNICODETEXT.0);
+    let mut formats = [png, CF_DIB.0.into(), CF_DIBV5.0.into(), text].into_iter();
+    let mut first = true;
+    loop {
+        // Only reopen for a malformed preferred format. Copying all fallback
+        // formats up front could materialize two additional full-size DIBs.
+        let (format, data) = {
+            let _open = open()?;
+            if first && let Some(p) = get(CF_HDROP.0.into()).and_then(first_file) {
+                return Ok(Some(Content::File(p)));
+            }
+            first = false;
+            let Some(pair) = formats.find_map(|f| get(f).and_then(bytes).map(|data| (f, data)))
+            else {
+                return Ok(None);
+            };
+            pair
+        };
+        if format == text {
+            let u: Vec<_> = data
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .map(|b| u16::from_le_bytes([b[0], b[1]]))
                 .collect();
-            Content::text(&super::from_wide(&u))
-        })
+            return Ok(Content::text(&super::from_wide(&u)));
+        }
+        let image = if format == png {
+            image::load_from_memory(&data)
+                .ok()
+                .map(|img| img.into_rgba8())
+        } else {
+            decode_dib(&data)
+        };
+        if let Some(img) = image {
+            return Ok(Some(Content::Image(img)));
+        }
+    }
+}
+
+pub struct PreparedWrite(Vec<(u32, Block)>);
+// SAFETY: only uniquely owned, unlocked GlobalAlloc blocks cross threads.
+// Neither a borrowed clipboard handle nor the owner HWND is stored here.
+unsafe impl Send for PreparedWrite {}
+
+impl PreparedWrite {
+    pub fn text(text: &str) -> Result<Self> {
+        let bytes: Vec<u8> = super::wide(text)
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        Ok(Self(vec![(CF_UNICODETEXT.0.into(), Block::copy(&bytes)?)]))
+    }
+    pub fn image(img: &RgbaImage, png: &Png) -> Result<Self> {
+        let format = png_format();
+        ensure!(format != 0, "RegisterClipboardFormat(PNG)");
+        Ok(Self(vec![
+            (format, Block::copy(png)?),
+            (CF_DIB.0.into(), Block::bitmap(img)?),
+        ]))
+    }
+    /// A busy clipboard leaves both blocks untouched for a later UI turn.
+    pub fn try_publish(&mut self, owner: HWND) -> Result<bool> {
+        let Ok(open) = Open::once(Some(owner)) else {
+            return Ok(false);
+        };
+        self.publish(open)?;
+        Ok(true)
+    }
+    fn publish(&mut self, _open: Open) -> Result<()> {
+        ensure!(!self.0.is_empty(), "clipboard data already transferred");
+        unsafe { EmptyClipboard()? };
+        for (format, block) in self.0.drain(..) {
+            block.publish(format)?;
+        }
+        Ok(())
+    }
 }
 pub fn write_text(owner: HWND, text: &str) -> Result<()> {
-    let bytes: Vec<u8> = super::wide(text)
-        .into_iter()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let block = Block::copy(&bytes)?;
-    let _open = Open::with_owner(owner)?;
-    unsafe {
-        EmptyClipboard()?;
-    }
-    block.publish(CF_UNICODETEXT.0.into())
+    PreparedWrite::text(text)?.publish(Open::with_retry(Some(owner))?)
 }
 pub fn write_image(owner: HWND, img: &RgbaImage, png: &Png) -> Result<()> {
-    let format = png_format();
-    ensure!(format != 0, "RegisterClipboardFormat(PNG)");
-    // Prepare both payloads before opening and replacing the clipboard.
-    let compressed = Block::copy(png)?;
-    let bitmap = Block::copy(&dib(img))?;
-    let _open = Open::with_owner(owner)?;
-    unsafe {
-        EmptyClipboard()?;
-    }
-    compressed.publish(format)?;
-    bitmap.publish(CF_DIB.0.into())
+    PreparedWrite::image(img, png)?.publish(Open::with_retry(Some(owner))?)
 }
 #[cfg(test)]
 mod tests {
@@ -288,7 +353,9 @@ mod tests {
 fn native_memory_file_list_png_dib_and_unicode_priority() {
     use std::collections::HashMap;
     let mut formats: HashMap<u32, Block> = HashMap::new();
-    let read = |formats: &HashMap<u32, Block>| decode(|format| formats.get(&format).map(|b| b.0));
+    let read = |formats: &HashMap<u32, Block>| {
+        decode(|| Ok(()), |format| formats.get(&format).map(|b| b.0)).unwrap()
+    };
     assert!(read(&formats).is_none());
     let text = "🐾 PinPix 中文\n两行";
     let wide: Vec<u8> = super::wide(text)
@@ -298,7 +365,7 @@ fn native_memory_file_list_png_dib_and_unicode_priority() {
     formats.insert(CF_UNICODETEXT.0.into(), Block::copy(&wide).unwrap());
     assert!(matches!(read(&formats),Some(Content::Text(t)) if t==text));
     let bitmap = RgbaImage::from_fn(11, 8, |x, y| Rgba([x as u8, 45, y as u8, 255]));
-    formats.insert(CF_DIB.0.into(), Block::copy(&dib(&bitmap)).unwrap());
+    formats.insert(CF_DIB.0.into(), Block::bitmap(&bitmap).unwrap());
     formats.insert(png_format(), Block::copy(b"malformed").unwrap());
     assert!(matches!(read(&formats),Some(Content::Image(i)) if i==bitmap));
     let image = RgbaImage::from_fn(13, 19, |x, y| Rgba([x as u8, 45, y as u8, 128]));

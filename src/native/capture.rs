@@ -105,10 +105,52 @@ fn primary_from(
 #[cfg(test)]
 mod primary_contract;
 pub fn capture_monitor(m: &Monitor) -> Result<RgbaImage> {
-    if let Some(image) = super::hdr::frame(m) {
+    capture_at_white(m, super::hdr::white_level(&m.name))
+}
+fn capture_at_white(m: &Monitor, white: Option<f64>) -> Result<RgbaImage> {
+    if let Some(image) = white.and_then(|nits| super::hdr::frame(m, nits)) {
         return Ok(image);
     }
     Grabber::new(m.bounds)?.frame()
+}
+
+/// Query the active display paths once. Limit concurrent readbacks to two
+/// and keep the DC, DXGI duplication and D3D context local to each thread.
+pub fn freeze<T: Send>(
+    mut displays: Vec<Monitor>,
+    prepare: fn(Monitor, RgbaImage) -> T,
+) -> Result<Vec<T>> {
+    ensure!(!displays.is_empty(), "no displays");
+    if displays.len() == 1 {
+        let m = displays.pop().unwrap();
+        let pixels = capture_monitor(&m)?;
+        return Ok(vec![prepare(m, pixels)]);
+    }
+    let levels = super::hdr::white_levels(&displays);
+    let split = displays.len().div_ceil(2);
+    let right = displays.split_off(split);
+    let grab = |group: Vec<Monitor>, levels: &[Option<f64>]| {
+        group
+            .into_iter()
+            .zip(levels)
+            .map(|(m, &white)| {
+                let pixels = capture_at_white(&m, white)?;
+                Ok(prepare(m, pixels))
+            })
+            .collect::<Result<Vec<_>>>()
+    };
+    std::thread::scope(|scope| {
+        let other = std::thread::Builder::new()
+            .name("pinpix-display".into())
+            .spawn_scoped(scope, || grab(right, &levels[split..]))?;
+        let first = grab(displays, &levels[..split]);
+        let rest = other
+            .join()
+            .map_err(|_| anyhow::anyhow!("display capture thread failed"))?;
+        let mut frames = first?;
+        frames.extend(rest?);
+        Ok(frames)
+    })
 }
 
 /// Reuses a top-down BGRA DIB, with the source and memory DC on one thread.

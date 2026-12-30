@@ -1,38 +1,51 @@
 //! A cheap cooperative cancellation flag for work that can outlive a window.
 use std::sync::{
-    Arc,
+    Arc, Condvar, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+#[derive(Default)]
+struct Cancellation {
+    stopped: AtomicBool,
+    guard: Mutex<()>,
+    changed: Condvar,
+}
 #[derive(Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel(Arc<Cancellation>);
 impl Cancel {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release)
+        self.0.stopped.store(true, Ordering::Release);
+        self.wake();
     }
     pub fn stopped(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.stopped.load(Ordering::Acquire)
     }
     pub fn check(&self) -> anyhow::Result<()> {
         anyhow::ensure!(!self.stopped(), "cancelled");
         Ok(())
     }
     pub fn wait(&self, d: std::time::Duration) -> anyhow::Result<()> {
-        use std::time::{Duration, Instant};
-        let until = Instant::now() + d;
-        loop {
-            self.check()?;
-            let Some(rem) = until.checked_duration_since(Instant::now()) else {
-                return Ok(());
-            };
-            std::thread::sleep(rem.min(Duration::from_millis(20)))
-        }
+        self.wait_until(d, || false);
+        self.check()
+    }
+    // The same waiter can be released by a native completion or cancellation.
+    // Take the guard before notifying to avoid missing a wake between the
+    // predicate check and the start of the wait.
+    pub(crate) fn wake(&self) {
+        let _guard = self.0.guard.lock().unwrap();
+        self.0.changed.notify_all();
+    }
+    pub(crate) fn wait_until(&self, d: std::time::Duration, ready: impl Fn() -> bool) -> bool {
+        let guard = self.0.guard.lock().unwrap();
+        let (_guard, _) = self
+            .0
+            .changed
+            .wait_timeout_while(guard, d, |_| !self.stopped() && !ready())
+            .unwrap();
+        ready()
     }
 }
 
-use std::{
-    collections::HashMap,
-    sync::{Condvar, Mutex},
-};
+use std::collections::HashMap;
 
 #[derive(Default)]
 struct Active {

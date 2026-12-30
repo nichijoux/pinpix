@@ -124,17 +124,11 @@ impl Platform {
     }
     fn frame(
         &self,
-        img: &RgbaImage,
-        w: u32,
-        h: u32,
+        size: u32,
         time: i64,
         duration: i64,
+        fill: impl FnOnce(&mut [u8]),
     ) -> Result<IMFSample> {
-        ensure!(
-            img.width() >= w && img.height() >= h,
-            "record: invalid video frame"
-        );
-        let size = u32::try_from(w as u64 * h as u64 * 4)?;
         unsafe {
             let mut buf = None;
             (self.buffer)(size, &mut buf).ok()?;
@@ -147,22 +141,7 @@ impl Platform {
                 anyhow::bail!("record: invalid MF buffer");
             }
             // SAFETY: the locked allocation has at least 'size' bytes.
-            // Crop at the right and bottom edges before reversing scanlines.
-            let dst = std::slice::from_raw_parts_mut(ptr, size as usize);
-            let rows = img
-                .chunks_exact(img.width() as usize * 4)
-                .take(h as usize)
-                .rev();
-            for (src, line) in rows.zip(dst.chunks_exact_mut(w as usize * 4)) {
-                for (p, q) in src
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(line.as_chunks_mut::<4>().0)
-                {
-                    q.copy_from_slice(&[p[2], p[1], p[0], 255]);
-                }
-            }
+            fill(std::slice::from_raw_parts_mut(ptr, size as usize));
             buf.Unlock()?;
             buf.SetCurrentLength(size)?;
             let mut sample = None;
@@ -176,15 +155,38 @@ impl Platform {
     }
 }
 
+fn rgb32(img: &RgbaImage, w: u32, h: u32, dst: &mut [u8]) {
+    // Crop at the right and bottom edges before reversing scanlines.
+    let rows = img
+        .chunks_exact(img.width() as usize * 4)
+        .take(h as usize)
+        .rev();
+    for (src, line) in rows.zip(dst.chunks_exact_mut(w as usize * 4)) {
+        for (p, q) in src
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(line.as_chunks_mut::<4>().0)
+        {
+            *q = [p[2], p[1], p[0], 255];
+        }
+    }
+}
+
 pub(super) fn export(c: &Clip, target: &Path, cancel: &Cancel) -> Result<()> {
     std::thread::scope(|s| {
         std::thread::Builder::new()
             .name("pinpix-mf".into())
             .spawn_scoped(s, || {
                 let mut reader = Reader::default();
-                encode_checked(target, c.len(), c.fps(), cancel, |i, dst| {
-                    reader.read(c, i, dst)
-                })
+                encode_checked(
+                    target,
+                    c.len(),
+                    c.fps(),
+                    cancel,
+                    |i| c.repeated(i),
+                    |i, dst| reader.read(c, i, dst),
+                )
             })?
             .join()
             .map_err(|_| anyhow::anyhow!("record: MP4 thread failed"))?
@@ -198,13 +200,14 @@ fn encode(
     fps: u32,
     read: impl FnMut(usize, &mut RgbaImage) -> Result<()>,
 ) -> Result<()> {
-    encode_checked(target, count, fps, &Cancel::default(), read)
+    encode_checked(target, count, fps, &Cancel::default(), |_| false, read)
 }
 fn encode_checked(
     target: &Path,
     count: usize,
     fps: u32,
     cancel: &Cancel,
+    repeated: impl Fn(usize) -> bool,
     read: impl FnMut(usize, &mut RgbaImage) -> Result<()>,
 ) -> Result<()> {
     encode_stream(
@@ -212,6 +215,7 @@ fn encode_checked(
         count,
         fps,
         cancel,
+        repeated,
         |w, h| {
             if w as u64 * (h as u64) < 1280 * 720 {
                 return None;
@@ -228,6 +232,7 @@ fn encode_stream(
     count: usize,
     fps: u32,
     cancel: &Cancel,
+    repeated: impl Fn(usize) -> bool,
     workers: impl FnOnce(u32, u32) -> Option<u32>,
     mut read: impl FnMut(usize, &mut RgbaImage) -> Result<()>,
 ) -> Result<()> {
@@ -290,12 +295,31 @@ fn encode_stream(
             .BeginWriting()
             .context("IMFSinkWriter::BeginWriting")?;
         let duration = 10_000_000 / fps as i64;
+        let size = w * h * 4;
+        let mut cached = false;
         for i in 0..count {
             cancel.check()?;
-            if i != 0 {
+            if i != 0 && !cached {
                 read(i, &mut img)?;
+                ensure!(
+                    img.width() >= w && img.height() >= h,
+                    "record: invalid video frame"
+                );
             }
-            let sample = mf.frame(&img, w, h, i as i64 * duration, duration)?;
+            let cache_next = i + 1 < count && repeated(i + 1);
+            let sample = mf.frame(size, i as i64 * duration, duration, |dst| {
+                if cached {
+                    dst.copy_from_slice(&img.as_raw()[..dst.len()]);
+                } else {
+                    rgb32(&img, w, h, dst);
+                    if cache_next {
+                        // Reader overwrites the entire image on the next distinct
+                        // frame. Use its storage until then, never a queued sample.
+                        img.as_mut()[..dst.len()].copy_from_slice(dst);
+                    }
+                }
+            })?;
+            cached = cache_next;
             writer
                 .WriteSample(stream, &sample)
                 .context("IMFSinkWriter::WriteSample")?;
@@ -326,13 +350,20 @@ fn cancellation_during_final_read_does_not_replace_an_existing_file() {
     let path = dir.path().join("kept.mp4");
     std::fs::write(&path, b"keep").unwrap();
     let stop = Cancel::default();
-    let result = encode_checked(&path, 2, 15, &stop, |i, output| {
-        *output = RgbaImage::new(160, 96);
-        if i == 1 {
-            stop.cancel()
-        }
-        Ok(())
-    });
+    let result = encode_checked(
+        &path,
+        2,
+        15,
+        &stop,
+        |_| false,
+        |i, output| {
+            *output = RgbaImage::new(160, 96);
+            if i == 1 {
+                stop.cancel()
+            }
+            Ok(())
+        },
+    );
     assert_eq!(result.unwrap_err().to_string(), "cancelled");
     assert_eq!(std::fs::read(&path).unwrap(), b"keep");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

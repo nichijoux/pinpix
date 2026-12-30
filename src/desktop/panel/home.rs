@@ -343,31 +343,25 @@ impl Panel {
                             )
                             .child(
                                 pill(("copy", id), "copy", l.t("home.copy"), p)
-                                    .on_click(move |_, _, cx| copy_entry(cx, &e)),
+                                    .on_click(move |_, _, cx| copy::entry(cx, &e)),
                             )
                             .child(
                                 action("save", id, "save", "home.export_preview", p, cx).on_click(
                                     move |_, _, cx| {
-                                        if let Ok(image) = export.decode() {
-                                            preview::show(cx, Arc::new(image), &[])
-                                        }
+                                        decode_entry(cx, &export, |cx, image| {
+                                            preview::show(cx, image, &[])
+                                        })
                                     },
                                 ),
                             )
-                            .child(action("ocr", id, "scan-text", "home.ocr", p, cx).on_click(
-                                move |_, _, cx| {
-                                    if let Ok(image) = ocr.decode() {
-                                        recognition::ocr(cx, Arc::new(image))
-                                    }
-                                },
-                            ))
+                            .child(
+                                action("ocr", id, "scan-text", "home.ocr", p, cx).on_click(
+                                    move |_, _, cx| decode_entry(cx, &ocr, recognition::ocr),
+                                ),
+                            )
                             .child(
                                 action("scan", id, "qr-code", "home.scan_qrcode", p, cx).on_click(
-                                    move |_, _, cx| {
-                                        if let Ok(image) = scan.decode() {
-                                            recognition::scan(cx, Arc::new(image))
-                                        }
-                                    },
+                                    move |_, _, cx| decode_entry(cx, &scan, recognition::scan),
                                 ),
                             )
                             .child(div().flex_1())
@@ -417,22 +411,16 @@ fn action(
         .bg(p.subtle)
         .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(t(cx, key)).build(w, cx))
 }
-fn copy_entry(cx: &mut App, entry: &history::Entry) {
-    let s = state(cx);
-    let result = entry
-        .decode()
-        .map_err(anyhow::Error::from)
-        .and_then(|image| {
-            if s.system_integration {
-                clipboard::write_image(s.host.hwnd, &image, &entry.png)?;
-            }
-            Ok(())
-        });
-    let message = match result {
-        Ok(()) => t(cx, "toast.copied"),
-        Err(e) => lang(cx).format("toast.copy_failed", &[&e]),
-    };
-    toast::show(cx, message)
+fn decode_entry(cx: &App, entry: &history::Entry, done: fn(&mut App, Arc<RgbaImage>)) {
+    let entry = entry.clone();
+    run_background(
+        cx,
+        move || entry.decode(),
+        move |cx, result| match result {
+            Ok(image) => done(cx, Arc::new(image)),
+            Err(e) => toast::show(cx, e.to_string()),
+        },
+    );
 }
 #[cfg(test)]
 mod interaction;

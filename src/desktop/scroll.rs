@@ -73,8 +73,15 @@ fn update(cx: &mut App, status: Status, layout: hud::Layout) {
     let Some(session) = &mut edit(cx).scroll else {
         return;
     };
-    let same =
-        matches!((&status.preview,&session.state.preview),(Some(a),Some(b)) if Arc::ptr_eq(a,b));
+    let same = match (&status.preview, &session.state.preview) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    let preview_changed = !same || session.state.size != status.size;
+    let controls_changed = session.state.auto != status.auto
+        || session.state.direction != status.direction
+        || session.state.crop != status.crop;
     let old = if same {
         None
     } else {
@@ -82,9 +89,9 @@ fn update(cx: &mut App, status: Status, layout: hud::Layout) {
         std::mem::replace(&mut session.texture, next)
     };
     session.state = status;
+    let group = session.group.clone();
     if !session.opened {
         session.opened = true;
-        let group = session.group.clone();
         group.add(
             cx,
             layout.px(layout.frame),
@@ -113,7 +120,12 @@ fn update(cx: &mut App, status: Status, layout: hud::Layout) {
     if let Some(old) = old {
         cx.drop_image(old, None)
     }
-    cx.refresh_windows()
+    if preview_changed {
+        group.refresh::<Preview>(cx);
+    }
+    if controls_changed {
+        group.refresh::<Controls>(cx);
+    }
 }
 fn teardown(cx: &mut App) {
     if let Some(s) = edit(cx).scroll.take() {

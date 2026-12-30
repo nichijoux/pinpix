@@ -35,12 +35,8 @@ impl Pin {
     fn copy_all(&self, cx: &mut App) {
         match &self.card {
             Payload::Image { base, .. } => {
-                let output = if self.marks.is_empty() {
-                    base.clone()
-                } else {
-                    Arc::new(paint::render(base, &self.marks, &Default::default()))
-                };
-                copy_image(cx, output, None)
+                let source = pinpix::export::Source::new(base.clone(), &self.marks);
+                copy::render(cx, None, move || source.render(&Default::default()))
             }
             Payload::Color(c) => copy_color(cx, &paint::color_forms(*c)[0]),
             Payload::File(path) if !path.as_os_str().is_empty() => {
@@ -102,7 +98,6 @@ impl Pin {
             }
             Undo if self.annotating => {
                 self.marks.pop();
-                self.refresh(w);
             }
             Mark(style) => self.words.mark(style),
             Export => {
@@ -112,15 +107,12 @@ impl Pin {
             }
             Rotate if image => {
                 self.transform.rotation = (self.transform.rotation + 90) % 360;
-                self.refresh(w);
             }
             Flip if image => {
                 self.transform.flipped = !self.transform.flipped;
-                self.refresh(w);
             }
             Gray if image => {
                 self.transform.gray = !self.transform.gray;
-                self.refresh(w);
             }
             Actual if image => {
                 self.small = false;
@@ -154,6 +146,10 @@ impl Pin {
                 panel::refresh_home(cx);
             }
             _ => return,
+        }
+        // Overlap conversion of the new texture with the native resize.
+        if matches!(action, Rotate | Flip | Gray | Undo) {
+            self.refresh(cx);
         }
         self.apply(w, cx);
     }

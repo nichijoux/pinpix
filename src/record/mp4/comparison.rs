@@ -87,6 +87,7 @@ fn compare_h264_parallelism_with_motion() {
                 N,
                 15,
                 &Cancel::default(),
+                |_| false,
                 |_, _| (threads != 0).then_some(threads),
                 |i, img| {
                     peak = peak.max(resources::Snapshot::read().private);

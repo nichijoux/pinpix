@@ -30,15 +30,15 @@ fn band(
         ys.start + dy.max(0) as usize,
         ys.start + (-dy).max(0) as usize,
     );
-    let mut sum = 0.;
+    let mut sum = 0u64;
     for j in (0..rows).step_by(step.1) {
         let p = &a.row(ay + j)[ax * 4..(ax + cols) * 4];
         let q = &b.row(by + j)[bx * 4..(bx + cols) * 4];
         for i in (0..cols * 4).step_by(step.0 * 4) {
-            sum += distance(&p[i..], &q[i..]) as f64 / 3.;
+            sum += distance(&p[i..], &q[i..]) as u64;
         }
     }
-    sum / (cols.div_ceil(step.0) * rows.div_ceil(step.1)) as f64
+    sum as f64 / (3 * cols.div_ceil(step.0) * rows.div_ceil(step.1)) as f64
 }
 fn sticky(a: View<'_>, b: View<'_>, xs: Span, reverse: bool) -> usize {
     let mut n = 0;
@@ -86,8 +86,14 @@ fn signatures(buf: &mut Vec<Signature>, frame: View<'_>, xs: Span, ys: Span) {
 pub(super) struct Rows {
     a: Vec<Signature>,
     b: Vec<Signature>,
+    previous_body: Span,
 }
 impl Rows {
+    // Only advance with the actual saved viewport, even on a reverse
+    // scroll that did not change the output canvas.
+    pub fn accepted(&mut self) {
+        std::mem::swap(&mut self.a, &mut self.b);
+    }
     pub fn vertical(
         &mut self,
         prev: View<'_>,
@@ -116,7 +122,12 @@ impl Rows {
         if band(prev, cur, xs.clone(), body.clone(), (0, 0), (6, 4)) < 1.2 {
             return (0, 0., body);
         }
-        signatures(&mut self.a, prev, xs.clone(), body.clone());
+        // Width is fixed by Stitcher; sticky header/footer detection can
+        // still change the range of rows included in the signature.
+        if self.previous_body != body {
+            signatures(&mut self.a, prev, xs.clone(), body.clone());
+            self.previous_body = body.clone();
+        }
         signatures(&mut self.b, cur, xs.clone(), body.clone());
 
         // Preserve the first four smallest mean distances. No later rows can

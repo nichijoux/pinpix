@@ -53,6 +53,12 @@ impl Group {
     pub fn contains(&self, id: WindowId) -> bool {
         self.0.borrow().iter().any(|h| h.window_id() == id)
     }
+    pub fn refresh<V: Render + 'static>(&self, cx: &mut App) {
+        let window = self.0.borrow().iter().find_map(|h| h.downcast::<V>());
+        if let Some(handle) = window {
+            let _ = handle.update(cx, |_, w, _| w.refresh());
+        }
+    }
     pub fn close(self, cx: &mut App) {
         let windows = std::mem::take(&mut *self.0.borrow_mut());
         cx.defer(move |cx| {

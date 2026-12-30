@@ -171,36 +171,38 @@ impl Overlay {
             Action::More => self.more = !opened,
             Action::Ai => self.ai_open = !ai_open,
             Action::Vision(task) => {
-                let img = self.finished(cx);
-                dismiss(cx);
-                vision::show(cx, img, task)
+                let render = self.finish(cx);
+                run_background(cx, render, move |cx, img| vision::show(cx, img, task))
             }
             Action::Undo => self.editor.undo(),
             Action::Redo => self.editor.redo(),
             Action::Copy => self.copy(cx),
             Action::Ocr | Action::Scan => {
-                let image = self.finished(cx);
-                dismiss(cx);
-                if a == Action::Ocr {
-                    recognition::ocr(cx, image)
+                let render = self.finish(cx);
+                let done = if a == Action::Ocr {
+                    recognition::ocr
                 } else {
-                    recognition::scan(cx, image)
-                }
+                    recognition::scan
+                };
+                run_background(cx, render, done);
             }
             Action::Mosaic => self.auto_mosaic(cx),
             Action::Scroll => self.launch(Mode::Scroll, cx),
             Action::Record => self.launch(Mode::Record, cx),
             Action::Pin => {
-                let image = self.finished(cx);
                 let origin = self.editor.absolute().start();
-                let title = "屏幕贴图".to_owned();
-                dismiss(cx);
-                pins::captured(cx, image, origin, title)
+                let render = self.finish(cx);
+                pins::capture_rendered(cx, render, origin, "屏幕贴图".into());
             }
             Action::Export => {
-                let base = self.selected_pixels();
+                let source = self.selection();
+                let marks = std::mem::take(&mut self.editor.annotations);
                 dismiss(cx);
-                preview::show(cx, base, &self.editor.annotations);
+                run_background(
+                    cx,
+                    move || source.pixels(),
+                    move |cx, base| preview::show(cx, base, &marks),
+                );
             }
             Action::Cancel => dismiss(cx),
         }
@@ -477,12 +479,14 @@ impl Overlay {
         let region = self.editor.region;
         let shape = self.editor.shape;
         let contour = self.editor.contour.clone();
-        let source = self.selected_pixels();
+        let source = self.selection();
         let keywords = state(cx).settings.redact_keywords.clone();
         let stop = pinpix::task::Cancel::default();
         self.mosaic = Some(stop.clone());
         let job = background(cx, Some(stop.clone()), async move {
-            recognize(&source, &stop).map(|words| pinpix::redact::regions(&words, &keywords))
+            stop.check()?;
+            recognize(&source.pixels(), &stop)
+                .map(|words| pinpix::redact::regions(&words, &keywords))
         });
         cx.spawn(async move |weak, cx| {
             let result = job.await;

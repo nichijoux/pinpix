@@ -537,10 +537,15 @@ impl Editor {
         Reply::Stay
     }
     pub fn pixels(&self, src: &RgbaImage) -> RgbaImage {
-        if self.shape != Shape::Rectangle && self.contour.len() >= 3 {
-            canvas::polygon(src, &self.contour)
+        self.shape.crop(src, self.region, &self.contour)
+    }
+}
+impl Shape {
+    pub fn crop(self, src: &RgbaImage, region: Rect, contour: &[Pos]) -> RgbaImage {
+        if self != Shape::Rectangle && contour.len() >= 3 {
+            canvas::polygon(src, contour)
         } else {
-            canvas::crop(src, self.region)
+            canvas::crop(src, region)
         }
     }
 }

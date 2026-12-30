@@ -229,7 +229,12 @@ impl Session {
     }
     /// The input aliases the caller's slice only for the synchronous Run.
     /// Check the returned element type before exposing data to the decoder.
-    pub fn run(&self, input: &mut [f32], shape: [usize; 4]) -> Result<(Vec<f32>, Vec<usize>)> {
+    pub fn run<T>(
+        &self,
+        input: &mut [f32],
+        shape: [usize; 4],
+        decode: impl FnOnce(&[f32], &[usize]) -> Result<T>,
+    ) -> Result<T> {
         ensure!(
             !input.is_empty()
                 && shape.iter().copied().try_fold(1usize, usize::checked_mul) == Some(input.len()),
@@ -271,12 +276,13 @@ impl Session {
             let mut n = 0;
             lib.check((api.GetDimensionsCount)(info.0, &mut n))?;
             ensure!(n > 0 && n <= 8, "unexpected tensor rank");
-            let mut dims = vec![0i64; n];
-            lib.check((api.GetDimensions)(info.0, dims.as_mut_ptr(), n))?;
-            let dims: Vec<_> = dims
-                .into_iter()
-                .map(usize::try_from)
-                .collect::<Result<_, _>>()?;
+            let mut raw = [0i64; 8];
+            lib.check((api.GetDimensions)(info.0, raw.as_mut_ptr(), n))?;
+            let mut dims = [0usize; 8];
+            let dims = &mut dims[..n];
+            for (d, value) in dims.iter_mut().zip(raw) {
+                *d = usize::try_from(value)?;
+            }
             let mut count = 0;
             lib.check((api.GetTensorShapeElementCount)(info.0, &mut count))?;
             ensure!(
@@ -285,7 +291,7 @@ impl Session {
                 "invalid output shape"
             );
             if count == 0 {
-                return Ok((vec![], dims));
+                return decode(&[], dims);
             }
             let mut ptr = null_mut();
             lib.check((api.GetTensorMutableData)(result.0, &mut ptr))?;
@@ -293,8 +299,10 @@ impl Session {
                 !ptr.is_null() && ptr.cast::<f32>().is_aligned(),
                 "无法读取输出张量数据"
             );
+            // The decoder cannot retain this slice beyond the callback.
+            // The OrtValue and the DLL both stay alive until it returns.
             let data = std::slice::from_raw_parts(ptr.cast::<f32>(), count);
-            Ok((data.to_vec(), dims))
+            decode(data, dims)
         }
     }
 }
@@ -329,20 +337,21 @@ fn actual_ort_types_dictionary_and_cleanup() {
         let det = rt.session(&dir.join(models::DET)).unwrap();
         let rec = rt.session(&dir.join(models::REC)).unwrap();
         assert!(rec.dictionary().unwrap().contains('中'));
-        assert!(det.run(&mut [], [1, 3, 1, 1]).is_err());
-        assert!(rec.run(&mut [3.], [1, 3, 1, 1]).is_err());
+        let layout = |data: &[f32], dims: &[usize]| Ok((data.len(), dims.to_vec()));
+        assert!(det.run(&mut [], [1, 3, 1, 1], layout).is_err());
+        assert!(rec.run(&mut [3.], [1, 3, 1, 1], layout).is_err());
         drop(rt);
-        let (probs, dims) = det
-            .run(&mut vec![1.; 3 * 128 * 320], [1, 3, 128, 320])
+        let (count, dims) = det
+            .run(&mut vec![1.; 3 * 128 * 320], [1, 3, 128, 320], layout)
             .unwrap();
         assert_eq!(dims, [1, 1, 128, 320]);
-        assert_eq!(probs.len(), 128 * 320);
-        let (probs, dims) = rec
-            .run(&mut vec![1.; 3 * 48 * 320], [1, 3, 48, 320])
+        assert_eq!(count, 128 * 320);
+        let (count, dims) = rec
+            .run(&mut vec![1.; 3 * 48 * 320], [1, 3, 48, 320], layout)
             .unwrap();
         assert_eq!(dims.len(), 3);
         assert_eq!(dims[0], 1);
-        assert_eq!(probs.len(), dims[1] * dims[2]);
+        assert_eq!(count, dims[1] * dims[2]);
     }
     assert!(!loaded());
 }

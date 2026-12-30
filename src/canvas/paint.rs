@@ -196,11 +196,31 @@ fn rounded(src: &RgbaImage, style: &Style) -> RgbaImage {
         let (qx, qy) = (x.abs() - bx + radius, y.abs() - by + radius);
         qx.max(0.).hypot(qy.max(0.)) + qx.max(qy).min(0.) - radius
     };
-    if pad > 0 {
-        let cx = (w + 2 * pad) as f64 / 2.;
-        let cy = (h + 2 * pad) as f64 / 2. + pad as f64 * 0.18;
-        for y in 0..h + 2 * pad {
-            for x in 0..w + 2 * pad {
+    let cx = bx + pad as f64;
+    let cy = by + pad as f64 + pad as f64 * 0.18;
+    let r = style.corner_radius.max(0);
+    let width = w + 2 * pad;
+    for y in 0..h + 2 * pad {
+        let sy = y - pad;
+        // A fully covered opaque pixel replaces its shadow exactly. Keep the
+        // original SDF and blend at the corners and under translucent pixels.
+        let (left, right) = if (0..h).contains(&sy) && r <= w.min(h) / 2 {
+            let inset = if sy < r || sy >= h - r { r } else { 0 };
+            let start = (sy as usize * w as usize + inset as usize) * 4;
+            let end = start + (w - 2 * inset) as usize * 4;
+            let row = &src.as_raw()[start..end];
+            if row.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
+                let at = (y as usize * width as usize + (pad + inset) as usize) * 4;
+                dst.as_mut()[at..at + row.len()].copy_from_slice(row);
+                (inset, w - inset)
+            } else {
+                (0, 0)
+            }
+        } else {
+            (0, 0)
+        };
+        if pad > 0 {
+            for x in (0..pad + left).chain(pad + right..width) {
                 let d = sdf(x as f64 - cx, y as f64 - cy);
                 if d <= pad as f64 {
                     let t = 1. - d.max(0.) / pad as f64;
@@ -208,20 +228,19 @@ fn rounded(src: &RgbaImage, style: &Style) -> RgbaImage {
                 }
             }
         }
-    }
-    for (x, y, p) in src.enumerate_pixels() {
-        let alpha = if radius > 0. {
-            0.5 - sdf(x as f64 + 0.5 - bx, y as f64 + 0.5 - by)
-        } else {
-            1.
-        };
-        if alpha > 0. {
-            blend(
-                &mut dst,
-                x as i32 + pad,
-                y as i32 + pad,
-                coverage(p.0, alpha),
-            )
+        if !(0..h).contains(&sy) {
+            continue;
+        }
+        for x in (0..left).chain(right..w) {
+            let alpha = if radius > 0. {
+                0.5 - sdf(x as f64 + 0.5 - bx, sy as f64 + 0.5 - by)
+            } else {
+                1.
+            };
+            if alpha > 0. {
+                let p = src[(x as u32, sy as u32)];
+                blend(&mut dst, x + pad, y, coverage(p.0, alpha))
+            }
         }
     }
     dst
