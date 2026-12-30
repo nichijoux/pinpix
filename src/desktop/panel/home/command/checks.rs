@@ -47,10 +47,17 @@ fn cached_titles_track_theme_language_and_key_without_retaining_old_text() {
             assert_eq!(text.hint.text.as_ref(), "Alt+8");
             assert!(text.dark);
         }
-        cx.update(|cx| edit(cx).settings.hotkeys.capture = "Ctrl+Alt+Shift+Super+PageDown".into());
+        // Font metrics vary between desktop Windows and hosted runners.
+        let short_width = next.upgrade().unwrap().hint.width;
+        let shortcut = "Ctrl+Alt+Shift+Super+PageDown";
+        cx.update(|cx| edit(cx).settings.hotkeys.capture = shortcut.into());
         let wide = draw().unwrap();
         assert!(next.upgrade().is_none());
-        assert!(wide.upgrade().unwrap().hint.width > px(160.));
+        {
+            let text = wide.upgrade().unwrap();
+            assert_eq!(text.hint.text.as_ref(), shortcut);
+            assert!(text.hint.width > short_width);
+        }
         cx.update(|cx| edit(cx).settings.hotkeys.capture.clear());
         assert!(draw().is_none() && wide.upgrade().is_none());
         cx.update(|cx| close(Some(h), cx));
