@@ -20,12 +20,16 @@ pub struct Paths {
 
 impl Paths {
     pub fn discover() -> io::Result<Self> {
-        let exe = env::current_exe()?;
+        Self::for_executable(&env::current_exe()?)
+    }
+
+    pub(crate) fn for_executable(exe: &Path) -> io::Result<Self> {
         let legacy = env::var_os("APPDATA")
             .filter(|p| !p.is_empty())
             .map(|p| PathBuf::from(p).join("PinPix"));
         let override_path = env::var_os("PINPIX_DATA_DIR").map(PathBuf::from);
-        Self::resolve(exe.parent().unwrap(), legacy, override_path.as_deref())
+        let install = exe.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        Self::resolve(install, legacy, override_path.as_deref())
     }
 
     pub fn resolve(
@@ -115,7 +119,7 @@ fn writable(path: &Path) -> io::Result<()> {
     NamedTempFile::new_in(path)?.close()
 }
 
-fn regular(meta: &fs::Metadata) -> bool {
+pub(crate) fn regular(meta: &fs::Metadata) -> bool {
     meta.is_file() && meta.file_attributes() & 0x400 == 0 // FILE_ATTRIBUTE_REPARSE_POINT
 }
 fn migrate_dir(src: &Path, dst: &Path) -> io::Result<()> {

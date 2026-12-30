@@ -2,17 +2,21 @@
 //! update_repo preference does not influence the network or install target.
 pub mod apply;
 
-pub use apply::{Action, InstallMode, current_mode, detect_mode, launch_upgrade};
+use apply::current_mode;
+pub use apply::{Action, InstallMode, launch_upgrade};
 
 use crate::{VERSION, http, storage, task::Cancel};
 use anyhow::{Context, Result, ensure};
-use reqwest::header::{ACCEPT, USER_AGENT};
+use reqwest::{
+    Response,
+    header::{ACCEPT, USER_AGENT},
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
     fs,
-    io::Write,
+    io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
@@ -25,8 +29,9 @@ pub const ARCH: &str = if cfg!(target_arch = "aarch64") {
 const API: &str = "https://api.github.com";
 const BODY_LIMIT: usize = 2 << 20;
 const CHECKSUM_LIMIT: usize = 64 << 10;
+const TRANSFER_BUFFER: usize = 128 * 1024;
 
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Asset {
     pub name: String,
@@ -34,25 +39,37 @@ pub struct Asset {
     #[serde(rename = "browser_download_url")]
     pub url: String,
 }
-#[derive(Debug, Default, Clone)]
+
+#[derive(Debug, Default)]
 pub struct Release {
     pub version: String,
-    pub tag: String,
-    pub title: String,
     pub notes: String,
     pub html_url: String,
     pub published: Option<chrono::DateTime<chrono::FixedOffset>>,
     pub asset: Asset,
-    pub asset_kind: InstallMode,
-    pub checksum: Option<Asset>,
+    pub mode: InstallMode,
+    pub checksum_url: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct Check {
-    pub current: String,
-    pub newer: bool,
-    pub release: Option<Release>,
-    pub checked_at: SystemTime,
+impl InstallMode {
+    fn package_name(self, version: &str, arch: &str) -> String {
+        match self {
+            Self::Installer => format!("pinpix-setup-{version}-{arch}.exe"),
+            Self::Portable => format!("PinPix-{version}-windows-{arch}-portable.exe"),
+        }
+    }
+
+    // Only names produced by installer/package.ps1 can become executable paths.
+    fn accepts(self, name: &str, version: &str, arch: &str) -> bool {
+        !version.is_empty()
+            && version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            && (name.eq_ignore_ascii_case(&self.package_name(version, arch))
+                || (self == Self::Portable
+                    && arch == "amd64"
+                    && name.eq_ignore_ascii_case("PinPix.exe")))
+    }
 }
 
 fn normalized(s: &str) -> &str {
@@ -73,144 +90,106 @@ pub fn compare(a: &str, b: &str) -> Ordering {
     parts(a).cmp(&parts(b))
 }
 
-fn classify_asset(name: &str) -> InstallMode {
-    if name.to_ascii_lowercase().contains("setup") {
-        InstallMode::Installer
-    } else {
-        InstallMode::Portable
-    }
-}
-
-fn select_for(assets: Vec<Asset>, arch: &str, mode: InstallMode) -> (Asset, Option<Asset>) {
+// Keep the legacy fallback for release information. An incompatible fallback
+// is never downloaded, even when it is the only .exe in the release.
+fn select_for(assets: Vec<Asset>, version: &str, arch: &str, mode: InstallMode) -> (Asset, String) {
+    let expected = mode.package_name(version, arch);
     let mut best = Asset::default();
-    let mut priority = -1;
-    let mut checksum = None;
-    for a in assets {
-        let name = a.name.to_ascii_lowercase();
-        if name == "sha256sums.txt" {
-            if checksum.is_none() {
-                checksum = Some(a);
-            }
+    let mut priority = 0;
+    let mut checksum_url = String::new();
+    for asset in assets {
+        if asset.name.eq_ignore_ascii_case("SHA256SUMS.txt") && checksum_url.is_empty() {
+            checksum_url = asset.url;
             continue;
         }
+        let name = asset.name.to_ascii_lowercase();
         if !name.ends_with(".exe") {
             continue;
         }
-        let score = match mode {
-            InstallMode::Installer => {
-                if name.contains("setup") && name.contains(arch) {
-                    100
-                } else if name.contains("portable") && name.contains(arch) {
-                    80
-                } else if arch == "amd64" && name == "pinpix.exe" {
-                    70
-                } else if name.contains("setup") {
-                    50
-                } else {
-                    0
-                }
-            }
-            InstallMode::Portable => {
-                if name.contains("portable") && name.contains(arch) {
-                    100
-                } else if arch == "amd64" && name == "pinpix.exe" {
-                    90
-                } else if name.contains("setup") && name.contains(arch) {
-                    70
-                } else if name.contains("setup") {
-                    50
-                } else {
-                    0
-                }
-            }
+        let native = name.contains(arch);
+        let setup = name.contains("setup");
+        let score = if name.eq_ignore_ascii_case(&expected) {
+            7
+        } else if native && setup && mode == InstallMode::Installer {
+            6
+        } else if native && name.contains("portable") {
+            5
+        } else if arch == "amd64" && name == "pinpix.exe" {
+            4
+        } else if native && setup {
+            3
+        } else if setup {
+            2
+        } else {
+            1
         };
-        // Strict comparison preserves first match and the original fallback
-        // to an unqualified or foreign installer if no native asset exists.
         if score > priority {
             priority = score;
-            best = a;
+            best = asset;
         }
     }
-    (best, checksum)
+    (best, checksum_url)
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Metadata {
     tag_name: String,
-    name: Option<String>,
     body: Option<String>,
     html_url: String,
     published_at: Option<String>,
     assets: Vec<Asset>,
 }
 
-fn result(data: &[u8], version: &str, arch: &str, mode: InstallMode) -> Result<Check> {
-    let gh: Metadata = serde_json::from_slice(data).context("解析更新信息失败")?;
-    let time = gh
-        .published_at
-        .as_deref()
-        .map(chrono::DateTime::parse_from_rfc3339)
-        .transpose()
-        .context("解析更新信息失败")?;
-    let latest = normalized(&gh.tag_name).to_owned();
-    let current = normalized(version).to_owned();
-    let newer = !latest.is_empty() && compare(&latest, &current).is_gt();
-    let release = (!latest.is_empty()).then(|| {
-        let (asset, checksum) = select_for(gh.assets, arch, mode);
-        let asset_kind = if asset.name.is_empty() {
-            mode
-        } else {
-            classify_asset(&asset.name)
-        };
-        Release {
-            version: latest,
-            tag: gh.tag_name,
-            title: gh.name.unwrap_or_default(),
-            notes: gh.body.unwrap_or_default().trim().into(),
-            html_url: gh.html_url,
-            published: time,
-            asset,
-            asset_kind,
-            checksum,
+impl Metadata {
+    fn newer(self, current: &str, arch: &str, mode: InstallMode) -> Result<Option<Release>> {
+        let version = normalized(&self.tag_name);
+        if version.is_empty() || !compare(version, current).is_gt() {
+            return Ok(None);
         }
-    });
-    Ok(Check {
-        current,
-        newer,
-        release,
-        checked_at: SystemTime::now(),
-    })
+        let published = self
+            .published_at
+            .as_deref()
+            .map(chrono::DateTime::parse_from_rfc3339)
+            .transpose()
+            .context("解析更新信息失败")?;
+        let (asset, checksum_url) = select_for(self.assets, version, arch, mode);
+        Ok(Some(Release {
+            version: version.into(),
+            notes: self.body.unwrap_or_default().trim().into(),
+            html_url: self.html_url,
+            published,
+            asset,
+            mode,
+            checksum_url,
+        }))
+    }
 }
 
-pub fn latest(cancel: &Cancel) -> Result<Check> {
-    latest_for(current_mode(), cancel)
+async fn read_limited(mut response: Response, limit: usize, cancel: &Cancel) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
+        cancel.check()?;
+        ensure!(body.len() + chunk.len() <= limit, "响应超出大小限制");
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
-pub fn latest_for(mode: InstallMode, cancel: &Cancel) -> Result<Check> {
-    fetch_for(API, REPO, VERSION, ARCH, mode, cancel)
+pub fn latest(cancel: &Cancel) -> Result<Option<Release>> {
+    fetch(API, VERSION, ARCH, current_mode(), cancel)
 }
 
-#[cfg(test)]
-fn fetch(base: &str, repo: &str, current: &str, arch: &str, cancel: &Cancel) -> Result<Check> {
-    fetch_for(base, repo, current, arch, InstallMode::Installer, cancel)
-}
-
-fn fetch_for(
+fn fetch(
     base: &str,
-    repo: &str,
     current: &str,
     arch: &str,
     mode: InstallMode,
     cancel: &Cancel,
-) -> Result<Check> {
-    let repo = repo.trim().trim_matches('/');
-    let repo = if repo.is_empty() { REPO } else { repo };
-    ensure!(repo.contains('/'), "更新仓库配置无效");
-    let endpoint = format!("{base}/repos/{repo}/releases/latest");
-    http::run(cancel, async move {
-        let mut response = http::client(15)?
-            .get(endpoint)
+) -> Result<Option<Release>> {
+    http::run(cancel, async {
+        let response = http::client(15)?
+            .get(format!("{base}/repos/{REPO}/releases/latest"))
             .header(ACCEPT, "application/vnd.github+json")
             .header(
                 USER_AGENT,
@@ -222,21 +201,15 @@ fn fetch_for(
             .context("检查更新网络失败")?;
         let status = response.status().as_u16();
         if status == 404 {
-            return Ok(Check {
-                current: current.into(),
-                newer: false,
-                release: None,
-                checked_at: SystemTime::now(),
-            });
+            return Ok(None);
         }
-        ensure!(status < 300, "GitHub API 返回 HTTP {status}");
-        let mut bytes = vec![];
-        while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
-            cancel.check()?;
-            ensure!(bytes.len() + chunk.len() <= BODY_LIMIT, "解析更新信息失败");
-            bytes.extend_from_slice(&chunk);
-        }
-        result(&bytes, current, arch, mode)
+        ensure!(status == 200, "GitHub API 返回 HTTP {status}");
+        let data = read_limited(response, BODY_LIMIT, cancel)
+            .await
+            .context("解析更新信息失败")?;
+        serde_json::from_slice::<Metadata>(&data)
+            .context("解析更新信息失败")?
+            .newer(current, arch, mode)
     })
 }
 
@@ -248,171 +221,200 @@ pub struct Progress {
     pub speed_bps: u64,
 }
 
-fn filename(name: &str) -> Result<&str> {
-    if name.is_empty() {
-        return Ok("PinPix-update.exe");
-    }
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end()
-        .to_ascii_uppercase();
-    let device = matches!(&*stem, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || stem
-            .strip_prefix("COM")
-            .or_else(|| stem.strip_prefix("LPT"))
-            .is_some_and(|n| {
-                n.len() == 1 && n.as_bytes()[0].is_ascii_digit() || matches!(n, "¹" | "²" | "³")
-            });
-    ensure!(
-        !name.contains(['/', '\\', ':', '\0']) && !name.ends_with([' ', '.']) && !device,
-        "invalid update asset filename"
-    );
-    Ok(name)
-}
-
-pub fn parse_sha256sums(text: &str, asset_name: &str) -> Option<String> {
-    let target = asset_name.trim().to_ascii_lowercase();
+fn parse_sha256sums(text: &str, asset_name: &str) -> Option<String> {
+    let target = asset_name.trim();
     if target.is_empty() {
         return None;
     }
-    for line in text.lines() {
+    let mut found: Option<String> = None;
+    for line in text.trim_start_matches('\u{feff}').lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let mut parts = line.split_whitespace();
-        let Some(hash) = parts.next() else { continue };
-        let Some(rest) = parts.next() else { continue };
-        let file = rest.trim_start_matches('*').to_ascii_lowercase();
-        if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && file == target {
-            return Some(hash.to_ascii_lowercase());
+        let Some((hash, rest)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let file = rest.trim_start();
+        if !file
+            .strip_prefix('*')
+            .unwrap_or(file)
+            .eq_ignore_ascii_case(target)
+        {
+            continue;
         }
+        if hash.len() != 64
+            || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+            || found
+                .as_ref()
+                .is_some_and(|prev| !prev.eq_ignore_ascii_case(hash))
+        {
+            return None;
+        }
+        found = Some(hash.to_ascii_lowercase());
     }
-    None
+    found
 }
 
-async fn fetch_checksum(url: &str, asset_name: &str, cancel: &Cancel) -> Result<String> {
-    let mut response = http::client(30)?
-        .get(url)
-        .header(USER_AGENT, "PinPix-Updater")
-        .send()
-        .await
-        .map_err(|e| e.without_url())
-        .context("下载 SHA256SUMS.txt 失败")?;
-    let code = response.status().as_u16();
-    ensure!(code == 200, "获取校验清单失败 (HTTP {code})");
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
+impl Release {
+    pub fn download(
+        &self,
+        dir: &Path,
+        cancel: &Cancel,
+        progress: impl FnMut(Progress),
+    ) -> Result<PathBuf> {
         cancel.check()?;
+        let asset = &self.asset;
         ensure!(
-            bytes.len() + chunk.len() <= CHECKSUM_LIMIT,
-            "SHA256SUMS.txt 超出大小限制"
+            self.mode == current_mode()
+                && self.mode.accepts(&asset.name, &self.version, ARCH)
+                && !asset.url.trim().is_empty(),
+            "没有适合当前架构和安装方式的更新包，请前往发布页查看"
         );
-        bytes.extend_from_slice(&chunk);
+        let sums = self.checksum_url.trim();
+        ensure!(
+            !sums.is_empty(),
+            "当前发行版缺少 SHA256SUMS.txt，已停止更新"
+        );
+        fs::create_dir_all(dir)?;
+        storage::cleanup_updates(dir, SystemTime::now());
+        http::run(cancel, async {
+            let client = http::client(600)?;
+            let manifest = client
+                .get(sums)
+                .timeout(Duration::from_secs(30))
+                .header(USER_AGENT, "PinPix-Updater")
+                .send()
+                .await
+                .map_err(|e| e.without_url())
+                .context("下载 SHA256SUMS.txt 失败")?;
+            let code = manifest.status().as_u16();
+            ensure!(code == 200, "获取校验清单失败 (HTTP {code})");
+            let bytes = read_limited(manifest, CHECKSUM_LIMIT, cancel)
+                .await
+                .context("读取 SHA256SUMS.txt 失败")?;
+            let text = std::str::from_utf8(&bytes).context("SHA256SUMS.txt 编码无效")?;
+            let expected = parse_sha256sums(text, &asset.name)
+                .with_context(|| format!("SHA256SUMS.txt 中缺少 {} 的有效校验值", asset.name))?;
+            asset.save(&client, dir, &expected, cancel, progress).await
+        })
     }
-    let text = String::from_utf8(bytes).context("SHA256SUMS.txt 编码无效")?;
-    parse_sha256sums(&text, asset_name)
-        .with_context(|| format!("SHA256SUMS.txt 中未找到 {asset_name} 的校验值"))
 }
 
-pub fn download(
-    asset: &Asset,
-    dir: &Path,
-    cancel: &Cancel,
-    progress: impl FnMut(Progress),
-) -> Result<PathBuf> {
-    download_verified(asset, None, dir, cancel, progress)
-}
+impl Asset {
+    async fn save(
+        &self,
+        client: &reqwest::Client,
+        dir: &Path,
+        expected: &str,
+        cancel: &Cancel,
+        mut progress: impl FnMut(Progress),
+    ) -> Result<PathBuf> {
+        let target = dir.join(&self.name);
+        if matches_cache(&target, self.size, expected, cancel) {
+            cancel.check()?;
+            progress(Progress {
+                percent: 100.,
+                received: self.size,
+                total: self.size,
+                speed_bps: 0,
+            });
+            return Ok(target);
+        }
 
-pub fn download_verified(
-    asset: &Asset,
-    checksum: Option<&Asset>,
-    dir: &Path,
-    cancel: &Cancel,
-    mut progress: impl FnMut(Progress),
-) -> Result<PathBuf> {
-    ensure!(
-        !asset.url.trim().is_empty(),
-        "当前发行版未提供可下载的 Windows 安装包"
-    );
-    let name = filename(&asset.name)?;
-    cancel.check()?;
-    fs::create_dir_all(dir)?;
-    storage::cleanup_updates(dir, SystemTime::now());
-    let target = dir.join(name);
-    let checksum_url = checksum
-        .map(|c| c.url.trim().to_owned())
-        .filter(|u| !u.is_empty());
-    let asset_name = asset.name.clone();
-    http::run(cancel, async move {
-        let mut response = http::client(600)?
-            .get(&asset.url)
+        cancel.check()?;
+        let mut response = client
+            .get(&self.url)
             .header(USER_AGENT, "PinPix-Updater")
             .send()
             .await
             .map_err(|e| e.without_url())?;
         let code = response.status().as_u16();
         ensure!(code == 200, "下载更新失败 (HTTP {code})");
-        let total = response
-            .content_length()
-            .filter(|n| *n > 0)
-            .unwrap_or(asset.size);
-        // A unique sibling avoids following a stale partial file or link.
-        let mut part = tempfile::Builder::new()
+        let total = response.content_length().unwrap_or(self.size);
+        ensure!(
+            self.size == 0 || total == self.size,
+            "更新包大小与发布信息不符"
+        );
+
+        let part = tempfile::Builder::new()
             .prefix("PinPix-")
             .suffix(".part")
             .tempfile_in(dir)?;
+        let mut writer = BufWriter::with_capacity(TRANSFER_BUFFER, part);
         let mut hasher = Sha256::new();
         let mut received = 0u64;
         let started = Instant::now();
         let mut last = started;
+        let speed = |bytes: u64| (bytes as f64 / started.elapsed().as_secs_f64().max(0.05)) as u64;
         while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
             cancel.check()?;
-            part.write_all(&chunk)?;
-            hasher.update(&chunk);
             received += chunk.len() as u64;
+            ensure!(total == 0 || received <= total, "更新包超出预期大小");
+            hasher.update(&chunk);
+            writer.write_all(&chunk)?;
             if last.elapsed() >= Duration::from_millis(80) {
                 let percent = if total == 0 {
                     0.
                 } else {
-                    received as f64 * 100. / total as f64
+                    (received as f64 * 100. / total as f64).min(99.)
                 };
-                let secs = started.elapsed().as_secs_f64().max(0.05);
                 progress(Progress {
                     percent,
                     received,
                     total,
-                    speed_bps: (received as f64 / secs) as u64,
+                    speed_bps: speed(received),
                 });
                 cancel.check()?;
                 last = Instant::now();
             }
         }
-        part.as_file().sync_all()?;
         cancel.check()?;
-        if let Some(url) = checksum_url {
-            let expected = fetch_checksum(&url, &asset_name, cancel).await?;
-            let actual = format!("{:x}", hasher.finalize());
-            ensure!(
-                actual == expected,
-                "更新包 SHA-256 校验失败，文件可能已损坏"
-            );
-        }
+        ensure!(
+            received > 0 && (total == 0 || received == total),
+            "更新包不完整"
+        );
+        ensure!(
+            format!("{:x}", hasher.finalize()) == expected,
+            "更新包 SHA-256 校验失败，文件可能已损坏"
+        );
+        let part = writer.into_inner().map_err(|e| e.into_error())?;
+        part.as_file().sync_all()?;
         cancel.check()?;
         part.into_temp_path()
             .persist(&target)
             .map_err(|e| e.error)?;
-        let secs = started.elapsed().as_secs_f64().max(0.05);
         progress(Progress {
             percent: 100.,
             received,
             total,
-            speed_bps: (received as f64 / secs) as u64,
+            speed_bps: speed(received),
         });
         Ok(target)
-    })
+    }
+}
+
+// A failed launcher can leave a complete package. Always revalidate it
+// against this request's manifest, even if the name and length are unchanged.
+fn matches_cache(path: &Path, size: u64, expected: &str, cancel: &Cancel) -> bool {
+    if size == 0
+        || !fs::symlink_metadata(path).is_ok_and(|m| storage::regular(&m) && m.len() == size)
+    {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; TRANSFER_BUFFER];
+    while !cancel.stopped() {
+        match file.read(&mut buffer) {
+            Ok(0) => return format!("{:x}", hasher.finalize()) == expected,
+            Ok(n) => hasher.update(&buffer[..n]),
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 #[cfg(test)]

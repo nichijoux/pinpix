@@ -245,9 +245,10 @@ fn tray_order_checked_state_and_recovery_action() {
         cx.update(|cx| {
             key(cx, h, "t");
             pins::open_card(cx, Payload::Color([2, 3, 4]));
-            let upd = &mut edit(cx).updates;
-            upd.newer = true;
-            upd.latest = "1.2.3".into();
+            edit(cx).updates.release = Some(Arc::new(pinpix::update::Release {
+                version: "1.2.3".into(),
+                ..Default::default()
+            }));
         });
         probe::until(cx, |cx| state(cx).pins.stats() == (2, 1)).await;
         cx.update(|cx| {

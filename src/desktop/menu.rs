@@ -113,7 +113,7 @@ fn tray_items(cx: &App) -> Vec<Item> {
         }),
         Item::new(
             s.updates.tray_label(s.lang),
-            if s.updates.newer {
+            if s.updates.available() {
                 "download"
             } else {
                 "refresh-cw"

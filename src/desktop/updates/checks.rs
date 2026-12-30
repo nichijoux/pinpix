@@ -1,28 +1,24 @@
 use super::*;
+use pinpix::update::Asset;
 use std::{
     prelude::v1::test,
     sync::atomic::{AtomicUsize, Ordering},
     time::Instant,
 };
 
-fn result(available: bool, present: bool) -> Check {
-    let ver = if available { "1.2.0" } else { VERSION };
-    Check {
-        current: VERSION.into(),
-        newer: available,
-        checked_at: SystemTime::now(),
-        release: present.then(|| Release {
-            version: ver.into(),
-            asset: Asset {
-                name: "setup.exe".into(),
-                url: "https://example.invalid/setup.exe".into(),
-                size: 9,
-            },
-            ..Default::default()
-        }),
+fn offer() -> Release {
+    Release {
+        version: "1.2.0".into(),
+        asset: Asset {
+            name: "setup.exe".into(),
+            url: "https://example.invalid/setup.exe".into(),
+            size: 9,
+        },
+        ..Default::default()
     }
 }
-async fn respond(cx: &AsyncApp, silent: bool, res: anyhow::Result<Check>) {
+
+async fn respond(cx: &AsyncApp, silent: bool, res: anyhow::Result<Option<Release>>) {
     let calls = Arc::new(AtomicUsize::new(0));
     let (tx, rx) = async_channel::bounded(1);
     cx.update(|cx| {
@@ -35,12 +31,12 @@ async fn respond(cx: &AsyncApp, silent: bool, res: anyhow::Result<Check>) {
             })
         }
         let s = &state(cx).updates;
-        assert!(s.checking && !s.downloading && s.error.is_empty());
-        assert_eq!(s.status, "正在检查最新版本...");
+        assert!(matches!(s.phase, Phase::Checking));
+        assert_eq!(s.text(Language::Chinese), "正在检查最新版本...");
     });
     probe::until(cx, |_| calls.load(Ordering::Acquire) >= 1).await;
     tx.try_send(res).unwrap();
-    probe::until(cx, |cx| !state(cx).updates.checking).await;
+    probe::until(cx, |cx| !state(cx).updates.active()).await;
     assert_eq!(calls.load(Ordering::Acquire), 1);
 }
 
@@ -48,17 +44,16 @@ async fn respond(cx: &AsyncApp, silent: bool, res: anyhow::Result<Check>) {
 fn silent_manual_and_failed_check_preserve_last_offer() {
     probe::run(async |cx| {
         assert_eq!((STARTUP_MS, INTERVAL_MS), (5000, 43_200_000));
-        cx.update(|cx| from_tray(cx));
+        cx.update(from_tray);
         probe::until(cx, |cx| state(cx).panel.is_some() && state(cx).tab == 4).await;
-        respond(cx, true, Ok(result(false, false))).await;
+        respond(cx, true, Ok(None)).await;
         cx.update(|cx| {
             let s = &state(cx).updates;
-            assert!(!s.newer && s.checked_at.is_some() && s.release.is_none());
-            assert_eq!(s.latest, VERSION);
-            assert_eq!(s.status, "当前已是最新版本");
+            assert!(!s.available());
+            assert_eq!(s.text(Language::Chinese), "当前已是最新版本");
             assert!(state(cx).toast.is_none());
         });
-        respond(cx, false, Ok(result(false, true))).await;
+        respond(cx, false, Ok(None)).await;
         probe::until(cx, |cx| state(cx).toast.is_some()).await;
         let window = cx.update(|cx| {
             assert_eq!(
@@ -68,7 +63,7 @@ fn silent_manual_and_failed_check_preserve_last_offer() {
             assert_eq!(state(cx).toast_id, 1);
             state(cx).toast.unwrap().window_id()
         });
-        respond(cx, true, Ok(result(true, true))).await;
+        respond(cx, true, Ok(Some(offer()))).await;
         let offer = cx.update(|cx| {
             assert_eq!(
                 toast::contents(cx).0,
@@ -77,17 +72,16 @@ fn silent_manual_and_failed_check_preserve_last_offer() {
             assert_eq!(state(cx).toast.unwrap().window_id(), window);
             assert_eq!(state(cx).toast_id, 2);
             let s = &state(cx).updates;
-            assert!(s.newer);
-            assert_eq!(s.latest, "1.2.0");
+            assert!(s.available());
             assert_eq!(s.tray_label(Language::Chinese), "更新至 v1.2.0…");
-            assert_eq!(s.status, "发现新版本 v1.2.0");
+            assert_eq!(s.text(Language::Chinese), "发现新版本 v1.2.0");
             s.release.clone().unwrap()
         });
         respond(cx, false, Err(anyhow::anyhow!("GitHub API 返回 HTTP 429"))).await;
         cx.update(|cx| {
             let s = &state(cx).updates;
-            assert!(s.newer && s.checked_at.is_none() && s.status.is_empty());
-            assert!(s.error.contains("429"));
+            assert!(s.available());
+            assert!(matches!(&s.phase, Phase::Failed(msg) if msg.contains("429")));
             assert!(Arc::ptr_eq(&offer, s.release.as_ref().unwrap()));
             assert_eq!(state(cx).toast_id, 2);
             edit(cx).lang = Language::English;
@@ -102,7 +96,7 @@ fn installer_intent_only_after_complete_transfer_and_quit_only_on_success() {
     probe::run(async |cx| {
         let count = Arc::new(AtomicUsize::new(0));
         let quits = Arc::new(AtomicUsize::new(0));
-        respond(cx, true, Ok(result(true, true))).await;
+        respond(cx, true, Ok(Some(offer()))).await;
         for stage in 0..3 {
             let (tx, rx) = async_channel::bounded(1);
             let launch = count.clone();
@@ -111,8 +105,9 @@ fn installer_intent_only_after_complete_transfer_and_quit_only_on_success() {
                 let expected = state(cx).paths.updates().join("setup.exe");
                 install_with(
                     cx,
-                    move |a, dir, cancel, report| {
+                    move |release, dir, cancel, report| {
                         cancel.check()?;
+                        let a = &release.asset;
                         assert_eq!(a.name, "setup.exe");
                         assert_eq!(dir.join(&a.name), expected);
                         report(Progress {
@@ -133,7 +128,8 @@ fn installer_intent_only_after_complete_transfer_and_quit_only_on_success() {
                         });
                         Ok(expected)
                     },
-                    move |path| {
+                    move |path, mode| {
+                        assert_eq!(mode, InstallMode::Installer);
                         assert_eq!(path.file_name().unwrap(), "setup.exe");
                         assert!(!path.exists());
                         launch.fetch_add(1, Ordering::AcqRel);
@@ -146,30 +142,33 @@ fn installer_intent_only_after_complete_transfer_and_quit_only_on_success() {
                         did_quit.fetch_add(1, Ordering::AcqRel);
                     },
                 );
-                install_with(cx, |_, _, _, _| panic!(), |_| panic!(), |_| panic!());
+                install_with(cx, |_, _, _, _| panic!(), |_, _| panic!(), |_| panic!());
                 check_with(cx, false, |_| panic!());
-                assert!(!state(cx).updates.checking);
+                assert!(matches!(state(cx).updates.phase, Phase::Downloading(..)));
             });
             probe::until(cx, |cx| {
                 let s = &state(cx).updates;
-                s.downloading && s.percent == 33. && s.status.contains("setup.exe (33%)")
+                s.percent() == Some(33.) && s.text(Language::Chinese).contains("setup.exe (33%)")
             })
             .await;
             let sent = Instant::now();
             tx.try_send(()).unwrap();
-            probe::until(cx, |cx| !state(cx).updates.active()).await;
+            probe::until(cx, |cx| {
+                let s = &state(cx).updates;
+                !s.active() || !s.available()
+            })
+            .await;
             cx.update(|cx| {
                 let s = &state(cx).updates;
-                if stage == 0 {
-                    assert!(s.error.contains("dropped") && s.downloaded.is_none());
+                if stage < 2 {
+                    let expected = if stage == 0 { "dropped" } else { "blocked" };
+                    assert!(matches!(&s.phase, Phase::Failed(msg) if msg.contains(expected)));
+                    assert!(s.available() && s.percent().is_none());
                 } else {
-                    assert_eq!(s.percent, 100.);
-                    assert!(s.downloaded.as_ref().unwrap().ends_with("setup.exe"));
-                    if stage == 1 {
-                        assert!(s.error.contains("blocked"));
-                    } else {
-                        assert!(s.error.is_empty());
-                    }
+                    assert_eq!(s.percent(), Some(100.));
+                    assert!(s.active() && !s.available());
+                    install_with(cx, |_, _, _, _| panic!(), |_, _| panic!(), |_| panic!());
+                    check_with(cx, false, |_| panic!());
                 }
             });
             assert_eq!(count.load(Ordering::Acquire), stage);
@@ -185,12 +184,12 @@ fn installer_intent_only_after_complete_transfer_and_quit_only_on_success() {
 #[test]
 fn cancel_download_resets_state_and_dialog_lifecycle_is_clean() {
     probe::run(async |cx| {
-        let mut offer = result(true, true);
-        offer.release.as_mut().unwrap().notes = "- 修复问题\n- 优化便携版原地升级".into();
-        offer.release.as_mut().unwrap().asset_kind = InstallMode::Portable;
-        respond(cx, false, Ok(offer)).await;
+        let mut offer = offer();
+        offer.notes = "- 修复问题\n- 优化便携版原地升级".into();
+        offer.mode = InstallMode::Portable;
+        respond(cx, false, Ok(Some(offer))).await;
 
-        cx.update(show_dialog);
+        cx.update(dialog::show);
         probe::until(cx, |cx| state(cx).updates.dialog.is_some()).await;
         probe::tick(cx).await;
 
@@ -209,25 +208,38 @@ fn cancel_download_resets_state_and_dialog_lifecycle_is_clean() {
                     cancel.wait(Duration::from_secs(5))?;
                     anyhow::bail!("unexpected completion")
                 },
-                |_| panic!("cancelled download must not launch"),
+                |_, _| panic!("cancelled download must not launch"),
                 |_| panic!("cancelled download must not quit"),
             );
         });
         let _ = started_rx.recv().await;
         probe::until(cx, |cx| {
             let s = &state(cx).updates;
-            s.downloading && s.speed_bps == (1 << 20) && s.status.contains("/s")
+            s.percent() == Some(25.) && s.text(Language::Chinese).contains("/s")
         })
         .await;
 
         cx.update(cancel_download);
-        probe::until(cx, |cx| !state(cx).updates.downloading).await;
+        probe::until(cx, |cx| !state(cx).updates.active()).await;
+        // Even a worker returning a complete file after cancellation must not launch it.
+        cx.update(|cx| {
+            install_with(
+                cx,
+                |release, dir, cancel, _| {
+                    assert!(cancel.wait(Duration::from_secs(5)).is_err());
+                    Ok(dir.join(&release.asset.name))
+                },
+                |_, _| panic!("late completion must not launch"),
+                |_| panic!("late completion must not quit"),
+            );
+            cancel_download(cx);
+        });
+        probe::until(cx, |cx| !state(cx).updates.active()).await;
         cx.update(|cx| {
             let s = &state(cx).updates;
-            assert!(s.error.is_empty());
-            assert!(s.newer);
-            assert!(s.download_cancel.is_none());
-            assert_eq!(s.percent, 0.);
+            assert!(matches!(s.phase, Phase::Idle) && s.available());
+            assert_eq!(s.percent(), None);
+            assert_eq!(s.text(Language::Chinese), "发现新版本 v1.2.0");
             let h = s.dialog.unwrap();
             h.update(cx, |_, w, cx| {
                 w.refresh();

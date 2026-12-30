@@ -7,7 +7,6 @@ use serde_json::json;
 
 #[test]
 fn repository_and_legacy_settings() {
-    assert_eq!(REPO, "nichijoux/pinpix");
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join("settings.json");
     fs::write(&file, r#"{"language":"zh-CN","update_repo":"custom/fork"}"#).unwrap();
@@ -33,60 +32,27 @@ fn prefer_installer_then_portable_for_both_architectures() {
             pick: bare,
         });
         for case in cases {
-            let assets = case
+            let names = case
                 .assets
                 .into_iter()
-                .enumerate()
-                .map(|(i, name)| {
-                    json!({
-                        "name":name.replace("$ARCH",arch).replace("$OTHER",other),
-                        "size":123+i,"browser_download_url":format!("https://example.invalid/{i}")
-                    })
-                })
+                .map(|name| name.replace("$ARCH", arch).replace("$OTHER", other))
                 .collect::<Vec<_>>();
-            let body=json!({"tag_name":"v1.2.0","name":"Title","body":"  notes \n",
-                "html_url":"https://example.invalid/release","published_at":"2025-01-02T03:04:05Z","assets":assets}).to_string();
-            let server = Server::new(move |_, _| reply(200, &body));
-            let c = fetch(&server.url(), "", "v1.1.1", arch, &Cancel::default()).unwrap();
-            let requests = server.requests();
-            assert_eq!(requests.len(), 1);
-            let head = requests[0].head.to_ascii_lowercase();
-            assert!(head.starts_with("get /repos/nichijoux/pinpix/releases/latest http/"));
-            assert!(head.contains("accept: application/vnd.github+json"));
-            assert!(head.contains("user-agent: pinpix-updater/1.1.1"));
-            assert!(c.newer && c.checked_at > SystemTime::UNIX_EPOCH);
-            assert_eq!(c.current, "1.1.1");
-            let r = c.release.unwrap();
-            assert_eq!(
-                [r.tag, r.version, r.title, r.notes, r.html_url],
-                [
-                    "v1.2.0",
-                    "1.2.0",
-                    "Title",
-                    "notes",
-                    "https://example.invalid/release"
-                ]
-            );
-            assert_eq!(
-                r.published.unwrap().to_rfc3339(),
-                "2025-01-02T03:04:05+00:00"
-            );
-            if case.pick < 0 {
-                assert!(r.asset.name.is_empty() && r.asset.url.is_empty() && r.asset.size == 0);
-                assert!(
-                    download(
-                        &r.asset,
-                        tempfile::tempdir().unwrap().path(),
-                        &Cancel::default(),
-                        |_| {}
-                    )
-                    .is_err()
-                );
+            let assets = names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| Asset {
+                    name: name.clone(),
+                    size: 123 + i as u64,
+                    url: format!("https://example.invalid/{i}"),
+                })
+                .collect();
+            let (asset, _) = select_for(assets, "1.2.0", arch, InstallMode::Installer);
+            if let Ok(i) = usize::try_from(case.pick) {
+                assert_eq!(asset.name, names[i]);
+                assert_eq!(asset.url, format!("https://example.invalid/{i}"));
+                assert_eq!(asset.size, 123 + i as u64);
             } else {
-                let expected = &assets[case.pick as usize];
-                assert_eq!(r.asset.name, expected["name"]);
-                assert_eq!(r.asset.url, expected["browser_download_url"]);
-                assert_eq!(r.asset.size, expected["size"]);
+                assert!(asset.name.is_empty() && asset.url.is_empty() && asset.size == 0);
             }
         }
     }
@@ -104,35 +70,48 @@ fn release_status_and_lexical_suffix() {
         assert_eq!(compare(a, b) as i32, sign);
         assert_eq!(compare(b, a) as i32, -sign);
     }
-    for (status, body, fail, current, release) in [
-        (404, "", "", "v1.1.1", false),
-        (429, "", "HTTP 429", "", false),
-        (200, "{", "解析更新信息失败", "", false),
-        (200, r#"{"tag_name":" v "}"#, "", "1.1.1", false),
-        (200, r#"{"tag_name":"v1.1.1"}"#, "", "1.1.1", true),
-        (200, r#"{"tag_name":"v1.1.0"}"#, "", "1.1.1", true),
-    ] {
-        let server = Server::new(move |_, _| reply(status, body));
-        let res = fetch(
-            &server.url(),
-            " /nichijoux/pinpix/ ",
+    let check = |base: &str| {
+        fetch(
+            base,
             "v1.1.1",
             ARCH,
+            InstallMode::Installer,
             &Cancel::default(),
-        );
+        )
+    };
+    for (status, body, fail) in [
+        (404, "", ""),
+        (429, "", "HTTP 429"),
+        (200, "{", "解析更新信息失败"),
+        (200, r#"{"tag_name":" v "}"#, ""),
+        (200, r#"{"tag_name":"v1.1.1"}"#, ""),
+        (200, r#"{"tag_name":"v1.1.0"}"#, ""),
+    ] {
+        let server = Server::new(move |_, _| reply(status, body));
+        let res = check(&server.url());
         if fail.is_empty() {
-            let res = res.unwrap();
-            assert!(!res.newer);
-            assert_eq!(res.release.is_some(), release);
-            assert_eq!(res.current, current);
+            assert!(res.unwrap().is_none());
         } else {
             assert!(res.unwrap_err().to_string().contains(fail));
         }
     }
     let server = Server::new(|_, _| reply(200, &" ".repeat(BODY_LIMIT + 1)));
-    assert!(fetch(&server.url(), "invalid", VERSION, ARCH, &Cancel::default()).is_err());
-    assert_eq!(server.requests().len(), 0);
-    assert!(fetch(&server.url(), REPO, VERSION, ARCH, &Cancel::default()).is_err());
+    assert!(check(&server.url()).is_err());
+}
+
+fn package(url: String, size: u64, payload: &[u8]) -> (Release, Server) {
+    let mode = current_mode();
+    let name = mode.package_name("1.3.0", ARCH);
+    let manifest = format!("{:x}  {name}", Sha256::digest(payload));
+    let sums = Server::new(move |_, _| reply(200, &manifest));
+    let release = Release {
+        version: "1.3.0".into(),
+        mode,
+        asset: Asset { name, url, size },
+        checksum_url: sums.url(),
+        ..Default::default()
+    };
+    (release, sums)
 }
 
 #[test]
@@ -146,19 +125,15 @@ fn selected_directory_progress_and_cancellation() {
     });
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path().join("data/updates");
-    let mut a = Asset {
-        name: String::new(),
-        size: 9,
-        url: server.url(),
-    };
+    let (a, _sums) = package(server.url(), 9, b"synthetic");
     let stop = Cancel::default();
     let mut got = Progress::default();
-    let path = download(&a, &cache, &stop, |p| got = p).unwrap();
-    assert_eq!(path, cache.join("PinPix-update.exe"));
+    let path = a.download(&cache, &stop, |p| got = p).unwrap();
+    assert_eq!(path, cache.join(&a.asset.name));
     assert_eq!((got.percent, got.received, got.total), (100., 9, 9));
     stop.cancel();
     assert_eq!(
-        download(&a, &cache, &stop, |_| panic!())
+        a.download(&cache, &stop, |_| panic!())
             .unwrap_err()
             .to_string(),
         "cancelled"
@@ -172,9 +147,9 @@ fn selected_directory_progress_and_cancellation() {
     );
     assert_eq!(fs::read(&path).unwrap(), b"synthetic");
     fs::remove_file(path).unwrap();
-    a.name = "PinPix-setup.exe".into();
-    let path = download(&a, &cache, &Cancel::default(), |p| got = p).unwrap();
-    assert_eq!(path, cache.join("PinPix-setup.exe"));
+    let (a, _sums) = package(server.url(), 0, b"installer payload");
+    let path = a.download(&cache, &Cancel::default(), |p| got = p).unwrap();
+    assert_eq!(path, cache.join(&a.asset.name));
     assert_eq!(got.total, 17);
     assert_eq!(fs::read(&path).unwrap(), b"installer payload");
     assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
@@ -190,12 +165,10 @@ fn invalid_names_and_interrupted_transfer() {
         }
     });
     let d = tempfile::tempdir().unwrap();
-    let mut a = Asset {
-        name: "".into(),
-        size: 1000,
-        url: server.url(),
-    };
+    let (mut a, sums) = package(server.url(), 1000, b"payload");
+    let valid = a.asset.name.clone();
     for name in [
+        "",
         "../escape.exe",
         r"..\escape.exe",
         "C:escape.exe",
@@ -207,17 +180,19 @@ fn invalid_names_and_interrupted_transfer() {
         "com1.exe",
         "test.exe.",
     ] {
-        a.name = name.into();
-        let e = download(&a, d.path(), &Cancel::default(), |_| panic!()).unwrap_err();
-        assert!(e.to_string().contains("filename"), "{e}");
+        a.asset.name = name.into();
+        let e = a
+            .download(d.path(), &Cancel::default(), |_| panic!())
+            .unwrap_err();
+        assert!(e.to_string().contains("安装方式"), "{e}");
     }
     assert!(server.requests().is_empty());
-    a.name = "PinPix.exe".into();
+    assert!(sums.requests().is_empty());
+    a.asset.name = valid;
     for i in 0..2 {
-        let err = download(&a, d.path(), &Cancel::default(), |p| {
-            assert!(p.percent < 100.)
-        })
-        .unwrap_err();
+        let err = a
+            .download(d.path(), &Cancel::default(), |p| assert!(p.percent < 100.))
+            .unwrap_err();
         if i == 1 {
             assert!(err.to_string().contains("HTTP 503"));
         }
@@ -228,14 +203,14 @@ fn invalid_names_and_interrupted_transfer() {
 fn cancel_during_body_removes_only_partial() {
     use std::{io::Read, net::TcpListener, thread};
     let d = tempfile::tempdir().unwrap();
-    let dest = d.path().join("old.exe");
-    fs::write(&dest, "valid").unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let a = Asset {
-        name: "old.exe".into(),
-        size: 100,
-        url: format!("http://{}", listener.local_addr().unwrap()),
-    };
+    let (a, _sums) = package(
+        format!("http://{}", listener.local_addr().unwrap()),
+        100,
+        b"payload",
+    );
+    let dest = d.path().join(&a.asset.name);
+    fs::write(&dest, "valid").unwrap();
     let cancel = Cancel::default();
     let stop = cancel.clone();
     let worker = thread::spawn(move || {
@@ -249,18 +224,19 @@ fn cancel_during_body_removes_only_partial() {
         socket.write_all(b"xyz").unwrap();
         stop.wait(Duration::from_secs(3)).unwrap_err();
     });
-    let err = download(&a, d.path(), &cancel, |p| {
-        assert_eq!(p.received, 6);
-        assert_eq!(p.total, 100);
-        assert_eq!(p.percent, 6.);
-        assert!(
-            fs::read_dir(d.path())
-                .unwrap()
-                .any(|e| e.unwrap().path().extension().unwrap() == "part")
-        );
-        cancel.cancel();
-    })
-    .unwrap_err();
+    let err = a
+        .download(d.path(), &cancel, |p| {
+            assert_eq!(p.received, 6);
+            assert_eq!(p.total, 100);
+            assert_eq!(p.percent, 6.);
+            assert!(
+                fs::read_dir(d.path())
+                    .unwrap()
+                    .any(|e| e.unwrap().path().extension().unwrap() == "part")
+            );
+            cancel.cancel();
+        })
+        .unwrap_err();
     assert_eq!(err.to_string(), "cancelled");
     worker.join().unwrap();
     assert_eq!(fs::read(dest).unwrap(), b"valid");
@@ -271,10 +247,12 @@ fn cancel_during_body_removes_only_partial() {
 fn portable_mode_prefers_portable_asset_and_extracts_checksum() {
     let body = json!({
         "tag_name": "v1.3.0",
-        "name": "PinPix v1.3.0",
-        "body": "- 便携版原地更新\n- 支持 SHA256 校验",
+        "body": "  notes \n",
+        "published_at": "2025-01-02T03:04:05Z",
         "html_url": "https://example.invalid/releases/v1.3.0",
         "assets": [
+            {"name": "older-setup-amd64.exe"},
+            {"name": "older-amd64-portable.exe"},
             {"name": "pinpix-setup-1.3.0-amd64.exe", "size": 500, "browser_download_url": "https://example.invalid/setup.exe"},
             {"name": "PinPix-1.3.0-windows-amd64-portable.exe", "size": 400, "browser_download_url": "https://example.invalid/portable.exe"},
             {"name": "PinPix.exe", "size": 400, "browser_download_url": "https://example.invalid/PinPix.exe"},
@@ -283,105 +261,136 @@ fn portable_mode_prefers_portable_asset_and_extracts_checksum() {
     })
     .to_string();
     let server = Server::new(move |_, _| reply(200, &body));
-    let portable = fetch_for(
-        &server.url(),
-        REPO,
-        "1.1.1",
-        "amd64",
-        InstallMode::Portable,
-        &Cancel::default(),
-    )
-    .unwrap();
-    let pr = portable.release.unwrap();
-    assert_eq!(pr.asset.name, "PinPix-1.3.0-windows-amd64-portable.exe");
-    assert_eq!(pr.asset_kind, InstallMode::Portable);
-    assert_eq!(pr.checksum.as_ref().unwrap().name, "SHA256SUMS.txt");
-
-    let installer = fetch_for(
-        &server.url(),
-        REPO,
-        "1.1.1",
-        "amd64",
-        InstallMode::Installer,
-        &Cancel::default(),
-    )
-    .unwrap();
-    let ir = installer.release.unwrap();
-    assert_eq!(ir.asset.name, "pinpix-setup-1.3.0-amd64.exe");
-    assert_eq!(ir.asset_kind, InstallMode::Installer);
-    assert_eq!(ir.checksum.as_ref().unwrap().name, "SHA256SUMS.txt");
+    for (mode, name) in [
+        (
+            InstallMode::Portable,
+            "PinPix-1.3.0-windows-amd64-portable.exe",
+        ),
+        (InstallMode::Installer, "pinpix-setup-1.3.0-amd64.exe"),
+    ] {
+        let r = fetch(&server.url(), "1.1.1", "amd64", mode, &Cancel::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.version, "1.3.0");
+        assert_eq!(r.notes, "notes");
+        assert_eq!(r.html_url, "https://example.invalid/releases/v1.3.0");
+        assert_eq!(
+            r.published.unwrap().to_rfc3339(),
+            "2025-01-02T03:04:05+00:00"
+        );
+        assert_eq!(r.asset.name, name);
+        assert_eq!(r.mode, mode);
+        assert_eq!(r.checksum_url, "https://example.invalid/SHA256SUMS.txt");
+        assert!(mode.accepts(name, &r.version, "amd64"));
+        assert!(!mode.accepts(name, &r.version, "arm64"));
+        assert!(!mode.accepts("manual.exe", &r.version, "amd64"));
+    }
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    let head = requests[0].head.to_ascii_lowercase();
+    assert!(head.starts_with("get /repos/nichijoux/pinpix/releases/latest http/"));
+    assert!(head.contains("accept: application/vnd.github+json"));
+    assert!(head.contains("user-agent: pinpix-updater/1.1.1"));
+    let portable = InstallMode::Portable;
+    assert!(!portable.accepts("PinPix.exe", "1.3.0", "arm64"));
+    assert!(!portable.accepts("pinpix-setup-1.3.0-amd64.exe", "1.3.0", "amd64"));
+    assert!(!portable.accepts("PinPix-../x-windows-amd64-portable.exe", "../x", "amd64"));
 }
 
 #[test]
 fn sha256_verification_accepts_valid_and_rejects_tampered_or_missing() {
     let payload = b"pinpix-portable-release-binary";
     let digest = format!("{:x}", Sha256::digest(payload));
-    let good_manifest = format!(
-        "0000000000000000000000000000000000000000000000000000000000000000  other.exe\n{digest}  PinPix-1.3.0-windows-amd64-portable.exe\n"
-    );
-    let bad_manifest = format!(
-        "{}  PinPix-1.3.0-windows-amd64-portable.exe\n",
-        "f".repeat(64)
-    );
-    let missing_manifest = format!("{digest}  other.exe\n");
+    let mode = current_mode();
+    let name = mode.package_name("1.3.0", ARCH);
+    let good = format!("{:064}  other.exe\n{digest}  {name}\n", 0);
+    let bad = format!("{}  {name}\n", "f".repeat(64));
+    let missing = format!("{digest}  other.exe\n");
     assert_eq!(
-        parse_sha256sums(&good_manifest, "pinpix-1.3.0-windows-amd64-portable.exe").as_deref(),
+        parse_sha256sums(&good, &name.to_ascii_lowercase()).as_deref(),
         Some(digest.as_str())
     );
-    assert!(
-        parse_sha256sums(&missing_manifest, "PinPix-1.3.0-windows-amd64-portable.exe").is_none()
+    assert_eq!(
+        parse_sha256sums(
+            &format!("\u{feff}{digest} *PinPix test.exe\r\n"),
+            "pinpix test.exe"
+        ),
+        Some(digest.clone())
     );
+    assert!(parse_sha256sums(&format!("{digest}  PinPix.exe old"), "PinPix.exe").is_none());
+    assert!(parse_sha256sums(&format!("{good}{bad}"), &name).is_none());
 
-    let manifest_len = good_manifest.len() as u64;
-    let server = Server::new(move |i, _| match i {
-        0 | 2 | 4 => reply(200, std::str::from_utf8(payload).unwrap()),
-        1 => reply(200, &good_manifest),
-        3 => reply(200, &bad_manifest),
-        _ => reply(200, &missing_manifest),
+    let server = Server::new(move |_, req| match req.head.split_whitespace().nth(1) {
+        Some("/SHA256SUMS.txt") => reply(200, &good),
+        Some("/package.exe") => reply(200, std::str::from_utf8(payload).unwrap()),
+        Some("/bad") => reply(200, &bad),
+        Some("/missing") => reply(200, &missing),
+        _ => reply(404, ""),
     });
     let dir = tempfile::tempdir().unwrap();
-    let asset = Asset {
-        name: "PinPix-1.3.0-windows-amd64-portable.exe".into(),
-        size: payload.len() as u64,
-        url: format!("{}/portable.exe", server.url()),
+    let cancel = Cancel::default();
+    let mut release = Release {
+        version: "1.3.0".into(),
+        mode,
+        asset: Asset {
+            name,
+            size: payload.len() as u64,
+            url: format!("{}/package.exe", server.url()),
+        },
+        ..Default::default()
     };
-    let checksum = Asset {
-        name: "SHA256SUMS.txt".into(),
-        size: manifest_len,
-        url: format!("{}/SHA256SUMS.txt", server.url()),
+    for blank in ["", " "] {
+        release.checksum_url = blank.into();
+        let err = release
+            .download(dir.path(), &cancel, |_| panic!())
+            .unwrap_err();
+        assert!(err.to_string().contains("SHA256SUMS.txt"));
+    }
+    assert!(server.requests().is_empty());
+    release.checksum_url = format!("{}/SHA256SUMS.txt", server.url());
+    let download = || {
+        let mut last = Progress::default();
+        let path = release.download(dir.path(), &cancel, |p| last = p).unwrap();
+        assert_eq!((last.percent, last.received), (100., release.asset.size));
+        path
     };
-    let ok_path = download_verified(
-        &asset,
-        Some(&checksum),
-        dir.path(),
-        &Cancel::default(),
-        |_| {},
-    )
-    .unwrap();
+    let ok_path = download();
     assert_eq!(fs::read(&ok_path).unwrap(), payload);
+    assert!(
+        server.requests()[0]
+            .head
+            .starts_with("GET /SHA256SUMS.txt ")
+    );
+    assert_eq!(download(), ok_path);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[2].head.starts_with("GET /SHA256SUMS.txt "));
+
+    fs::write(&ok_path, vec![0; payload.len()]).unwrap();
+    assert_eq!(fs::read(download()).unwrap(), payload);
+    assert_eq!(server.requests().len(), 5);
     fs::remove_file(&ok_path).unwrap();
 
-    let tampered = download_verified(
-        &asset,
-        Some(&checksum),
-        dir.path(),
-        &Cancel::default(),
-        |_| {},
-    )
-    .unwrap_err();
-    assert!(tampered.to_string().contains("SHA-256"), "{tampered}");
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    for (path, message, requests) in [("bad", "SHA-256", 2), ("missing", "SHA256SUMS.txt", 1)] {
+        release.checksum_url = format!("{}/{path}", server.url());
+        let before = server.requests().len();
+        let err = release
+            .download(dir.path(), &cancel, |p| assert!(p.percent < 100.))
+            .unwrap_err();
+        assert!(err.to_string().contains(message), "{err}");
+        assert_eq!(server.requests().len(), before + requests);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 
-    let missing = download_verified(
-        &asset,
-        Some(&checksum),
-        dir.path(),
-        &Cancel::default(),
-        |_| {},
-    )
-    .unwrap_err();
-    assert!(missing.to_string().contains("SHA256SUMS.txt"), "{missing}");
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    fs::write(&ok_path, b"cached").unwrap();
+    release.checksum_url = format!("{}/SHA256SUMS.txt", server.url());
+    release.asset.size += 1;
+    let err = release
+        .download(dir.path(), &cancel, |_| panic!())
+        .unwrap_err();
+    assert!(err.to_string().contains("大小"));
+    assert_eq!(fs::read(ok_path).unwrap(), b"cached");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 #[test]
@@ -438,10 +447,63 @@ fn apply_mode_detection_args_and_safe_replace() {
         Action::None
     );
 
-    let staged = d.path().join("new-version.exe");
+    let cache = d.path().join("updates");
+    fs::create_dir(&cache).unwrap();
+    let staged = cache.join(format!("PinPix-{VERSION}-windows-{ARCH}-portable.exe"));
     fs::write(&staged, b"new-portable-binary").unwrap();
-    let backup = apply::replace_executable(&staged, &p_exe).unwrap();
+    let unrelated = [
+        portable_dir.join("PinPix.exe.bak"),
+        portable_dir.join("PinPix.exe.new"),
+    ];
+    for path in &unrelated {
+        fs::write(path, b"user data").unwrap();
+    }
+    let count = || fs::read_dir(&portable_dir).unwrap().count();
+    let original_count = count();
+    let timeout =
+        apply::replace_executable(&staged, &p_exe, || anyhow::bail!("timeout"), |_| panic!());
+    assert_eq!(timeout.unwrap_err().to_string(), "timeout");
+    assert_eq!(fs::read(&p_exe).unwrap(), b"old-portable");
+    assert_eq!(count(), original_count);
+    let rollback = apply::replace_executable(
+        &staged,
+        &p_exe,
+        || Ok(()),
+        |_| {
+            assert_eq!(fs::read(&p_exe).unwrap(), b"new-portable-binary");
+            Err(std::io::Error::other("blocked"))
+        },
+    );
+    assert!(rollback.unwrap_err().to_string().contains("已自动回滚"));
+    assert_eq!(fs::read(&p_exe).unwrap(), b"old-portable");
+    assert_eq!(count(), original_count);
+    apply::replace_executable(
+        &staged,
+        &p_exe,
+        || Ok(()),
+        |backup| {
+            assert_eq!(fs::read(backup).unwrap(), b"old-portable");
+            assert!(apply::valid_cleanup(&p_exe, &cache, &staged, backup));
+            assert!(!apply::valid_cleanup(
+                &p_exe,
+                &cache,
+                &staged,
+                &unrelated[0]
+            ));
+            assert!(!apply::valid_cleanup(
+                &p_exe,
+                &portable_dir,
+                &staged,
+                backup
+            ));
+            assert!(!apply::valid_cleanup(&p_exe, &cache, &i_exe, backup));
+            Ok(())
+        },
+    )
+    .unwrap();
     assert_eq!(fs::read(&p_exe).unwrap(), b"new-portable-binary");
-    assert_eq!(fs::read(&backup).unwrap(), b"old-portable");
-    assert!(apply::replace_executable(&p_exe, &p_exe).is_err());
+    for path in &unrelated {
+        assert_eq!(fs::read(path).unwrap(), b"user data");
+    }
+    assert!(apply::replace_executable(&p_exe, &p_exe, || panic!(), |_| panic!()).is_err());
 }

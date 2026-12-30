@@ -2,18 +2,17 @@
 //! cancellation and one-click upgrade.
 use super::*;
 use gpui_component::Root;
-use pinpix::update::InstallMode;
 
 pub(super) fn show(cx: &mut App) {
-    if !state(cx).updates.newer || state(cx).updates.release.is_none() {
+    if !state(cx).updates.available() {
         return;
     }
     if let Some(handle) = state(cx).updates.dialog
         && handle
-            .update(cx, |_, w, cx| {
+            .update(cx, |_, w, _| {
                 win::foreground(win::hwnd(w));
                 w.activate_window();
-                cx.refresh_windows();
+                w.refresh();
             })
             .is_ok()
     {
@@ -27,20 +26,17 @@ pub(super) fn show(cx: &mut App) {
         win::foreground(win::hwnd(w));
         let view = cx.new(|cx| UpdateDialog {
             focus: cx.focus_handle(),
+            notes_for: None,
+            lines: Vec::new(),
         });
         cx.new(|cx| Root::new(view, w, cx))
     });
 }
 
-fn open_url(url: &str) {
-    let url = url.trim();
-    if url.starts_with("https://") || url.starts_with("http://") {
-        let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
-    }
-}
-
 struct UpdateDialog {
     focus: FocusHandle,
+    notes_for: Option<(Arc<Release>, Language)>,
+    lines: Vec<SharedString>,
 }
 
 impl Render for UpdateDialog {
@@ -48,7 +44,7 @@ impl Render for UpdateDialog {
         let p = palette(cx);
         let l = lang(cx);
         let s = &state(cx).updates;
-        let Some(release) = s.release.clone() else {
+        let Some(release) = &s.release else {
             return col()
                 .size_full()
                 .bg(p.bg)
@@ -57,7 +53,7 @@ impl Render for UpdateDialog {
                 .text_color(p.muted)
                 .child(l.pick("暂无可用更新", "No update available"));
         };
-        let mode_badge = match release.asset_kind {
+        let mode_badge = match release.mode {
             InstallMode::Portable => l.pick("便携版原地升级", "Portable self-update"),
             InstallMode::Installer => l.pick("安装程序升级", "Installer update"),
         };
@@ -65,27 +61,25 @@ impl Render for UpdateDialog {
             .published
             .map(|dt| dt.format("%Y-%m-%d").to_string())
             .unwrap_or_default();
-        let notes = if release.notes.trim().is_empty() {
-            l.pick(
-                "包含功能优化、性能提升与问题修复。",
-                "Includes improvements, performance optimizations and bug fixes.",
-            )
-            .to_owned()
-        } else {
-            release.notes.clone()
-        };
-        let url = release.html_url.clone();
-        let downloading = s.downloading;
-        let checking = s.checking;
-        let percent = s.percent;
-        let status_text = if !s.error.is_empty() {
-            s.error.clone()
-        } else if !s.status.is_empty() {
-            s.status.clone()
-        } else {
-            String::new()
-        };
-        let has_error = !s.error.is_empty();
+        if self
+            .notes_for
+            .as_ref()
+            .is_none_or(|(old, lang)| *lang != l || !Arc::ptr_eq(old, release))
+        {
+            let notes = if release.notes.is_empty() {
+                l.pick("此版本未提供更新说明。", "No release notes provided.")
+            } else {
+                &release.notes
+            };
+            self.lines = notes
+                .lines()
+                .map(|line| line.trim_end().to_owned().into())
+                .collect();
+            self.notes_for = Some((release.clone(), l));
+        }
+        let checking = matches!(s.phase, Phase::Checking);
+        let percent = s.percent();
+        let has_error = matches!(s.phase, Phase::Failed(_));
         let handle = w.window_handle();
 
         let header = row()
@@ -133,8 +127,7 @@ impl Render for UpdateDialog {
             .rounded(px(14.))
             .p(px(14.))
             .gap(px(6.))
-            .children(notes.lines().map(|line| {
-                let text = line.trim_end().to_owned();
+            .children(self.lines.iter().map(|text| {
                 if text.is_empty() {
                     div().h(px(4.)).into_any_element()
                 } else {
@@ -142,7 +135,7 @@ impl Render for UpdateDialog {
                         .text_size(px(12.5))
                         .line_height(px(19.))
                         .text_color(p.text)
-                        .child(text)
+                        .child(text.clone())
                         .into_any_element()
                 }
             }));
@@ -152,22 +145,25 @@ impl Render for UpdateDialog {
             .justify_between()
             .items_center()
             .gap(px(8.))
-            .child(div().when(!url.is_empty(), |el| {
-                let link = url.clone();
-                el.child(
-                    button(
-                        "open-release-page",
-                        l.pick("浏览器查看", "View on GitHub"),
-                        p,
-                        false,
+            .child(div().when(
+                release.html_url.starts_with("https://") || release.html_url.starts_with("http://"),
+                |el| {
+                    let release = release.clone();
+                    el.child(
+                        button(
+                            "open-release-page",
+                            l.pick("浏览器查看", "View on GitHub"),
+                            p,
+                            false,
+                        )
+                        .on_click(move |_, _, cx| cx.open_url(&release.html_url)),
                     )
-                    .on_click(move |_, _, _| open_url(&link)),
-                )
-            }))
+                },
+            ))
             .child(
                 row()
                     .gap(px(8.))
-                    .when(downloading, |el| {
+                    .when(matches!(s.phase, Phase::Downloading(..)), |el| {
                         el.child(
                             button(
                                 "cancel-update-download",
@@ -179,7 +175,7 @@ impl Render for UpdateDialog {
                             .on_click(|_, _, cx| cancel_download(cx)),
                         )
                     })
-                    .when(!downloading, |el| {
+                    .when(percent.is_none(), |el| {
                         el.child(
                             button("later-update", l.pick("稍后提醒", "Later"), p, false)
                                 .on_click(move |_, _, cx| close(Some(handle), cx)),
@@ -200,13 +196,13 @@ impl Render for UpdateDialog {
             .p(px(20.))
             .gap(px(14.))
             .on_key_down(move |e, w, _| {
-                if e.keystroke.key.as_str() == "escape" && !downloading {
+                if e.keystroke.key.as_str() == "escape" && percent.is_none() {
                     w.remove_window();
                 }
             })
             .child(header)
             .child(body)
-            .when(downloading || has_error, |el| {
+            .when(percent.is_some() || has_error, |el| {
                 el.child(
                     col()
                         .gap(px(6.))
@@ -215,19 +211,9 @@ impl Render for UpdateDialog {
                                 .text_size(px(11.5))
                                 .text_color(if has_error { p.danger } else { p.sub })
                                 .truncate()
-                                .child(status_text),
+                                .child(s.text(l)),
                         )
-                        .when(downloading, |bar| {
-                            bar.child(
-                                div().h(px(5.)).w_full().bg(p.line).rounded_full().child(
-                                    div()
-                                        .h_full()
-                                        .w(relative((percent / 100.).clamp(0., 1.) as f32))
-                                        .rounded_full()
-                                        .bg(p.accent),
-                                ),
-                            )
-                        }),
+                        .when_some(percent, |bar, value| bar.child(progress_bar(p, value, 5.))),
                 )
             })
             .child(footer)

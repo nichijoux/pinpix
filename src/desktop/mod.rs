@@ -34,7 +34,7 @@ mod scroll;
 #[cfg(test)]
 mod tests;
 mod toast;
-mod updates;
+pub(crate) mod updates;
 mod vision;
 
 use copy::{copy_color, copy_image, copy_text, copy_with_message};
@@ -266,7 +266,6 @@ pub fn start_with_jobs(
         idle_id: 0,
     });
     kit::apply_theme(cx);
-    updates::schedule(cx);
     cx.spawn(async move |cx| {
         while let Ok(event) = rx.recv().await {
             cx.update(|cx| {
