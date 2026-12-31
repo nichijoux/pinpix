@@ -182,6 +182,52 @@ fn installer_intent_only_after_complete_transfer_and_quit_only_on_success() {
 }
 
 #[test]
+fn dialog_renders_markdown_and_refreshes_empty_notes() {
+    probe::run(async |cx| {
+        cx.update(|cx| {
+            edit(cx).updates.release = Some(Arc::new(Release {
+                notes:
+                    "## PinPix\n\n- **便携版**：运行 `PinPix.exe`。\n- [详情](https://github.com/)"
+                        .into(),
+                ..offer()
+            }));
+            dialog::show(cx);
+        });
+        probe::until(cx, |cx| state(cx).updates.dialog.is_some()).await;
+        let h = cx.update(|cx| state(cx).updates.dialog.unwrap());
+        let select_notes = |cx: &mut App| {
+            h.update(cx, |_, w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+                probe::click(w, cx, 65., 100.);
+                w.draw(cx).clear(cx);
+                w.dispatch_keystroke(Keystroke::parse("ctrl-a").unwrap(), cx);
+                w.draw(cx).clear(cx);
+                gpui_base::TextSelection::selected_text(w, cx)
+            })
+            .unwrap()
+        };
+        let text = cx.update(select_notes);
+        assert!(
+            text.contains("便携版：运行 PinPix.exe。") && text.contains("详情"),
+            "{text:?}"
+        );
+        assert!(
+            !text.contains(['#', '*', '`', '[']) && !text.contains("https://"),
+            "{text:?}"
+        );
+
+        cx.update(|cx| {
+            edit(cx).updates.release = Some(Arc::new(offer()));
+            assert_eq!(select_notes(cx).trim(), "此版本未提供更新说明。");
+            edit(cx).lang = Language::English;
+            assert_eq!(select_notes(cx).trim(), "No release notes provided.");
+            close(Some(h), cx);
+        });
+    });
+}
+
+#[test]
 fn cancel_download_resets_state_and_dialog_lifecycle_is_clean() {
     probe::run(async |cx| {
         let mut offer = offer();

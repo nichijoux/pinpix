@@ -1,6 +1,7 @@
 //! Interactive update prompt window showing release notes, transfer progress,
 //! cancellation and one-click upgrade.
 use super::*;
+use gpui_base::TextView;
 use gpui_component::Root;
 
 pub(super) fn show(cx: &mut App) {
@@ -26,8 +27,7 @@ pub(super) fn show(cx: &mut App) {
         win::foreground(win::hwnd(w));
         let view = cx.new(|cx| UpdateDialog {
             focus: cx.focus_handle(),
-            notes_for: None,
-            lines: Vec::new(),
+            notes: SharedString::default(),
         });
         cx.new(|cx| Root::new(view, w, cx))
     });
@@ -35,8 +35,11 @@ pub(super) fn show(cx: &mut App) {
 
 struct UpdateDialog {
     focus: FocusHandle,
-    notes_for: Option<(Arc<Release>, Language)>,
-    lines: Vec<SharedString>,
+    notes: SharedString,
+}
+
+fn web_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
 }
 
 impl Render for UpdateDialog {
@@ -61,21 +64,13 @@ impl Render for UpdateDialog {
             .published
             .map(|dt| dt.format("%Y-%m-%d").to_string())
             .unwrap_or_default();
-        if self
-            .notes_for
-            .as_ref()
-            .is_none_or(|(old, lang)| *lang != l || !Arc::ptr_eq(old, release))
-        {
-            let notes = if release.notes.is_empty() {
-                l.pick("此版本未提供更新说明。", "No release notes provided.")
-            } else {
-                &release.notes
-            };
-            self.lines = notes
-                .lines()
-                .map(|line| line.trim_end().to_owned().into())
-                .collect();
-            self.notes_for = Some((release.clone(), l));
+        let notes = if release.notes.is_empty() {
+            l.pick("此版本未提供更新说明。", "No release notes provided.")
+        } else {
+            &release.notes
+        };
+        if self.notes != notes {
+            self.notes = notes.into();
         }
         let checking = matches!(s.phase, Phase::Checking);
         let percent = s.percent();
@@ -120,46 +115,39 @@ impl Render for UpdateDialog {
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll()
             .bg(p.surface)
             .border_1()
             .border_color(p.line)
             .rounded(px(14.))
             .p(px(14.))
-            .gap(px(6.))
-            .children(self.lines.iter().map(|text| {
-                if text.is_empty() {
-                    div().h(px(4.)).into_any_element()
-                } else {
-                    div()
-                        .text_size(px(12.5))
-                        .line_height(px(19.))
-                        .text_color(p.text)
-                        .child(text.clone())
-                        .into_any_element()
-                }
-            }));
+            .child(
+                TextView::markdown("release-notes", &self.notes)
+                    .text_size(px(12.5))
+                    .line_height(relative(1.52))
+                    .scrollable(true)
+                    .markdown_raw_html(false)
+                    // Opening the prompt should never fetch images from the release body.
+                    .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+                    .link(|link, _| web_url(&link.url).then(|| link.clone())),
+            );
 
         let footer = row()
             .w_full()
             .justify_between()
             .items_center()
             .gap(px(8.))
-            .child(div().when(
-                release.html_url.starts_with("https://") || release.html_url.starts_with("http://"),
-                |el| {
-                    let release = release.clone();
-                    el.child(
-                        button(
-                            "open-release-page",
-                            l.pick("浏览器查看", "View on GitHub"),
-                            p,
-                            false,
-                        )
-                        .on_click(move |_, _, cx| cx.open_url(&release.html_url)),
+            .child(div().when(web_url(&release.html_url), |el| {
+                let release = release.clone();
+                el.child(
+                    button(
+                        "open-release-page",
+                        l.pick("浏览器查看", "View on GitHub"),
+                        p,
+                        false,
                     )
-                },
-            ))
+                    .on_click(move |_, _, cx| cx.open_url(&release.html_url)),
+                )
+            }))
             .child(
                 row()
                     .gap(px(8.))
