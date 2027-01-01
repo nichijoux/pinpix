@@ -2,7 +2,7 @@
 //! padding between rows. The saved reference is independent of the grabber.
 mod correlation;
 use crate::geometry::Rect;
-use image::{Rgba, RgbaImage};
+use image::RgbaImage;
 
 pub const LIMIT: usize = 32000;
 
@@ -72,8 +72,18 @@ impl<'a> View<'a> {
         let start = y * self.stride;
         &self.data[start..start + self.width * 4]
     }
+    fn skip_rows(self, y: usize) -> Self {
+        Self {
+            height: self.height - y,
+            data: &self.data[y * self.stride..],
+            ..self
+        }
+    }
     fn copy_to(self, out: &mut [u8]) {
         let n = self.width * 4;
+        if out.is_empty() {
+            return;
+        }
         if self.stride == n {
             out.copy_from_slice(&self.data[..n * self.height]);
             return;
@@ -88,15 +98,32 @@ impl<'a> View<'a> {
         out
     }
     pub fn preview(self, max_w: u32, max_h: u32) -> RgbaImage {
-        let scale = (max_w as f64 / self.width as f64)
-            .min(max_h as f64 / self.height as f64)
-            .min(1.);
+        if self.width == 0 || self.height == 0 {
+            return RgbaImage::new(1, 1);
+        }
+        if self.width <= max_w as usize && self.height <= max_h as usize {
+            return self.to_image();
+        }
+        let scale = (max_w as f64 / self.width as f64).min(max_h as f64 / self.height as f64);
         let dim = |n: usize| ((n as f64 * scale).round() as u32).max(1);
-        RgbaImage::from_fn(dim(self.width), dim(self.height), |x, y| {
-            let x = ((x as f64 / scale) as usize).min(self.width - 1) * 4;
+        let (w, h) = (dim(self.width), dim(self.height));
+        let cols: Vec<_> = (0..w)
+            .map(|x| ((x as f64 / scale) as usize).min(self.width - 1))
+            .collect();
+        let mut out = RgbaImage::new(w, h);
+        for (y, dst) in out
+            .as_chunks_mut::<4>()
+            .0
+            .chunks_exact_mut(w as usize)
+            .enumerate()
+        {
             let y = ((y as f64 / scale) as usize).min(self.height - 1);
-            Rgba(self.row(y)[x..x + 4].try_into().unwrap())
-        })
+            let row = self.row(y).as_chunks::<4>().0;
+            for (pixel, &x) in dst.iter_mut().zip(&cols) {
+                *pixel = row[x];
+            }
+        }
+        out
     }
     pub fn same(self, other: Self) -> bool {
         if self.dimensions() != other.dimensions() {
@@ -189,6 +216,7 @@ impl Canvas {
         }
     }
 }
+#[derive(Default)]
 pub struct Stitcher {
     dir: Direction,
     auto_crop: bool,
@@ -203,11 +231,7 @@ impl Stitcher {
         Self {
             dir,
             auto_crop,
-            sticky: (0, 0),
-            crop: (0, 0),
-            canvas: None,
-            previous: None,
-            scratch: Default::default(),
+            ..Self::default()
         }
     }
     pub fn set_auto_crop(&mut self, enabled: bool) {
@@ -282,14 +306,15 @@ impl Stitcher {
             return change;
         }
         let dir = self.dir;
+        let mut sticky = self.sticky;
         let (delta, score, body) = match dir {
-            Direction::Vertical => self.scratch.vertical(prev, cur, &mut self.sticky),
+            Direction::Vertical => self.scratch.vertical(prev, cur, &mut sticky),
             Direction::Horizontal => {
                 let (dx, score) = correlation::horizontal(prev, cur);
                 (dx, score, 0..0)
             }
         };
-        if delta == 0 || score > 14. && !(dir == Direction::Horizontal && delta < 0) {
+        if delta == 0 || score > 14. {
             return change;
         }
         if delta < 0 {
@@ -301,6 +326,12 @@ impl Stitcher {
             let size = axis.saturating_sub(delta.unsigned_abs() as usize).max(min);
             if self.auto_crop && size < axis {
                 canvas.resize(dir, size, &mut self.previous);
+                // Truncating the canvas also cuts off the fixed footer.
+                if dir == Direction::Vertical && sticky.1 > 0 {
+                    let start = (size - sticky.1) * canvas.stride;
+                    cur.skip_rows(h - sticky.1)
+                        .copy_to(&mut canvas.data[start..]);
+                }
                 change.auto_cropped = true;
                 change.delta_px = delta;
             } else if dir == Direction::Horizontal {
@@ -311,19 +342,15 @@ impl Stitcher {
             let shift = delta as usize;
             match dir {
                 Direction::Vertical => {
-                    let keep = canvas.height - self.sticky.1;
+                    let keep = canvas.height - sticky.1;
                     let from = body.start.max(body.end - shift);
                     let height = keep + (h - from);
                     if height > LIMIT {
                         return change;
                     }
                     canvas.resize(dir, height, &mut self.previous);
-                    let strip = View {
-                        height: h - from,
-                        data: &cur.data[from * cur.stride..],
-                        ..cur
-                    };
-                    strip.copy_to(&mut canvas.data[keep * canvas.stride..]);
+                    cur.skip_rows(from)
+                        .copy_to(&mut canvas.data[keep * canvas.stride..]);
                 }
                 Direction::Horizontal => {
                     let x = canvas.width;
@@ -344,6 +371,7 @@ impl Stitcher {
             .get_or_insert_with(|| RgbaImage::new(w as u32, h as u32));
         cur.copy_to(saved);
         if dir == Direction::Vertical {
+            self.sticky = sticky;
             self.scratch.accepted();
         }
         change.total_w = canvas.width;

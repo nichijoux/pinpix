@@ -16,10 +16,10 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{FreeLibrary, HMODULE},
+        Foundation::HMODULE,
         System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
     },
-    core::{HSTRING, s},
+    core::{HSTRING, Owned as Handle, s},
 };
 
 // Digests of onnxruntime/capi/onnxruntime.dll in the two pinned 1.32.0
@@ -29,17 +29,9 @@ const DLL_SHA: &str = "443c0065fcdba17618ddef05050308f4b471893c5c7da0337d6957c90
 #[cfg(target_arch = "aarch64")]
 const DLL_SHA: &str = "a5c1951a7d495fa0c22a0865fe36981fe67f9d5dc7ba3893c20fa7266dd1e994";
 
-struct Module(HMODULE);
-impl Drop for Module {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = FreeLibrary(self.0);
-        }
-    }
-}
 struct Library {
     table: NonNull<OrtApi>,
-    _module: Module,
+    _module: Handle<HMODULE>,
 }
 impl Library {
     fn load(dir: &Path) -> Result<Self> {
@@ -54,7 +46,7 @@ impl Library {
         // SAFETY: the digest pins the ABI, the open handle denies changes or
         // deletion while loading, and the library outlives all derived pointers.
         unsafe {
-            let module = Module(
+            let module = Handle::new(
                 LoadLibraryExW(
                     &HSTRING::from(path.as_os_str()),
                     None,
@@ -63,7 +55,7 @@ impl Library {
                 .context("加载 onnxruntime.dll 失败")?,
             );
             let proc =
-                GetProcAddress(module.0, s!("OrtGetApiBase")).context("未找到 OrtGetApiBase")?;
+                GetProcAddress(*module, s!("OrtGetApiBase")).context("未找到 OrtGetApiBase")?;
             let get: unsafe extern "system" fn() -> *const OrtApiBase = std::mem::transmute(proc);
             let base = get().as_ref().context("OrtGetApiBase 返回空指针")?;
             let table = NonNull::new((base.GetApi)(17).cast_mut())

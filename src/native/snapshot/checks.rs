@@ -16,6 +16,18 @@ fn refine(
 }
 
 #[test]
+fn a_late_waiter_still_receives_the_completed_ui_regions() {
+    let (tx, rx) = mpsc::channel();
+    let expected = vec![(3, rect(0, 0, 20, 16))];
+    tx.send(expected.clone()).unwrap();
+    let task = PendingPanes {
+        deadline: Instant::now() - Duration::from_millis(1),
+        rx,
+    };
+    assert_eq!(task.wait(), expected);
+}
+
+#[test]
 fn unpositioned_uia_containers_pass_down_the_parent_clip() {
     let parent = rect(-440, -200, -140, 300);
     for unset in [Rect::default(), rect(-1, -3, -1, 10), rect(1, 0, 45, 0)] {

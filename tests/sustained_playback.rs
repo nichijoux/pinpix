@@ -129,7 +129,7 @@ fn two_minutes_1080p_every_frame_and_timestamp() {
         .map(|m| (m[1].parse::<usize>().unwrap(), m[2].parse::<f64>().unwrap()))
         .collect();
     assert_eq!(timestamps.len(), 1800);
-    for (i, row) in decode.stdout.chunks_exact(12).enumerate() {
+    for (i, row) in decode.stdout.as_chunks::<12>().0.iter().enumerate() {
         let actual = row
             .iter()
             .enumerate()

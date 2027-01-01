@@ -3,23 +3,26 @@ use super::*;
 pub(super) fn mosaic(img: &mut RgbaImage, region: Rect, block: i32) {
     let r = region.intersect(Rect::image(img));
     let block = block.clamp(4, 32768);
+    let w = img.width() as usize;
+    let data = img.as_chunks_mut::<4>().0;
     for top in (r.t..r.b).step_by(block as usize) {
+        let bottom = r.b.min(top.saturating_add(block));
         for left in (r.l..r.r).step_by(block as usize) {
-            let (right, bottom) = (r.r.min(left + block), r.b.min(top + block));
+            let right = r.r.min(left.saturating_add(block));
+            let range = |y: i32| y as usize * w + left as usize..y as usize * w + right as usize;
             let mut total = [0u64; 3];
             for y in top..bottom {
-                for x in left..right {
-                    let p = img.get_pixel(x as _, y as _);
-                    for i in 0..3 {
-                        total[i] += p[i] as u64;
-                    }
+                for &[r, g, b, _] in &data[range(y)] {
+                    total[0] += r as u64;
+                    total[1] += g as u64;
+                    total[2] += b as u64;
                 }
             }
             let count = ((right - left) * (bottom - top)) as u64;
             let color = total.map(|v| (v / count) as u8);
             for y in top..bottom {
-                for x in left..right {
-                    img.get_pixel_mut(x as _, y as _).0[..3].copy_from_slice(&color)
+                for p in &mut data[range(y)] {
+                    p[..3].copy_from_slice(&color);
                 }
             }
         }
@@ -41,13 +44,23 @@ pub(super) fn magnify(img: &mut RgbaImage, src: &RgbaImage, a: &Annotation) {
         (pos.y + r + 4.) as i32,
     )
     .intersect(Rect::image(img));
+    let inv = 1. / zoom;
+    let inner = (r - 1.).powi(2);
+    let outer = (r + 3.).powi(2);
     for y in region.t..region.b {
+        let dy = y as f64 - pos.y;
+        let sy = (pos.y + dy * inv).round() as i32;
         for x in region.l..region.r {
-            let delta = Pos::from(pt(x, y)) - pos;
-            let dist = delta.len();
+            let dx = x as f64 - pos.x;
+            let squared = dx * dx + dy * dy;
+            if squared > outer {
+                continue;
+            }
+            // Preserve the original hypot rounding at the two boundaries.
+            let dist = if squared < inner { 0. } else { dx.hypot(dy) };
             if dist <= r {
-                let center = (pos + delta * (1. / zoom)).pixel();
-                if let Some(px) = src.get_pixel_checked(center.x as _, center.y as _) {
+                let sx = (pos.x + dx * inv).round() as i32;
+                if let Some(px) = src.get_pixel_checked(sx as _, sy as _) {
                     img.put_pixel(x as _, y as _, *px)
                 }
             } else if dist <= r + 2.5 {
@@ -82,68 +95,59 @@ pub fn blur(img: &mut RgbaImage, region: Rect, radius: i32) {
     };
     let span = radius * 2 + 1;
     let average = box_average(span);
+    // In each direction the accumulator holds span - 1 samples.
+    // Add the last sample, write RGB only, then remove the oldest.
+    let slide = |sum: &mut [u16; 3], out: &mut [u8], add: &[u8], sub: &[u8]| {
+        for c in 0..3 {
+            let v = sum[c] + add[c] as u16;
+            out[c] = average(v);
+            sum[c] = v - sub[c] as u16;
+        }
+    };
     let (width, height) = (r.w() as usize, r.h() as usize);
     let stride = img.width() as usize * 4;
     let rows = height.min(span);
     let mut buf = vec![[0u8; 3]; rows * width];
     let mut sums = vec![[0u16; 3]; width];
     let base = r.t as usize * stride + r.l as usize * 4;
-    let horizontal = |img: &RgbaImage, cache: &mut [[u8; 3]], y: usize| {
+    // Delay output by one radius, so input rows are never overwritten early.
+    for i in 0..height + radius {
+        let incoming = i.min(height - 1) % rows * width;
+        let cache = &mut buf[incoming..incoming + width];
+        if i < height {
+            let from = base + stride * i;
+            let row = img.as_raw()[from..from + width * 4].as_chunks::<4>().0;
+            use std::iter::repeat_n;
+            let mut acc = [0u16; 3];
+            let head = repeat_n(&row[0], radius)
+                .chain(row)
+                .chain(repeat_n(&row[width - 1], radius));
+            let mut tail = head.clone();
+            for pixel in tail.by_ref().take(span - 1) {
+                for c in 0..3 {
+                    acc[c] += pixel[c] as u16;
+                }
+            }
+            for ((dst, add), sub) in cache.iter_mut().zip(tail).zip(head) {
+                slide(&mut acc, dst, add, sub);
+            }
+        }
+        let Some(y) = i.checked_sub(radius) else {
+            let n = if i == 0 { radius as u16 + 1 } else { 1 };
+            for (sum, p) in sums.iter_mut().zip(cache) {
+                for c in 0..3 {
+                    sum[c] += p[c] as u16 * n;
+                }
+            }
+            continue;
+        };
+        let out = y.saturating_sub(radius) % rows * width;
+        let add = &buf[incoming..incoming + width];
+        let sub = &buf[out..out + width];
         let from = base + stride * y;
-        let row = &img.as_raw()[from..from + width * 4];
-        let mut acc = [0u16; 3];
-        for k in 0..span {
-            let x = 4 * k.saturating_sub(radius).min(width - 1);
-            for i in 0..3 {
-                acc[i] += row[x + i] as u16;
-            }
-        }
-        for (x, dst) in cache[y % rows * width..][..width].iter_mut().enumerate() {
-            let add = 4 * (x + radius + 1).min(width - 1);
-            let sub = 4 * x.saturating_sub(radius);
-            for i in 0..3 {
-                dst[i] = average(acc[i]);
-                acc[i] = acc[i] + row[add + i] as u16 - row[sub + i] as u16;
-            }
-        }
-    };
-    for y in 0..=radius.min(height - 1) {
-        horizontal(img, &mut buf, y)
-    }
-    for k in 0..span {
-        let offset = k.saturating_sub(radius).min(height - 1) * width;
-        for (sum, p) in sums.iter_mut().zip(&buf[offset..]) {
-            for i in 0..3 {
-                sum[i] += p[i] as u16
-            }
-        }
-    }
-    for y in 0..height {
-        let from = base + stride * y;
-        let dst = &mut img.as_mut()[from..from + 4 * width];
-        for (pixel, sum) in dst.as_chunks_mut::<4>().0.iter_mut().zip(&sums) {
-            for i in 0..3 {
-                pixel[i] = average(sum[i])
-            }
-        }
-        if y == height - 1 {
-            break;
-        }
-        let offset = y.saturating_sub(radius) % rows * width;
-        for (sum, p) in sums.iter_mut().zip(&buf[offset..]) {
-            for i in 0..3 {
-                sum[i] -= p[i] as u16
-            }
-        }
-        let add = y + radius + 1;
-        if add < height {
-            horizontal(img, &mut buf, add)
-        }
-        let offset = add.min(height - 1) % rows * width;
-        for (sum, p) in sums.iter_mut().zip(&buf[offset..]) {
-            for i in 0..3 {
-                sum[i] += p[i] as u16
-            }
+        let dst = img.as_mut()[from..from + 4 * width].as_chunks_mut::<4>().0;
+        for ((sum, pixel), (a, b)) in sums.iter_mut().zip(dst).zip(add.iter().zip(sub)) {
+            slide(sum, pixel, a, b);
         }
     }
 }
@@ -187,14 +191,15 @@ pub fn erase(img: &mut RgbaImage, a: &Annotation) {
     let r = (a.stroke_width * 1.4).max(8.);
     if a.points.len() > 1 {
         for pair in a.points.windows(2) {
-            let v = pair[1] - pair[0];
-            let steps = (v.len().ceil() as usize).max(1);
-            for s in 0..=steps {
-                let center = pair[0] + v * (s as f64 / steps as f64);
+            for center in paint::samples(pair[0], pair[1], 1., b, r) {
+                let left = b.l.max((center.x - r) as i32);
+                let right = b.r.min((center.x + r + 1.) as i32);
                 for y in b.t.max((center.y - r) as i32)..b.b.min((center.y + r + 1.) as i32) {
-                    for x in b.l.max((center.x - r) as i32)..b.r.min((center.x + r + 1.) as i32) {
-                        if (x as f64 - center.x).hypot(y as f64 - center.y) <= r {
-                            mask[index(x, y)] = true
+                    for x in left..right {
+                        let covered = &mut mask[index(x, y)];
+                        // Adjacent brush stamps overlap most of their pixels.
+                        if !*covered {
+                            *covered = (x as f64 - center.x).hypot(y as f64 - center.y) <= r;
                         }
                     }
                 }
@@ -202,9 +207,9 @@ pub fn erase(img: &mut RgbaImage, a: &Annotation) {
         }
     } else {
         let rect = a.area().intersect(b);
-        for y in rect.t..rect.b {
-            for x in rect.l..rect.r {
-                mask[index(x, y)] = true
+        if !rect.empty() {
+            for y in rect.t..rect.b {
+                mask[index(rect.l, y)..index(rect.r, y)].fill(true);
             }
         }
     }

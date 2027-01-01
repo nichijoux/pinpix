@@ -1,5 +1,6 @@
-//! Cache payloads are immutable. Each trim owns its own index, and only disk
-//! blocks hold the scratch handle. Windows deletes it on the last close.
+//! Previews and full exports share an immutable index. Partial trims keep
+//! only selected blocks, so an in-memory trim never pins a scratch file.
+use crate::storage::read_at;
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
 use lz4_flex::block::{
@@ -22,26 +23,52 @@ pub const DISK_RESERVE: u64 = 512 << 20;
 enum Block {
     Raw(Arc<RgbaImage>),
     Packed(Arc<[u8]>),
-    Disk {
-        file: Arc<File>,
-        at: u64,
-        len: usize,
-        crc: u32,
-    },
+    Disk(Arc<DiskBlock>),
+}
+
+struct DiskBlock {
+    file: Arc<File>,
+    at: u64,
+    len: usize,
+    crc: u32,
+    // A delta always points to one in-budget raw frame, never a chain.
+    base: Option<Arc<[u8]>>,
+}
+
+// Include the offset in the CRC. Two distant edits must not force every
+// intervening scanline out to disk.
+const PAGE: usize = 256;
+fn sparse_delta(base: &[u8], data: &[u8], delta: &mut Vec<u8>) -> bool {
+    debug_assert_eq!(base.len(), data.len());
+    // Dense motion should not allocate or fill a scratch delta. Sampling
+    // can only select an unmodified full write, never discard changes.
+    if data.len() >= 16 * PAGE
+        && (0..16).all(|i| {
+            let at = data.len() / 16 * i;
+            data[at..at + 64] != base[at..at + 64]
+        })
+    {
+        return false;
+    }
+    delta.clear();
+    let limit = (data.len() / 2).min(1 << 20);
+    for (i, (a, b)) in base.chunks(PAGE).zip(data.chunks(PAGE)).enumerate() {
+        if a != b {
+            if delta.len() + 4 + b.len() >= limit || i > u32::MAX as usize {
+                return false;
+            }
+            delta.extend_from_slice(&(i as u32).to_le_bytes());
+            delta.extend_from_slice(b);
+        }
+    }
+    true
 }
 impl Block {
     fn same(&self, b: &Self) -> bool {
         match (self, b) {
             (Self::Raw(a), Self::Raw(b)) => Arc::ptr_eq(a, b),
             (Self::Packed(a), Self::Packed(b)) => Arc::ptr_eq(a, b),
-            (
-                Self::Disk { file, at, .. },
-                Self::Disk {
-                    file: other,
-                    at: offset,
-                    ..
-                },
-            ) => at == offset && Arc::ptr_eq(file, other),
+            (Self::Disk(a), Self::Disk(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -50,14 +77,14 @@ impl Block {
 pub struct Clip {
     size: (u32, u32),
     fps: u32,
-    blocks: Vec<Block>,
+    blocks: Arc<Vec<Block>>,
 }
 impl Clip {
     pub fn raw(frames: Vec<Arc<RgbaImage>>, fps: u32) -> Self {
         Self {
             size: frames.first().map_or((0, 0), |f| f.dimensions()),
             fps,
-            blocks: frames.into_iter().map(Block::Raw).collect(),
+            blocks: Arc::new(frames.into_iter().map(Block::Raw).collect()),
         }
     }
     pub fn dimensions(&self) -> (u32, u32) {
@@ -85,10 +112,13 @@ impl Clip {
         let max = self.len() as isize - 1;
         let start = first.clamp(0, max);
         let end = last.clamp(start, max);
+        if start == 0 && end == max {
+            return self.clone();
+        }
         Self {
             size: self.size,
             fps: self.fps,
-            blocks: self.blocks[start as usize..=end as usize].to_vec(),
+            blocks: Arc::new(self.blocks[start as usize..=end as usize].to_vec()),
         }
     }
     pub fn frame(&self, i: usize) -> Result<RgbaImage> {
@@ -103,7 +133,7 @@ impl Clip {
         }
     }
     pub fn close(&mut self) {
-        self.blocks = Vec::new()
+        self.blocks = Arc::default()
     }
 }
 pub(super) fn elapsed(n: usize, fps: u32) -> Duration {
@@ -113,17 +143,6 @@ pub(super) fn elapsed(n: usize, fps: u32) -> Duration {
     Duration::from_nanos(n as u64 * 1_000_000_000 / fps as u64)
 }
 
-fn read(file: &File, mut pos: u64, mut dest: &mut [u8]) -> io::Result<()> {
-    while !dest.is_empty() {
-        let n = file.seek_read(dest, pos)?;
-        if n == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        pos += n as u64;
-        dest = &mut dest[n..]
-    }
-    Ok(())
-}
 fn append(file: &File, mut pos: u64, mut src: &[u8]) -> io::Result<()> {
     while !src.is_empty() {
         let n = file.seek_write(src, pos)?;
@@ -143,6 +162,24 @@ pub struct Reader {
     bytes: Vec<u8>,
 }
 impl Reader {
+    /// Encoders can use raw frames in place. Cache reads still validate and
+    /// materialize into the caller's reusable buffer.
+    pub(super) fn pixels<'a>(
+        &mut self,
+        clip: &'a Clip,
+        i: usize,
+        buf: &'a mut RgbaImage,
+    ) -> Result<&'a RgbaImage> {
+        if let Some(img) = clip.borrowed(i) {
+            ensure!(
+                img.dimensions() == clip.size && img.width() > 0 && img.height() > 0,
+                "record: invalid frame {i}"
+            );
+            return Ok(img);
+        }
+        self.read(clip, i, buf)?;
+        Ok(buf)
+    }
     pub fn read(&mut self, clip: &Clip, i: usize, dest: &mut RgbaImage) -> Result<()> {
         let block = clip
             .blocks
@@ -150,27 +187,48 @@ impl Reader {
             .with_context(|| format!("record: frame {i} out of range"))?;
         let (w, h) = clip.size;
         ensure!(w > 0 && h > 0, "record: invalid frame {i}");
-        if dest.dimensions() != clip.size {
+        if dest.dimensions() != clip.size || dest.len() != w as usize * h as usize * 4 {
             *dest = RgbaImage::new(w, h)
         }
-        let data = match block {
+        match block {
             Block::Raw(img) => {
                 ensure!(img.dimensions() == clip.size, "record: invalid frame {i}");
-                dest.copy_from_slice(img);
-                return Ok(());
+                dest.copy_from_slice(crate::canvas::rgba(img));
+                Ok(())
             }
-            Block::Packed(bytes) => &bytes[..],
-            Block::Disk { file, at, len, crc } => {
-                self.bytes.resize(*len, 0);
-                read(file, *at, &mut self.bytes)?;
-                ensure!(
-                    crc32fast::hash(&self.bytes) == *crc,
-                    "record: corrupt cached frame {i}"
-                );
-                &self.bytes
+            Block::Packed(bytes) => packing::unpack(bytes, dest),
+            Block::Disk(disk) => {
+                let load = |buf: &mut [u8]| -> Result<()> {
+                    read_at(&disk.file, disk.at, buf)?;
+                    ensure!(
+                        crc32fast::hash(buf) == disk.crc,
+                        "record: corrupt cached frame {i}"
+                    );
+                    Ok(())
+                };
+                // An uncompressed block can be read and verified in place.
+                if disk.len == dest.len() {
+                    return load(dest);
+                }
+                self.bytes.resize(disk.len, 0);
+                load(&mut self.bytes)?;
+                let Some(base) = &disk.base else {
+                    return packing::unpack(&self.bytes, dest);
+                };
+                dest.copy_from_slice(base);
+                for page in self.bytes.chunks(4 + PAGE) {
+                    let (id, data) = page
+                        .split_first_chunk::<4>()
+                        .context("record: incomplete patch")?;
+                    let start = u32::from_le_bytes(*id) as usize * PAGE;
+                    dest.as_mut()
+                        .get_mut(start..start + data.len())
+                        .context("record: invalid patch")?
+                        .copy_from_slice(data);
+                }
+                Ok(())
             }
-        };
-        packing::unpack(data, dest)
+        }
     }
 }
 fn available(dir: &Path) -> io::Result<u64> {
@@ -183,6 +241,7 @@ struct Spill {
     end: u64,
     check_at: u64,
     compare: Vec<u8>,
+    delta: Vec<u8>,
 }
 impl Spill {
     fn new(dir: &Path) -> io::Result<Self> {
@@ -193,14 +252,15 @@ impl Spill {
             end: 0,
             check_at: 0,
             compare: vec![],
+            delta: vec![],
         })
     }
-    fn same(&mut self, at: u64, bytes: &[u8]) -> bool {
+    fn same(file: &File, at: u64, bytes: &[u8], compare: &mut Vec<u8>) -> bool {
         const CHUNK: usize = 256 << 10;
-        self.compare.resize(CHUNK.min(bytes.len()), 0);
+        compare.resize(CHUNK.min(bytes.len()), 0);
         for (i, block) in bytes.chunks(CHUNK).enumerate() {
-            let part = &mut self.compare[..block.len()];
-            if read(&self.file, at + (i * CHUNK) as u64, part).is_err() || part != block {
+            let part = &mut compare[..block.len()];
+            if read_at(file, at + (i * CHUNK) as u64, part).is_err() || part != block {
                 return false;
             }
         }
@@ -212,22 +272,31 @@ impl Spill {
         bytes: &[u8],
         space: fn(&Path) -> io::Result<u64>,
         last: Option<&Block>,
+        raw_size: usize,
     ) -> Result<Block> {
+        let base = match last {
+            Some(Block::Packed(data)) if data.len() == raw_size => Some(data),
+            Some(Block::Disk(d)) => d.base.as_ref(),
+            _ => None,
+        }
+        .filter(|base| bytes.len() == raw_size && sparse_delta(base, bytes, &mut self.delta));
+        let bytes = if let Some(base) = base {
+            if self.delta.is_empty() {
+                return Ok(Block::Packed(base.clone()));
+            }
+            &self.delta[..]
+        } else {
+            bytes
+        };
         let len = bytes.len();
         let crc = crc32fast::hash(bytes);
-        if let Some(
-            b @ Block::Disk {
-                at,
-                len: n,
-                crc: hash,
-                ..
-            },
-        ) = last
-            && *n == len
-            && *hash == crc
-            && self.same(*at, bytes)
+        if let Some(Block::Disk(d)) = last
+            && d.len == len
+            && d.crc == crc
+            && d.base.is_some() == base.is_some()
+            && Self::same(&self.file, d.at, bytes, &mut self.compare)
         {
-            return Ok(b.clone());
+            return Ok(Block::Disk(d.clone()));
         }
         let at = self.end;
         if at + len as u64 > self.check_at {
@@ -240,12 +309,13 @@ impl Spill {
         }
         append(&self.file, at, bytes)?;
         self.end += len as u64;
-        Ok(Block::Disk {
+        Ok(Block::Disk(Arc::new(DiskBlock {
             file: self.file.clone(),
             at,
             len,
             crc,
-        })
+            base: base.cloned(),
+        })))
     }
 }
 
@@ -256,6 +326,7 @@ pub struct Cache {
     used: usize,
     budget: usize,
     work: Vec<u8>,
+    work_is_last: bool,
     table: CompressTable,
     file: Option<Spill>,
     space: fn(&Path) -> io::Result<u64>,
@@ -266,12 +337,13 @@ impl Cache {
             clip: Clip {
                 size,
                 fps,
-                blocks: vec![],
+                blocks: Arc::default(),
             },
             dir,
             used: 0,
             budget: CACHE_BYTES,
             work: vec![],
+            work_is_last: false,
             table: CompressTable::large(),
             file: None,
             space: available,
@@ -299,10 +371,20 @@ impl Cache {
                 && img.len() == img.width() as usize * img.height() as usize * 4,
             "record: unexpected captured frame layout"
         );
+        let blocks = Arc::make_mut(&mut self.clip.blocks);
+        let last = blocks.last();
+        if let Some(prev) = last
+            && (self.work_is_last && &self.work[..img.len()] == img.as_raw()
+                || matches!(prev, Block::Packed(data) if data.as_ref() == img.as_raw()))
+        {
+            blocks.push(prev.clone());
+            return Ok(());
+        }
+        self.work_is_last = false;
         let bytes = packing::pack(img, &mut self.work, &mut self.table)?;
         let n = bytes.len();
-        let last = self.clip.blocks.last();
         let block = if let Some(Block::Packed(prev)) = last
+            && n < img.len()
             && prev.as_ref() == bytes
         {
             Block::Packed(prev.clone())
@@ -310,15 +392,19 @@ impl Cache {
             self.used += n;
             Block::Packed(Arc::from(bytes))
         } else {
-            if self.file.is_none() {
-                self.file = Some(Spill::new(&self.dir)?)
-            }
-            self.file
-                .as_mut()
-                .unwrap()
-                .store(&self.dir, bytes, self.space, last)?
+            let spill = match &mut self.file {
+                Some(file) => file,
+                None => self.file.insert(Spill::new(&self.dir)?),
+            };
+            spill.store(&self.dir, bytes, self.space, last, img.len())?
         };
-        self.clip.blocks.push(block);
+        // Once a compressed screen repeats, reuse the encoder's existing
+        // scratch allocation for exact comparisons until the next change.
+        if n < img.len() && self.work.len() >= img.len() && last.is_some_and(|b| b.same(&block)) {
+            self.work[..img.len()].copy_from_slice(img);
+            self.work_is_last = true;
+        }
+        blocks.push(block);
         Ok(())
     }
 }

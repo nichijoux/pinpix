@@ -1,8 +1,4 @@
 use super::*;
-use image::{
-    ExtendedColorType, ImageEncoder,
-    codecs::png::{CompressionType, FilterType, PngEncoder},
-};
 
 fn chunk(out: &mut Stream, name: &[u8; 4], prefix: &[u8], data: &[u8]) -> Result<()> {
     let len = u32::try_from(prefix.len() + data.len())?;
@@ -44,10 +40,9 @@ pub(super) fn write(c: &Clip, out: &mut Stream) -> Result<()> {
     fc[22..24].copy_from_slice(&fps.to_be_bytes());
     for i in 0..c.len() {
         if !c.repeated(i) {
-            reader.read(c, i, &mut frame)?;
+            let pixels = reader.pixels(c, i, &mut frame)?;
             png.clear();
-            PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
-                .write_image(&frame, width, height, ExtendedColorType::Rgba8)?;
+            crate::export::write_png(pixels, &mut png)?;
         }
         fc[0..4].copy_from_slice(&seq.next().unwrap().to_be_bytes());
         chunk(out, b"fcTL", &[], &fc)?;

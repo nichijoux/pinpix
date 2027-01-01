@@ -59,6 +59,38 @@ fn rejected_frames_and_reverse_policy() {
     }
 }
 #[test]
+fn unrelated_horizontal_frames_cannot_trim_the_canvas() {
+    let page = texture(320, 160);
+    let mut s = Stitcher::new(Horizontal, true);
+    for x in [0, 60, 120] {
+        assert!(
+            s.add_view(View::crop(&page, Rect::xywh(x, 0, 200, 160)))
+                .appended
+        );
+    }
+    for value in [0, 64, 128, 255] {
+        let unrelated = RgbaImage::from_pixel(200, 160, Rgba([value; 4]));
+        assert!(!s.add(&unrelated).changed());
+    }
+    assert_eq!(s.into_result().unwrap(), page);
+}
+
+#[test]
+fn empty_and_strided_thumbnails_match_nearest_pixel_sampling() {
+    let page = texture(163, 91);
+    let empty = View::crop(&page, Rect::xywh(200, 0, 6, 6));
+    assert!(empty.to_image().is_empty());
+    assert_eq!(empty.preview(100, 100), RgbaImage::new(1, 1));
+    let view = View::crop(&page, Rect::xywh(7, 2, 150, 81));
+    assert_eq!(view.preview(150, 81), view.to_image());
+    let small = view.preview(50, 40);
+    assert_eq!(small.dimensions(), (50, 27));
+    for (x, y, p) in small.enumerate_pixels() {
+        assert_eq!(p, page.get_pixel(7 + x * 3, 2 + y * 3));
+    }
+}
+
+#[test]
 fn manual_crop_retains_last_rows() {
     for (h, t, b, y, n) in [
         (100, -2, -9, 0, 100),
@@ -130,8 +162,7 @@ fn sticky_bands_and_reused_buffer() {
     let mut s = Stitcher::new(Vertical, true);
     let page = texture(240, 600);
     let mut frame = RgbaImage::new(240, 160);
-    for step in 0..6 {
-        let top = step * 60;
+    for top in [0, 60, 120, 180, 240, 300, 270, 240, 210, 180, 240] {
         frame.as_mut()[20 * 960..140 * 960]
             .copy_from_slice(&page.as_raw()[(top + 20) * 960..(top + 140) * 960]);
         let result = s.add(&frame);

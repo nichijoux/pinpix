@@ -67,47 +67,26 @@ fn endpoint(base: &str, models: bool) -> Result<Url> {
         matches!(url.scheme(), "http" | "https") && url.has_host(),
         "invalid API Base URL"
     );
+    const CHAT: &str = "/chat/completions";
     let path = url.path().trim_end_matches('/');
-    let path = if models {
-        path.strip_suffix("/chat/completions").unwrap_or(path)
+    let (path, suffix) = if models {
+        (path.strip_suffix(CHAT).unwrap_or(path), "/models")
     } else {
-        path
+        (path, CHAT)
     };
-    let suffix = if models {
-        "/models"
-    } else {
-        "/chat/completions"
-    };
-    let path = if path.ends_with(suffix) {
-        path.to_string()
-    } else {
-        format!("{path}{suffix}")
-    };
-    url.set_path(&path);
+    let stem = path.strip_suffix(suffix).unwrap_or(path);
+    url.set_path(&format!("{stem}{suffix}"));
     url.set_fragment(None);
     Ok(url)
 }
-fn authorize(req: RequestBuilder, cfg: &Provider) -> RequestBuilder {
+async fn send(req: RequestBuilder, cfg: &Provider) -> reqwest::Result<Response> {
     let key = cfg.api_key.trim();
-    if key.is_empty() {
+    let req = if key.is_empty() {
         req
     } else {
         req.bearer_auth(key)
-    }
-}
-async fn limited(mut response: Response, max: usize) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    while bytes.len() < max {
-        let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(reqwest::Error::without_url)?
-        else {
-            break;
-        };
-        bytes.extend_from_slice(&chunk[..chunk.len().min(max - bytes.len())]);
-    }
-    Ok(bytes)
+    };
+    req.send().await.map_err(reqwest::Error::without_url)
 }
 #[derive(Deserialize)]
 struct RemoteModel {
@@ -125,21 +104,17 @@ pub fn list(cfg: &Provider, stop: &Cancel) -> Result<Vec<String>> {
         let request = http::client(20)?
             .get(url)
             .header("Accept", "application/json");
-        let response = authorize(request, cfg)
-            .send()
-            .await
-            .map_err(reqwest::Error::without_url)
-            .context("fetch models")?;
+        let response = send(request, cfg).await.context("fetch models")?;
         let status = response.status();
         if !status.is_success() {
-            let data = limited(response, 4096).await.unwrap_or_default();
+            let data = http::prefix(response, 4096, stop).await.unwrap_or_default();
             anyhow::bail!(
                 "HTTP {}: {}",
                 status.as_u16(),
                 String::from_utf8_lossy(&data).trim()
             )
         }
-        let raw = limited(response, LIMIT + 1)
+        let raw = http::prefix(response, LIMIT + 1, stop)
             .await
             .context("read model list")?;
         ensure!(raw.len() <= LIMIT, "model list response is too large");
@@ -203,13 +178,9 @@ pub fn vision(
             .post(url)
             .header("Content-Type", "application/json")
             .body(payload);
-        let response = authorize(req, cfg)
-            .send()
-            .await
-            .map_err(reqwest::Error::without_url)
-            .context("AI 请求失败")?;
+        let response = send(req, cfg).await.context("AI 请求失败")?;
         let status = response.status().as_u16();
-        let data = limited(response, LIMIT).await?;
+        let data = http::prefix(response, LIMIT, stop).await?;
         ensure!(
             status < 300,
             "AI 接口返回 HTTP {status}: {}",

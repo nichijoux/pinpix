@@ -37,6 +37,13 @@ struct Live {
     through: bool,
 }
 impl Registry {
+    fn windows(&self, through_only: bool) -> Vec<AnyWindowHandle> {
+        self.live
+            .iter()
+            .filter(|e| !through_only || e.through)
+            .map(|e| e.window)
+            .collect()
+    }
     pub fn stats(&self) -> (usize, usize) {
         (
             self.live.len(),
@@ -45,13 +52,7 @@ impl Registry {
     }
 }
 pub(super) fn recover(cx: &mut App) {
-    let windows = state(cx)
-        .pins
-        .live
-        .iter()
-        .filter(|e| e.through)
-        .map(|e| e.window)
-        .collect::<Vec<_>>();
+    let windows = state(cx).pins.windows(true);
     let count = windows.len();
     for window in windows {
         dispatch(cx, window, Action::Pass)
@@ -61,12 +62,7 @@ pub(super) fn recover(cx: &mut App) {
     }
 }
 pub(super) fn close_all(cx: &mut App) {
-    let windows = state(cx)
-        .pins
-        .live
-        .iter()
-        .map(|e| e.window)
-        .collect::<Vec<_>>();
+    let windows = state(cx).pins.windows(false);
     if !windows.is_empty() {
         toast::show(cx, t(cx, "toast.all_pins_closed"))
     }
@@ -88,15 +84,10 @@ pub(super) fn clipboard_pin(cx: &mut App) {
     copy::enqueue(cx, async |cx| {
         let job = cx.update(|cx| background(cx, None, async { clipboard::read_unowned() }));
         let result = job.await;
-        cx.update(|cx| {
-            if !cx.has_global::<Desktop>() {
-                return;
-            }
-            match result {
-                Ok(Some(item)) => open_card(cx, item.into()),
-                Ok(None) => toast::show(cx, t(cx, "toast.clipboard_empty")),
-                Err(e) => toast::show(cx, e.to_string()),
-            }
+        update_live(cx, |cx| match result {
+            Ok(Some(item)) => open_card(cx, item.into()),
+            Ok(None) => toast::show(cx, t(cx, "toast.clipboard_empty")),
+            Err(e) => toast::show(cx, e.to_string()),
         });
     });
 }
@@ -231,14 +222,9 @@ fn prepare(
                 })
             });
             let result = worker.await;
-            cx.update(|cx| {
-                if !cx.has_global::<Desktop>() {
-                    return;
-                }
-                match result {
-                    Ok(view) => present(cx, view, encoding),
-                    Err(e) => toast::show(cx, e.to_string()),
-                }
+            update_live(cx, |cx| match result {
+                Ok(view) => present(cx, view, encoding),
+                Err(e) => toast::show(cx, e.to_string()),
             });
         },
     );
@@ -295,14 +281,12 @@ fn present(cx: &mut App, view: PreparedView, encoding: Option<Rc<Encoding>>) {
                 }
                 let bar = this.bar.take();
                 cx.defer(move |cx| close(bar, cx));
-                if let Some(texture) = this.texture.take() {
-                    cx.drop_image(texture, None)
-                }
+                replace_texture(&mut this.texture, None, cx);
                 if !cx.has_global::<Desktop>() {
                     return;
                 }
                 edit(cx).pins.live.retain(|e| e.window != this.handle);
-                snapshots::save(cx, this.card.clone(), this.transform, encoding);
+                snapshots::save(cx, this.card.clone(), this.transform, this.encoding.take());
                 panel::refresh_home(cx);
             })
             .detach();
@@ -314,6 +298,7 @@ fn present(cx: &mut App, view: PreparedView, encoding: Option<Rc<Encoding>>) {
             }
             Pin {
                 card,
+                encoding,
                 ocr_stop,
                 info,
                 focus,
@@ -348,6 +333,7 @@ fn present(cx: &mut App, view: PreparedView, encoding: Option<Rc<Encoding>>) {
 struct Pin {
     ocr_stop: pinpix::task::Cancel,
     card: Payload,
+    encoding: Option<Rc<Encoding>>,
     info: String,
     focus: FocusHandle,
     handle: AnyWindowHandle,
@@ -418,24 +404,15 @@ impl Pin {
             let image = texture(&base, transform, &marks);
             (!stop.stopped()).then_some(image)
         });
-        cx.spawn(async move |weak, cx| {
-            let result = job.await;
-            let _ = weak.update(cx, move |this, cx| {
-                this.render_stop = None;
-                if !cx.has_global::<Desktop>() {
-                    return;
-                }
-                if revision != this.revision {
-                    this.render_latest(cx);
-                } else if let Some(image) = result {
-                    if let Some(old) = this.texture.replace(image) {
-                        cx.drop_image(old, None);
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        on_entity(cx, job, move |this, result, cx| {
+            this.render_stop = None;
+            if revision != this.revision {
+                this.render_latest(cx);
+            } else if let Some(image) = result {
+                replace_texture(&mut this.texture, Some(image), cx);
+                cx.notify();
+            }
+        });
     }
     fn bounds(&self, w: &Window) -> Rect {
         self.card
@@ -496,6 +473,8 @@ impl Pin {
         // completed click on this pin before a second press can close it.
         let clicked = std::mem::take(&mut self.clicked);
         self.drag_start = None;
+        self.selecting = None;
+        self.draft = None;
         if matches!(self.card, Payload::Text(_))
             && !self.small
             && !e.modifiers.alt
@@ -519,7 +498,6 @@ impl Pin {
             }
             if let Some(i) = self.words.at(p) {
                 if e.click_count > 1 {
-                    self.selecting = None;
                     self.words.select_line(i)
                 } else {
                     self.selecting = Some(p);
@@ -547,10 +525,7 @@ impl Pin {
                     win::drag(win::hwnd(w))
                 }
             } else if let Some(a) = &mut self.draft {
-                a.end = p;
-                if a.kind == Tool::Brush {
-                    a.points.push(p)
-                }
+                a.extend_to(p);
                 cx.notify()
             } else if let Some(from) = self.selecting {
                 self.words.select(from, p);
@@ -559,9 +534,10 @@ impl Pin {
             }
         } else {
             self.drag_start = None;
+            self.selecting = None;
             let hover =
                 !e.modifiers.alt && !self.small && !self.annotating && self.words.at(p).is_some();
-            if hover != self.hover_word {
+            if self.draft.take().is_some() || hover != self.hover_word {
                 self.hover_word = hover;
                 cx.notify()
             }
@@ -583,7 +559,11 @@ impl Pin {
             self.words.select(from, self.point(e.position, w));
             self.sync_bar(w, cx);
         }
-        if let Some(a) = self.draft.take() {
+        if let Some(mut a) = self.draft.take() {
+            let end = self.point(e.position, w);
+            if a.end != end {
+                a.extend_to(end);
+            }
             self.marks.push(a);
             self.refresh(cx);
         }
@@ -622,17 +602,14 @@ fn listen(cx: &mut Context<Pin>, source: &Arc<RgbaImage>, stop: pinpix::task::Ca
         let result = service.for_pin(engine, &img, &stop).ok()?;
         (!stop.stopped()).then(|| pinpix::pin::characters(&result.words))
     });
-    cx.spawn(async move |weak, cx| {
-        if let Some(chars) = worker.await {
-            let _ = weak.update(cx, move |this, cx| {
-                if !this.ocr_stop.stopped() {
-                    this.words.chars = chars;
-                    cx.notify()
-                }
-            });
+    on_entity(cx, worker, |this, chars, cx| {
+        if let Some(chars) = chars
+            && !this.ocr_stop.stopped()
+        {
+            this.words.chars = chars;
+            cx.notify();
         }
-    })
-    .detach()
+    });
 }
 
 #[cfg(all(test, feature = "winrt-test"))]

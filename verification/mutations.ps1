@@ -19,6 +19,10 @@ function Test-PinPixMutation {
     if (!$file.StartsWith((Join-Path $stage 'src\'),[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid destination' }
     $bytes = [IO.File]::ReadAllBytes($file)
     $original = [Text.Encoding]::UTF8.GetString($bytes).Replace([string][char]13,'')
+    # Here-strings follow the script's checkout endings, which need not
+    # match the Rust source after rustfmt.
+    $Before = $Before.Replace([string][char]13,'')
+    $After = $After.Replace([string][char]13,'')
     if ($original.Split([string[]]@($Before),[StringSplitOptions]::None).Count -ne 2) { throw "Injection site changed in $Path" }
     [string[]]$target = if ($Type -eq 'lib') { @('--lib') } else { @('--test',$Type) }
     try {
@@ -57,7 +61,7 @@ Tool::Rect => {
 pub fn finish(self) -> Clip {
         self.clip
     }
-'@ 'pub fn finish(mut self) -> Clip { self.clip.blocks.pop(); self.clip }' 'lib' $case 'left: 5\s+right: 6'
+'@ 'pub fn finish(mut self) -> Clip { Arc::make_mut(&mut self.clip.blocks).pop(); self.clip }' 'lib' $case 'left: 5\s+right: 6'
     Test-PinPixMutation 'retained-handle' 'src/record/clip.rs' 'let file = Arc::new(tempfile::tempfile_in(dir)?);' @'
 let file = Arc::new(tempfile::tempfile_in(dir)?);
         std::mem::forget(file.clone());

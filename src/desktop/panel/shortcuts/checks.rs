@@ -2,6 +2,26 @@ use super::*;
 use std::prelude::v1::test;
 
 #[test]
+fn occupied_slot_does_not_steal_or_persist_a_binding() {
+    let mut keys = Hotkeys::default();
+    let mut attempts = vec![];
+    assert!(!try_binding(&mut keys, 0, "Control+Shift+G", |set| {
+        attempts.push(set.capture.clone());
+        vec![]
+    }));
+    assert_eq!(attempts, ["Ctrl+1"]);
+    attempts.clear();
+    assert!(!try_binding(&mut keys, 0, "Alt+Z", |set| {
+        attempts.push(set.capture.clone());
+        vec![0]
+    }));
+    assert_eq!(attempts, ["Alt+Z", "Ctrl+1"]);
+    assert_eq!(keys.capture, "Ctrl+1");
+    assert!(try_binding(&mut keys, 0, "F11", |_| vec![1]));
+    assert_eq!(keys.capture, "F11");
+}
+
+#[test]
 fn canonical_chords_round_trip_to_windows() {
     let ctrl = Modifiers {
         control: true,
@@ -117,6 +137,12 @@ fn cancel_preview_release_clear_and_rebind_restore_pin() {
             cx.update(|cx| state(cx).settings.hotkeys.restore_pin.clone()),
             "Ctrl+3"
         );
+        start(cx);
+        send(cx, "ctrl-1");
+        persisted(cx, "Ctrl+3");
+        assert!(!path.exists());
+        probe::until(cx, |cx| state(cx).toast.is_some()).await;
+        cx.update(|cx| assert!(toast::contents(cx).0.contains("unavailable")));
         for clear in ["delete", "backspace"] {
             start(cx);
             send(cx, "f12");

@@ -20,9 +20,7 @@ impl Pin {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .bg(p.toolbar)
-            .border_1()
-            .border_color(p.toolbar_line)
+            .map(toolbar_frame(p))
             .rounded(px(12.))
             .shadow_md();
         for (key, name, tool) in [
@@ -31,7 +29,7 @@ impl Pin {
             ("pin.annotate_rect", "square", Tool::Rect),
         ] {
             bar = bar.child(
-                icon_button(key, name, t(cx, key), p, self.tool == tool)
+                icon_button(key, name, lang(cx).text(key), p, self.tool == tool)
                     .size(px(24.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tool = tool;
@@ -42,7 +40,7 @@ impl Pin {
         let undo = icon_button(
             "pin.annotate_undo",
             "undo-2",
-            t(cx, "pin.annotate_undo"),
+            lang(cx).text("pin.annotate_undo"),
             p,
             false,
         )
@@ -56,12 +54,17 @@ impl Pin {
         bar.child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(p.line))
             .child(undo)
             .child(
-                button("pin.annotate_done", t(cx, "pin.annotate_done"), p, true)
-                    .h(px(22.))
-                    .px(px(8.))
-                    .text_size(px(11.5))
-                    .child(icon("check", rgb(0xffffff), 12.))
-                    .on_click(cx.listener(|this, _, w, cx| this.action(Action::Annotate, w, cx))),
+                button(
+                    "pin.annotate_done",
+                    lang(cx).text("pin.annotate_done"),
+                    p,
+                    true,
+                )
+                .h(px(22.))
+                .px(px(8.))
+                .text_size(px(11.5))
+                .child(icon("check", rgb(0xffffff), 12.))
+                .on_click(cx.listener(|this, _, w, cx| this.action(Action::Annotate, w, cx))),
             )
     }
     fn card_view(&self, w: &Window, p: Palette, cx: &Context<Self>) -> Div {
@@ -120,7 +123,7 @@ impl Pin {
                         .text_size(px(12.))
                         .text_color(p.sub)
                         .child(icon("type", p.accent, 14.))
-                        .child(t(cx, "pin.text_card")),
+                        .child(lang(cx).text("pin.text_card")),
                 )
                 .child(
                     div()
@@ -164,9 +167,7 @@ impl Pin {
             }
             Payload::File(path) => fill.justify_center().p(px(14.)).child(
                 row().gap(px(12.)).child(icon("file", p.accent, 27.)).child(
-                    col()
-                        .flex_1()
-                        .min_w_0()
+                    expanding_column()
                         .gap(px(4.))
                         .child(
                             div().truncate().child(
@@ -176,12 +177,7 @@ impl Pin {
                                     .into_owned(),
                             ),
                         )
-                        .child(
-                            div()
-                                .text_color(p.sub)
-                                .text_size(px(12.))
-                                .child(self.info.clone()),
-                        ),
+                        .child(caption(12., p.sub).child(self.info.clone())),
                 ),
             ),
         }

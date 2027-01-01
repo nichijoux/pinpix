@@ -15,9 +15,7 @@ impl Render for SelectionBar {
         let p = palette(cx);
         let handle = self.owner;
         let mut line = row()
-            .bg(p.toolbar)
-            .border_1()
-            .border_color(p.toolbar_line)
+            .map(toolbar_frame(p))
             .shadow_md()
             .h(px(30.))
             .rounded(px(12.))
@@ -32,7 +30,7 @@ impl Render for SelectionBar {
             .chain(MARKS.map(|(key, m)| (key, Action::Mark(m))))
         {
             line = line.child(
-                button(key, t(cx, key), p, false)
+                button(key, lang(cx).text(key), p, false)
                     .bg(rgba(0))
                     .rounded(px(8.))
                     .text_size(px(11.5))
@@ -80,30 +78,38 @@ impl Pin {
         self.bar_opening = true;
         let owner = self.handle;
         let weak = cx.weak_entity();
-        open(popup_opts(r, false, true), cx, move |w, cx| {
-            let handle = w.window_handle();
-            let visible = weak
-                .update(cx, |this, _| {
-                    this.bar_opening = false;
-                    if this.words.selected.is_empty()
-                        || this.through
-                        || this.annotating
-                        || this.small
-                    {
-                        return false;
-                    }
-                    this.bar = Some(handle);
-                    true
-                })
-                .unwrap_or(false);
-            if visible {
-                w.set_window_title("PinPix Selection Bar");
-                let _ = win::popup(win::hwnd(w), r, false, true);
-            } else {
-                w.remove_window()
-            }
-            cx.new(|_| SelectionBar { owner })
-        })
+        let failed = weak.clone();
+        open_or_else(
+            popup_opts(r, false, true),
+            cx,
+            move |cx| {
+                let _ = failed.update(cx, |pin, _| pin.bar_opening = false);
+            },
+            move |w, cx| {
+                let handle = w.window_handle();
+                let visible = weak
+                    .update(cx, |this, _| {
+                        this.bar_opening = false;
+                        if this.words.selected.is_empty()
+                            || this.through
+                            || this.annotating
+                            || this.small
+                        {
+                            return false;
+                        }
+                        this.bar = Some(handle);
+                        true
+                    })
+                    .unwrap_or(false);
+                if visible {
+                    w.set_window_title("PinPix Selection Bar");
+                    let _ = win::popup(win::hwnd(w), r, false, true);
+                } else {
+                    w.remove_window()
+                }
+                cx.new(|_| SelectionBar { owner })
+            },
+        )
     }
     pub(super) fn draw_marks(&self, w: &Window, p: Palette) -> impl IntoElement {
         let size = size_of_view(w);

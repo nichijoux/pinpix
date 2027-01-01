@@ -3,9 +3,10 @@ use pinpix::geometry::{Pt, Rect};
 use std::rc::Rc;
 
 type Callback = Rc<dyn Fn(&mut App)>;
+#[derive(Default)]
 pub(super) struct Item {
-    label: String,
-    hint: String,
+    label: SharedString,
+    hint: SharedString,
     icon: &'static str,
     action: Option<Callback>,
     danger: bool,
@@ -14,21 +15,19 @@ pub(super) struct Item {
 }
 impl Item {
     pub fn new(
-        label: impl Into<String>,
+        label: impl Into<SharedString>,
         icon: &'static str,
         action: impl Fn(&mut App) + 'static,
     ) -> Self {
         Self {
             label: label.into(),
-            hint: String::new(),
             icon,
             action: Some(Rc::new(action)),
-            danger: false,
             enabled: true,
-            checked: false,
+            ..Self::default()
         }
     }
-    pub fn hint(mut self, value: &str) -> Self {
+    pub fn hint(mut self, value: impl Into<SharedString>) -> Self {
         self.hint = value.into();
         self
     }
@@ -45,15 +44,7 @@ impl Item {
         self
     }
     pub fn line() -> Self {
-        Self {
-            label: String::new(),
-            hint: String::new(),
-            icon: "",
-            action: None,
-            danger: false,
-            enabled: false,
-            checked: false,
-        }
+        Self::default()
     }
 }
 pub(super) fn tray(cx: &mut App) {
@@ -61,31 +52,30 @@ pub(super) fn tray(cx: &mut App) {
 }
 fn tray_items(cx: &App) -> Vec<Item> {
     let s = state(cx);
+    let hints = s.settings.hotkeys.entries();
+    let l = s.lang;
+    let command = |i: usize, label: SharedString| {
+        let (_, icon, action) = SHORTCUTS[i];
+        Item::new(label, icon, action).hint(hints[i].to_owned())
+    };
     let mut items = vec![
-        Item::new(t(cx, "tray.capture"), "scan", overlay::start).hint(&s.settings.hotkeys.capture),
-        Item::new(t(cx, "tray.scroll"), "arrow-down-to-line", scroll::select)
-            .hint(&s.settings.hotkeys.scroll),
-        Item::new(t(cx, "tray.record"), "video", recording::select)
-            .hint(&s.settings.hotkeys.record),
-        Item::new(t(cx, "tray.fullscreen"), "monitor", fullscreen)
-            .hint(&s.settings.hotkeys.fullscreen),
-        Item::new(
-            lang(cx).format("tray.delay", &[&s.settings.delay_seconds]),
-            "timer",
-            overlay::countdown,
-        )
-        .hint(&s.settings.hotkeys.delay_capture),
+        command(0, l.text("tray.capture").into()),
+        command(3, l.text("tray.scroll").into()),
+        command(4, l.text("tray.record").into()),
+        command(5, l.text("tray.fullscreen").into()),
+        command(
+            6,
+            l.format("tray.delay", &[&s.settings.delay_seconds]).into(),
+        ),
         Item::line(),
-        Item::new(t(cx, "tray.pin_clipboard"), "pin", pins::clipboard_pin)
-            .hint(&s.settings.hotkeys.pin_clipboard),
-        Item::new(t(cx, "tray.restore_pin"), "rotate-ccw-clock", pins::restore)
-            .hint(&s.settings.hotkeys.restore_pin),
+        command(1, l.text("tray.pin_clipboard").into()),
+        command(2, l.text("tray.restore_pin").into()),
     ];
     let (count, through) = s.pins.stats();
     if through != 0 {
         items.push(
             Item::new(
-                lang(cx).format("tray.disable_passthrough", &[&through]),
+                l.format("tray.disable_passthrough", &[&through]),
                 "ghost",
                 pins::recover,
             )
@@ -95,7 +85,7 @@ fn tray_items(cx: &App) -> Vec<Item> {
     if count != 0 {
         items.push(
             Item::new(
-                lang(cx).format("tray.close_all_pins", &[&count]),
+                l.format("tray.close_all_pins", &[&count]),
                 "x",
                 pins::close_all,
             )
@@ -103,16 +93,16 @@ fn tray_items(cx: &App) -> Vec<Item> {
         );
     }
     items.extend([
-        Item::new(t(cx, "tray.qrcode"), "qr-code", recognition::generator),
+        Item::new(l.text("tray.qrcode"), "qr-code", recognition::generator),
         Item::line(),
-        Item::new(t(cx, "tray.open_panel"), "layout-grid", |cx| {
+        Item::new(l.text("tray.open_panel"), "layout-grid", |cx| {
             panel::show(cx, 0)
         }),
-        Item::new(t(cx, "tray.preferences"), "settings", |cx| {
+        Item::new(l.text("tray.preferences"), "settings", |cx| {
             panel::show(cx, 1)
         }),
         Item::new(
-            s.updates.tray_label(s.lang),
+            s.updates.tray_label(l),
             if s.updates.available() {
                 "download"
             } else {
@@ -121,7 +111,7 @@ fn tray_items(cx: &App) -> Vec<Item> {
             updates::from_tray,
         ),
         Item::line(),
-        Item::new(t(cx, "tray.quit"), "power", |cx| cx.quit()).danger(),
+        Item::new(l.text("tray.quit"), "power", |cx| cx.quit()).danger(),
     ]);
     items
 }
@@ -270,9 +260,7 @@ impl Render for Menu {
             .id("menu")
             .track_focus(&self.focus)
             .size_full()
-            .bg(p.toolbar)
-            .border_1()
-            .border_color(p.toolbar_line)
+            .map(toolbar_frame(p))
             .p(px(5.))
             .shadow_lg()
             .rounded(px(16.))
@@ -284,15 +272,9 @@ impl Render for Menu {
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                 match e.keystroke.key.as_str() {
                     "escape" => w.remove_window(),
-                    "home" | "end" => {
-                        this.selected = next(&this.items, None, e.keystroke.key == "end");
-                        if let Some(i) = this.selected {
-                            this.scroll.scroll_to_item(i);
-                        }
-                        cx.notify();
-                    }
-                    "up" | "down" => {
-                        this.selected = next(&this.items, this.selected, e.keystroke.key == "up");
+                    key @ ("home" | "end" | "up" | "down") => {
+                        let from = this.selected.filter(|_| matches!(key, "up" | "down"));
+                        this.selected = next(&this.items, from, matches!(key, "end" | "up"));
                         if let Some(i) = this.selected {
                             this.scroll.scroll_to_item(i);
                         }
@@ -353,12 +335,7 @@ impl Render for Menu {
                         v.font_weight(FontWeight::MEDIUM)
                             .child(icon("check", p.accent, 12.))
                     })
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(p.muted)
-                            .child(item.hint.clone()),
-                    ),
+                    .child(caption(11., p.muted).child(item.hint.clone())),
             );
         }
         div().size_full().p(px(SHADOW_PAD)).child(popover(

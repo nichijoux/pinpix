@@ -62,30 +62,31 @@ impl Panel {
         let history = s.history.entries();
         let l = lang(cx);
         let mut capture = col().gap(px(12.));
+        let shortcuts = s.settings.hotkeys.entries();
+        let command = |name: &'static str, i: usize, title: SharedString| {
+            let button = button_row((name, i), title);
+            let Some(&shortcut) = shortcuts.get(i).filter(|s| !s.is_empty()) else {
+                return button;
+            };
+            let hint = SharedString::from(shortcut.to_owned());
+            button.aria_description(hint.clone()).tooltip(move |w, cx| {
+                gpui_component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+            })
+        };
         let commands = [
-            (0, "scan", l.t("home.capture_rect")),
-            (3, "arrow-down-to-line", l.t("home.capture_scroll")),
-            (4, "video", l.t("home.capture_record")),
-            (1, "pin", l.t("home.pin_clipboard")),
+            (0, "home.capture_rect"),
+            (3, "home.capture_scroll"),
+            (4, "home.capture_record"),
+            (1, "home.pin_clipboard"),
         ];
         for pair in commands.chunks(2) {
             let mut cards = row().gap(px(12.));
-            for &(i, ico, ref title) in pair {
-                let shortcut = s.settings.hotkeys.entries()[i];
-                let (label, face) = self.command_faces.face(w, p, ico, title, shortcut);
+            for &(i, key) in pair {
+                let (label, face) =
+                    self.command_faces
+                        .face(w, p, SHORTCUTS[i].1, l.text(key), shortcuts[i]);
                 cards = cards.child(
-                    row()
-                        .id(("capture", i))
-                        .role(Role::Button)
-                        .tab_stop(true)
-                        .aria_label(label)
-                        .when(!shortcut.is_empty(), |row| {
-                            let hint = shortcut.to_owned();
-                            row.aria_description(hint.clone()).tooltip(move |w, cx| {
-                                gpui_component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
-                            })
-                        })
-                        .cursor_pointer()
+                    command("capture", i, label)
                         .bg(p.surface)
                         .rounded(px(18.))
                         .h(px(62.))
@@ -101,34 +102,22 @@ impl Panel {
             capture = capture.child(cards);
         }
         let mut utilities = row().bg(p.surface).rounded(px(16.)).overflow_hidden();
-        for (i, ico, title) in [
-            (5, "monitor", l.t("home.fullscreen")),
+        for (i, title) in [
+            (5, SharedString::from(l.text("home.fullscreen"))),
             (
                 6,
-                "timer",
-                l.format("home.delay_capture", &[&s.settings.delay_seconds]),
+                l.format("home.delay_capture", &[&s.settings.delay_seconds])
+                    .into(),
             ),
-            (2, "rotate-ccw-clock", l.t("home.restore_pin")),
-            (7, "qr-code", l.t("home.qrcode_tool")),
+            (2, l.text("home.restore_pin").into()),
+            (7, l.text("home.qrcode_tool").into()),
         ] {
-            let hint = s
-                .settings
-                .hotkeys
-                .entries()
-                .get(i)
-                .copied()
-                .unwrap_or_default()
-                .to_owned();
+            let ico = SHORTCUTS.get(i).map_or("qr-code", |s| s.1);
             if i != 5 {
                 utilities = utilities.child(div().w(px(1.)).h(px(40.)).bg(p.divider));
             }
             utilities = utilities.child(
-                row()
-                    .id(("utility", i))
-                    .role(Role::Button)
-                    .aria_label(title.clone())
-                    .tab_stop(true)
-                    .cursor_pointer()
+                command("utility", i, title.clone())
                     .flex_1()
                     .min_w_0()
                     .gap(px(7.))
@@ -140,11 +129,6 @@ impl Panel {
                     .font_weight(FontWeight::MEDIUM)
                     .child(icon(ico, p.sub, 14.))
                     .child(div().truncate().child(title))
-                    .when(!hint.is_empty(), |el| {
-                        el.tooltip(move |w, cx| {
-                            gpui_component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
-                        })
-                    })
                     .on_click(move |_, _, cx| {
                         if i == 7 {
                             recognition::generator(cx)
@@ -184,12 +168,12 @@ impl Panel {
                                 .child(l.format("home.passthrough_badge", &[&through])),
                         )
                         .child(
-                            button("recover", l.t("home.disable_passthrough"), p, true)
+                            button("recover", l.text("home.disable_passthrough"), p, true)
                                 .on_click(|_, _, cx| pins::recover(cx)),
                         )
                     })
                     .child(
-                        button("close-all", l.t("home.close_all_pins"), p, false)
+                        button("close-all", l.text("home.close_all_pins"), p, false)
                             .text_color(p.danger)
                             .on_click(|_, _, cx| pins::close_all(cx)),
                     ),
@@ -210,7 +194,7 @@ impl Panel {
                     .child(lang(cx).format("home.recent_captures", &[&history.len()]))
                     .when(!history.is_empty(), |d| {
                         d.child(
-                            pill("clear", "trash", t(cx, "home.clear"), p)
+                            pill("clear", "trash", lang(cx).text("home.clear"), p)
                                 .bg(rgba(0x00000000))
                                 .on_click(|_, _, cx| {
                                     edit(cx).history.clear();
@@ -231,9 +215,7 @@ impl Panel {
                         .rounded(px(18.))
                         .child(icon("images", Rgba { a: 0.55, ..p.muted }, 48.).w(px(72.)))
                         .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(p.muted)
+                            caption(12.5, p.muted)
                                 .child(l.format("home.empty_hint", &[&s.settings.hotkeys.capture])),
                         ),
                 )
@@ -252,16 +234,23 @@ impl Panel {
             .or_insert_with(|| render_borrowed(&e.thumb))
             .clone();
         let id = e.id;
-        let export = e.clone();
         let pin = e.clone();
         let pin_action = e.clone();
+        let copy = e.clone();
         let start = self.drag.clone();
         let pressed = self.drag.clone();
-        let ocr = e.clone();
-        let scan = e.clone();
-        col()
-            .flex_1()
-            .min_w_0()
+        let export_entry: fn(&mut App, Arc<RgbaImage>) = |cx, img| preview::show(cx, img, &[]);
+        let actions = [
+            ("save", "save", "home.export_preview", export_entry),
+            ("ocr", "scan-text", "home.ocr", recognition::ocr),
+            ("scan", "qr-code", "home.scan_qrcode", recognition::scan),
+        ]
+        .map(|(tag, name, key, done)| {
+            let entry = e.clone();
+            action(tag, id, name, key, p, cx)
+                .on_click(move |_, _, cx| decode_entry(cx, &entry, done))
+        });
+        expanding_column()
             .gap(px(10.))
             .bg(p.surface)
             .p(px(10.))
@@ -281,17 +270,13 @@ impl Panel {
                     .bg(p.subtle)
                     .hover(move |el| el.bg(p.hover))
                     .child(
-                        div().relative().w_full().h(px(90.)).child(
-                            img(thumb)
-                                .absolute()
-                                .size_full()
-                                .object_fit(ObjectFit::Contain),
-                        ),
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(90.))
+                            .child(fitted(thumb).absolute()),
                     )
-                    .tooltip(move |w, cx| {
-                        gpui_component::tooltip::Tooltip::new(t(cx, "home.click_to_pin"))
-                            .build(w, cx)
-                    })
+                    .tooltip(tip("home.click_to_pin"))
                     .on_mouse_down(MouseButton::Left, move |ev, _, _| {
                         start.begin(pin.clone(), ev.position)
                     })
@@ -321,49 +306,25 @@ impl Panel {
                                     .text_size(px(12.5))
                                     .child(e.title.clone()),
                             )
-                            .child(
-                                div()
-                                    .text_color(p.muted)
-                                    .font_family("Cascadia Mono")
-                                    .text_size(px(10.5))
-                                    .child(format!(
-                                        "{}×{} · {}",
-                                        e.size.0,
-                                        e.size.1,
-                                        e.time.format("%H:%M")
-                                    )),
-                            ),
+                            .child(mono(10.5, p.muted).child(format!(
+                                "{}×{} · {}",
+                                e.size.0,
+                                e.size.1,
+                                e.time.format("%H:%M")
+                            ))),
                     )
                     .child(
                         row()
                             .gap(px(4.))
                             .child(
-                                pill(("pin", id), "pin", l.t("home.pin"), p)
+                                pill(("pin", id), "pin", l.text("home.pin"), p)
                                     .on_click(move |_, _, cx| pins::from_history(cx, &pin_action)),
                             )
                             .child(
-                                pill(("copy", id), "copy", l.t("home.copy"), p)
-                                    .on_click(move |_, _, cx| copy::entry(cx, &e)),
+                                pill(("copy", id), "copy", l.text("home.copy"), p)
+                                    .on_click(move |_, _, cx| copy::entry(cx, &copy)),
                             )
-                            .child(
-                                action("save", id, "save", "home.export_preview", p, cx).on_click(
-                                    move |_, _, cx| {
-                                        decode_entry(cx, &export, |cx, image| {
-                                            preview::show(cx, image, &[])
-                                        })
-                                    },
-                                ),
-                            )
-                            .child(
-                                action("ocr", id, "scan-text", "home.ocr", p, cx).on_click(
-                                    move |_, _, cx| decode_entry(cx, &ocr, recognition::ocr),
-                                ),
-                            )
-                            .child(
-                                action("scan", id, "qr-code", "home.scan_qrcode", p, cx).on_click(
-                                    move |_, _, cx| decode_entry(cx, &scan, recognition::scan),
-                                ),
-                            )
+                            .children(actions)
                             .child(div().flex_1())
                             .child(
                                 action("delete", id, "trash", "home.delete_item", p, cx).on_click(
@@ -377,13 +338,8 @@ impl Panel {
             )
     }
 }
-fn pill(id: impl Into<ElementId>, name: &str, label: String, p: Palette) -> Stateful<Div> {
-    row()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .tab_stop(true)
-        .cursor_pointer()
+fn pill(id: impl Into<ElementId>, name: &str, label: &'static str, p: Palette) -> Stateful<Div> {
+    button_row(id, label)
         .rounded_full()
         .gap(px(4.))
         .h(px(24.))
@@ -405,11 +361,11 @@ fn action(
     p: Palette,
     cx: &App,
 ) -> Stateful<Div> {
-    icon_button((id, entry), name, t(cx, key), p, false)
+    icon_button((id, entry), name, lang(cx).text(key), p, false)
         .size(px(24.))
         .rounded_full()
         .bg(p.subtle)
-        .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(t(cx, key)).build(w, cx))
+        .tooltip(tip(key))
 }
 fn decode_entry(cx: &App, entry: &history::Entry, done: fn(&mut App, Arc<RgbaImage>)) {
     let entry = entry.clone();

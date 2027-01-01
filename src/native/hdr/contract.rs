@@ -14,6 +14,32 @@ fn lookup_matches_scalar_for_every_half_float() {
 }
 
 #[test]
+fn highlight_lookup_retains_srgb_rounding_and_mixed_channels() {
+    for n in 0..255 {
+        let encoded = (n as f64 + 0.5) / 255.;
+        let x = if encoded <= 0.04045 {
+            encoded / 12.92
+        } else {
+            ((encoded + 0.055) / 1.055).powf(2.4)
+        };
+        for value in [x.next_down(), x, x.next_up()] {
+            assert_eq!(lookup(value), srgb(value), "{n} {value}");
+        }
+    }
+    for white in [80., 203.6, 1000., f64::NAN] {
+        let map = ToneMap::new(white);
+        for n in 0..=u16::MAX {
+            let [r, g, b] = [n, n.rotate_left(5), n.wrapping_mul(193)];
+            assert_eq!(
+                map.convert([r, g, b, 0]),
+                tone_pixel([r, g, b], white),
+                "{n:#06x}"
+            );
+        }
+    }
+}
+
+#[test]
 fn exact_white_level_boundaries_channels_pitch_and_short_rows() {
     let pixels = [0x3c00, 0x3800, 0xbc00, 0, 0x4000, 0x3c00, 0x3800, 0x3c00];
     for (nits, want) in [

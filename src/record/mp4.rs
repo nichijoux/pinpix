@@ -16,14 +16,14 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{FreeLibrary, HMODULE},
+        Foundation::HMODULE,
         Media::MediaFoundation::*,
         System::{
-            Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+            Com::COINIT_MULTITHREADED,
             LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
         },
     },
-    core::{GUID, HRESULT, HSTRING, PCWSTR, s, w},
+    core::{GUID, HRESULT, HSTRING, Owned, PCWSTR, s, w},
 };
 type NewObject<T> = unsafe extern "system" fn(*mut Option<T>) -> HRESULT;
 type NewBuffer = unsafe extern "system" fn(u32, *mut Option<IMFMediaBuffer>) -> HRESULT;
@@ -36,28 +36,14 @@ type NewSink = unsafe extern "system" fn(
 type Startup = unsafe extern "system" fn(u32, u32) -> HRESULT;
 type Shutdown = unsafe extern "system" fn() -> HRESULT;
 
-struct Apartment;
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        unsafe { CoUninitialize() }
-    }
-}
-struct Module(HMODULE);
-impl Drop for Module {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = FreeLibrary(self.0);
-        }
-    }
-}
 struct Platform {
     shutdown: Shutdown,
     media_type: NewObject<IMFMediaType>,
     sample: NewObject<IMFSample>,
     buffer: NewBuffer,
     sink: NewSink,
-    _rw: Module,
-    _mf: Module,
+    _rw: Owned<HMODULE>,
+    _mf: Owned<HMODULE>,
 }
 impl Drop for Platform {
     fn drop(&mut self) {
@@ -71,18 +57,18 @@ impl Platform {
         // SAFETY: the function signatures mirror mfapi.h and mfreadwrite.h.
         // All derived interfaces are local to the writer and drop before us.
         unsafe {
-            let mf = Module(
+            let mf = Owned::new(
                 LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
                     .context("Media Foundation (mfplat.dll)")?,
             );
-            let rw = Module(
+            let rw = Owned::new(
                 LoadLibraryExW(w!("mfreadwrite.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
                     .context("Media Foundation (mfreadwrite.dll)")?,
             );
             macro_rules! bind {
                 ($module:expr,$name:literal,$ty:ty) => {
                     std::mem::transmute::<unsafe extern "system" fn() -> isize, $ty>(
-                        GetProcAddress($module.0, s!($name)).context($name)?,
+                        GetProcAddress(*$module, s!($name)).context($name)?,
                     )
                 };
             }
@@ -162,14 +148,7 @@ fn rgb32(img: &RgbaImage, w: u32, h: u32, dst: &mut [u8]) {
         .take(h as usize)
         .rev();
     for (src, line) in rows.zip(dst.chunks_exact_mut(w as usize * 4)) {
-        for (p, q) in src
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(line.as_chunks_mut::<4>().0)
-        {
-            *q = [p[2], p[1], p[0], 255];
-        }
+        crate::canvas::swap_red_blue(&src[..line.len()], line, true);
     }
 }
 
@@ -252,17 +231,10 @@ fn encode_stream(
         w as u64 * h as u64 <= u32::MAX as u64 / 4 && fps <= 10_000_000,
         "record: invalid MP4 format"
     );
-    let path = tempfile::Builder::new()
-        .prefix(".pinpix-")
-        .suffix(".mp4")
-        .tempfile_in(super::animation::parent(target))?
-        .into_temp_path();
+    let path = super::animation::staging(target, ".mp4")?.into_temp_path();
     let url = HSTRING::from(path.as_os_str());
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED)
-            .ok()
-            .context("CoInitializeEx")?;
-        let _com = Apartment;
+        let _com = crate::native::apartment(COINIT_MULTITHREADED).context("CoInitializeEx")?;
         let mf = Platform::start()?;
         let mut sink = None;
         (mf.sink)(PCWSTR(url.as_ptr()), null(), null(), &mut sink)

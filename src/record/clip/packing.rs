@@ -94,10 +94,17 @@ fn rows(img: &RgbaImage, stride: usize, pitch: usize, work: &mut Vec<u8>) -> boo
             row
         };
         let cols = (tile.len() / 4) as u16;
-        if tile.len() < stride && tile.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
+        if tile.len() < stride && crate::canvas::opaque(tile) {
             work.extend_from_slice(&(cols | RGB).to_le_bytes());
-            for p in tile.as_chunks::<4>().0 {
-                work.extend_from_slice(&p[..3]);
+            let start = work.len();
+            work.resize(start + cols as usize * 3, 0);
+            for (dst, &[r, g, b, _]) in work[start..]
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(tile.as_chunks::<4>().0)
+            {
+                *dst = [r, g, b];
             }
         } else {
             work.extend_from_slice(&cols.to_le_bytes());

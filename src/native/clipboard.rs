@@ -1,10 +1,12 @@
-use crate::history::Png;
+use crate::{canvas::rgba, history::Png};
 use anyhow::{Result, ensure};
-use image::{Rgba, RgbaImage};
+#[cfg(test)]
+use image::Rgba;
+use image::RgbaImage;
 use std::{path::PathBuf, thread, time::Duration};
 use windows::{
     Win32::{
-        Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND},
+        Foundation::{HANDLE, HGLOBAL, HWND},
         System::{
             DataExchange::*,
             Memory::*,
@@ -12,7 +14,7 @@ use windows::{
         },
         UI::Shell::{DragQueryFileW, HDROP},
     },
-    core::w,
+    core::{Owned, w},
 };
 
 #[derive(Clone)]
@@ -37,7 +39,7 @@ impl Content {
 }
 
 pub fn dib(img: &RgbaImage) -> Vec<u8> {
-    let mut out = vec![0; 40 + img.len()];
+    let mut out = vec![0; 40 + rgba(img).len()];
     fill_dib(img, &mut out);
     out
 }
@@ -46,15 +48,8 @@ fn fill_dib(img: &RgbaImage, out: &mut [u8]) {
     out[4..8].copy_from_slice(&img.width().to_le_bytes());
     out[8..12].copy_from_slice(&(-(img.height() as i32)).to_le_bytes());
     out[12..16].copy_from_slice(&[1, 0, 32, 0]);
-    out[20..24].copy_from_slice(&(img.len() as u32).to_le_bytes());
-    for (p, c) in out[40..]
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(img.pixels())
-    {
-        p.copy_from_slice(&[c[2], c[1], c[0], c[3]]);
-    }
+    out[20..24].copy_from_slice(&(rgba(img).len() as u32).to_le_bytes());
+    crate::canvas::swap_red_blue(rgba(img), &mut out[40..], false);
 }
 pub fn decode_dib(data: &[u8]) -> Option<RgbaImage> {
     if data.len() < 40 {
@@ -68,35 +63,91 @@ pub fn decode_dib(data: &[u8]) -> Option<RgbaImage> {
         u16::from_le_bytes([data[14], data[15]]),
         read(16),
     );
-    if header < 40 || w <= 0 || h == 0 || !matches!(bits, 24 | 32) || !matches!(mode, 0 | 3) {
+    if header < 40
+        || w <= 0
+        || h == 0
+        || data[12..14] != [1, 0]
+        || !matches!(bits, 24 | 32)
+        || !matches!(mode, 0 | 3)
+    {
         return None;
     }
-    let start = header as usize + if mode == 3 && header == 40 { 12 } else { 0 };
     let (bottom, w, h) = (h > 0, w as usize, h.unsigned_abs() as usize);
     if w * h > 16 << 20 {
         return None;
     }
-    let step = bits as usize / 8;
-    let stride = (w * step).div_ceil(4) * 4;
+    let masks_after = if mode == 3 && header == 40 { 12 } else { 0 };
+    let start = header as usize + masks_after + usize::try_from(read(32)).ok()? * 4;
+    let stride = (w * (bits as usize / 8)).div_ceil(4) * 4;
     let bytes = data.get(start..start + stride * h)?;
-    Some(RgbaImage::from_fn(w as _, h as _, |x, y| {
-        let row = if bottom {
-            h - 1 - y as usize
+    // A packed V4/V5 DIB includes the masks inside the header. Only
+    // BITMAPINFOHEADER stores them separately, after its 40 bytes.
+    let mut masks = [
+        0xff0000u32,
+        0xff00,
+        0xff,
+        if header > 40 { 0xff000000 } else { 0 },
+    ];
+    if mode == 3 {
+        if bits != 32 || !matches!(header, 40 | 52 | 56 | 108 | 124) {
+            return None;
+        }
+        masks = [
+            read(40) as u32,
+            read(44) as u32,
+            read(48) as u32,
+            if header >= 56 { read(52) as u32 } else { 0 },
+        ];
+        let mut taken = 0;
+        for (i, &mask) in masks.iter().enumerate() {
+            if i == 3 && mask == 0 {
+                break;
+            }
+            if mask == 0 || mask & taken != 0 {
+                return None;
+            }
+            let span = mask >> mask.trailing_zeros();
+            if span & span.wrapping_add(1) != 0 {
+                return None;
+            }
+            taken |= mask;
+        }
+    }
+    let standard = matches!(masks, [0xff0000, 0xff00, 0xff, 0 | 0xff000000]);
+    let mut img = RgbaImage::new(w as _, h as _);
+    for (y, src) in bytes.chunks_exact(stride).enumerate() {
+        let row = if bottom { h - 1 - y } else { y };
+        let dst = &mut img.as_mut()[row * w * 4..][..w * 4];
+        if bits == 24 {
+            for (&[b, g, r], pixel) in src
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<4>().0)
+            {
+                *pixel = [r, g, b, 255];
+            }
+        } else if standard {
+            crate::canvas::swap_red_blue(src, dst, masks[3] == 0);
         } else {
-            y as usize
-        };
-        let i = row * stride + x as usize * step;
-        Rgba([
-            bytes[i + 2],
-            bytes[i + 1],
-            bytes[i],
-            if bits == 32 && header > 40 {
-                bytes[i + 3]
-            } else {
-                255
-            },
-        ])
-    }))
+            for (&p, out) in src
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<4>().0)
+            {
+                let v = u32::from_le_bytes(p);
+                *out = masks.map(|mask| {
+                    if mask == 0 {
+                        255
+                    } else {
+                        (((v & mask) as u64 * 255 + mask as u64 / 2) / mask as u64) as u8
+                    }
+                });
+            }
+        }
+    }
+    Some(img)
 }
 
 struct Open;
@@ -152,48 +203,34 @@ impl Drop for Open {
     }
 }
 
-pub(super) struct Block(HGLOBAL);
+pub(super) struct Block(Owned<HGLOBAL>);
 impl Block {
-    fn bitmap(img: &RgbaImage) -> Result<Self> {
-        let len = 40 + img.len();
+    fn new(len: usize, write: impl FnOnce(&mut [u8])) -> Result<Self> {
         unsafe {
-            let mem = Self(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, len)?);
-            let p = GlobalLock(mem.0);
+            // GlobalSize may exceed len. Never expose uninitialized padding.
+            let mem = Self(Owned::new(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, len)?));
+            let p = GlobalLock(*mem.0);
             ensure!(!p.is_null(), "GlobalLock");
-            // This locked, zero-initialized allocation is exclusively ours.
-            fill_dib(img, std::slice::from_raw_parts_mut(p.cast(), len));
-            let _ = GlobalUnlock(mem.0);
+            write(std::slice::from_raw_parts_mut(p.cast(), len));
+            let _ = GlobalUnlock(*mem.0);
             Ok(mem)
         }
+    }
+    fn bitmap(img: &RgbaImage) -> Result<Self> {
+        Self::new(40 + rgba(img).len(), |out| fill_dib(img, out))
     }
     pub(super) fn copy(data: &[u8]) -> Result<Self> {
-        unsafe {
-            let mem = Self(GlobalAlloc(GMEM_MOVEABLE, data.len())?);
-            let p = GlobalLock(mem.0);
-            ensure!(!p.is_null(), "GlobalLock");
-            std::ptr::copy_nonoverlapping(data.as_ptr(), p.cast(), data.len());
-            let _ = GlobalUnlock(mem.0);
-            Ok(mem)
-        }
+        Self::new(data.len(), |out| out.copy_from_slice(data))
     }
-    pub(super) fn transfer(self) -> HGLOBAL {
-        let h = self.0;
-        std::mem::forget(self);
-        h
+    pub(super) fn transfer(mut self) -> HGLOBAL {
+        std::mem::take(&mut *self.0)
     }
     fn publish(self, format: u32) -> Result<()> {
         unsafe {
-            SetClipboardData(format, Some(HANDLE(self.0.0)))?;
+            SetClipboardData(format, Some(HANDLE((*self.0).0)))?;
         }
         self.transfer();
         Ok(())
-    }
-}
-impl Drop for Block {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = GlobalFree(Some(self.0));
-        }
     }
 }
 
@@ -275,11 +312,12 @@ unsafe impl Send for PreparedWrite {}
 
 impl PreparedWrite {
     pub fn text(text: &str) -> Result<Self> {
-        let bytes: Vec<u8> = super::wide(text)
-            .into_iter()
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        Ok(Self(vec![(CF_UNICODETEXT.0.into(), Block::copy(&bytes)?)]))
+        let block = Block::new((text.encode_utf16().count() + 1) * 2, |out| {
+            for (unit, dst) in text.encode_utf16().zip(out.as_chunks_mut::<2>().0) {
+                *dst = unit.to_le_bytes();
+            }
+        })?;
+        Ok(Self(vec![(CF_UNICODETEXT.0.into(), block)]))
     }
     pub fn image(img: &RgbaImage, png: &Png) -> Result<Self> {
         let format = png_format();
@@ -315,6 +353,65 @@ pub fn write_image(owner: HWND, img: &RgbaImage, png: &Png) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dib_channel_masks_padding_and_missing_data() {
+        let mut data = dib(&RgbaImage::new(1, 1));
+        data.truncate(40);
+        data[16] = 3;
+        // Low byte is red rather than blue, with opaque reserved padding.
+        for mask in [0xffu32, 0xff00, 0xff0000] {
+            data.extend_from_slice(&mask.to_le_bytes());
+        }
+        data.extend_from_slice(&[18, 86, 210, 0]);
+        assert_eq!(
+            decode_dib(&data).unwrap().get_pixel(0, 0).0,
+            [18, 86, 210, 255]
+        );
+        assert!(decode_dib(&data[..55]).is_none());
+        data[0] = 124;
+        data.truncate(52);
+        data.extend_from_slice(&0xff000000u32.to_le_bytes());
+        data.resize(124, 0);
+        data.extend_from_slice(&[15, 91, 182, 63]);
+        assert_eq!(
+            decode_dib(&data).unwrap().get_pixel(0, 0).0,
+            [15, 91, 182, 63]
+        );
+        for (dst, mask) in data[40..56]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip([0x3ffu32, 0xffc00, 0x3ff00000, 0xc0000000])
+        {
+            *dst = mask.to_le_bytes();
+        }
+        data[124..].copy_from_slice(&0x800803ffu32.to_le_bytes());
+        assert_eq!(
+            decode_dib(&data).unwrap().get_pixel(0, 0).0,
+            [255, 128, 0, 170]
+        );
+        for bad in [0u32, 0x7ff, 0x3fd] {
+            data[40..44].copy_from_slice(&bad.to_le_bytes());
+            assert!(decode_dib(&data).is_none());
+        }
+        let mut data = dib(&RgbaImage::new(1, 2));
+        data[14] = 24;
+        data[40..].copy_from_slice(&[1, 2, 3, 9, 4, 5, 6, 8]);
+        assert_eq!(
+            decode_dib(&data).unwrap().as_raw(),
+            &[3, 2, 1, 255, 6, 5, 4, 255]
+        );
+        data[8..12].copy_from_slice(&2i32.to_le_bytes());
+        data[32] = 1;
+        data.splice(40..40, [0; 4]);
+        assert_eq!(
+            decode_dib(&data).unwrap().as_raw(),
+            &[6, 5, 4, 255, 3, 2, 1, 255]
+        );
+        data[12] = 2;
+        assert!(decode_dib(&data).is_none());
+    }
+
     #[test]
     fn clipboard_formats_and_color_priority() {
         assert!(matches!(
@@ -354,7 +451,7 @@ fn native_memory_file_list_png_dib_and_unicode_priority() {
     use std::collections::HashMap;
     let mut formats: HashMap<u32, Block> = HashMap::new();
     let read = |formats: &HashMap<u32, Block>| {
-        decode(|| Ok(()), |format| formats.get(&format).map(|b| b.0)).unwrap()
+        decode(|| Ok(()), |format| formats.get(&format).map(|b| *b.0)).unwrap()
     };
     assert!(read(&formats).is_none());
     let text = "🐾 PinPix 中文\n两行";
@@ -362,7 +459,10 @@ fn native_memory_file_list_png_dib_and_unicode_priority() {
         .into_iter()
         .flat_map(u16::to_le_bytes)
         .collect();
-    formats.insert(CF_UNICODETEXT.0.into(), Block::copy(&wide).unwrap());
+    let (id, block) = PreparedWrite::text(text).unwrap().0.pop().unwrap();
+    assert_eq!(id, CF_UNICODETEXT.0 as u32);
+    assert!(bytes(*block.0).unwrap().starts_with(&wide));
+    formats.insert(id, block);
     assert!(matches!(read(&formats),Some(Content::Text(t)) if t==text));
     let bitmap = RgbaImage::from_fn(11, 8, |x, y| Rgba([x as u8, 45, y as u8, 255]));
     formats.insert(CF_DIB.0.into(), Block::bitmap(&bitmap).unwrap());
@@ -382,6 +482,6 @@ fn native_memory_file_list_png_dib_and_unicode_priority() {
         matches!(read(&formats),Some(Content::File(p)) if p==std::path::Path::new("C:\\fixture\\一.txt"))
     );
     for block in formats.values() {
-        assert_eq!(unsafe { GlobalFlags(block.0) } & 0xff, 0);
+        assert_eq!(unsafe { GlobalFlags(*block.0) } & 0xff, 0);
     }
 }

@@ -21,19 +21,16 @@ pub(super) enum Action {
     Copy,
     Cancel,
 }
+use self::Action::{Mark, Vision as Analyze};
 pub(super) const PRIMARY: &[(Action, &str, &str)] = &[
-    (Action::Mark(Tool::Rect), "square", "ov.tool_rect"),
-    (Action::Mark(Tool::Ellipse), "circle", "ov.tool_ellipse"),
-    (Action::Mark(Tool::Arrow), "move-up-right", "ov.tool_arrow"),
-    (Action::Mark(Tool::Brush), "pencil", "ov.tool_brush"),
-    (
-        Action::Mark(Tool::Highlight),
-        "highlighter",
-        "ov.tool_highlight",
-    ),
-    (Action::Mark(Tool::Text), "type", "ov.tool_text"),
-    (Action::Mark(Tool::Step), "list-ordered", "ov.tool_step"),
-    (Action::Mark(Tool::Mosaic), "grid-3x3", "ov.tool_mosaic"),
+    (Mark(Tool::Rect), "square", "ov.tool_rect"),
+    (Mark(Tool::Ellipse), "circle", "ov.tool_ellipse"),
+    (Mark(Tool::Arrow), "move-up-right", "ov.tool_arrow"),
+    (Mark(Tool::Brush), "pencil", "ov.tool_brush"),
+    (Mark(Tool::Highlight), "highlighter", "ov.tool_highlight"),
+    (Mark(Tool::Text), "type", "ov.tool_text"),
+    (Mark(Tool::Step), "list-ordered", "ov.tool_step"),
+    (Mark(Tool::Mosaic), "grid-3x3", "ov.tool_mosaic"),
     (Action::Mosaic, "scan-eye", "ov.tool_automosaic"),
     (Action::More, "ellipsis", "ov.tool_more"),
     (Action::Scroll, "arrow-down-to-line", "ov.switch_scroll"),
@@ -49,40 +46,20 @@ pub(super) const PRIMARY: &[(Action, &str, &str)] = &[
     (Action::Cancel, "x", "ov.cancel"),
 ];
 const EXTRA: &[(Action, &str, &str)] = &[
-    (
-        Action::Mark(Tool::Select),
-        "mouse-pointer-2",
-        "ov.more_select",
-    ),
-    (Action::Mark(Tool::Spotlight), "focus", "ov.more_spotlight"),
-    (
-        Action::Mark(Tool::Polyline),
-        "waypoints",
-        "ov.more_polyline",
-    ),
-    (
-        Action::Mark(Tool::Magnifier),
-        "zoom-in",
-        "ov.more_magnifier",
-    ),
-    (Action::Mark(Tool::Watermark), "stamp", "ov.more_watermark"),
-    (Action::Mark(Tool::Blur), "droplets", "ov.more_blur"),
-    (Action::Mark(Tool::Erase), "eraser", "ov.more_eraser"),
-    (Action::Mark(Tool::Ruler), "ruler", "ov.more_ruler"),
+    (Mark(Tool::Select), "mouse-pointer-2", "ov.more_select"),
+    (Mark(Tool::Spotlight), "focus", "ov.more_spotlight"),
+    (Mark(Tool::Polyline), "waypoints", "ov.more_polyline"),
+    (Mark(Tool::Magnifier), "zoom-in", "ov.more_magnifier"),
+    (Mark(Tool::Watermark), "stamp", "ov.more_watermark"),
+    (Mark(Tool::Blur), "droplets", "ov.more_blur"),
+    (Mark(Tool::Erase), "eraser", "ov.more_eraser"),
+    (Mark(Tool::Ruler), "ruler", "ov.more_ruler"),
 ];
 const VISION: &[(Action, &str, &str)] = &[
-    (
-        Action::Vision(Vision::Translate),
-        "languages",
-        "ov.ai_translate",
-    ),
-    (
-        Action::Vision(Vision::Document),
-        "file-text",
-        "ov.ai_document",
-    ),
-    (Action::Vision(Vision::Table), "table", "ov.ai_table"),
-    (Action::Vision(Vision::Formula), "sigma", "ov.ai_formula"),
+    (Analyze(Vision::Translate), "languages", "ov.ai_translate"),
+    (Analyze(Vision::Document), "file-text", "ov.ai_document"),
+    (Analyze(Vision::Table), "table", "ov.ai_table"),
+    (Analyze(Vision::Formula), "sigma", "ov.ai_formula"),
     (Action::Scan, "scan-barcode", "ov.ai_barcode"),
 ];
 pub(super) const BAR_WIDTH: f32 = 724.;
@@ -93,9 +70,7 @@ fn bar(p: Palette) -> Div {
         .occlude()
         .flex_shrink_0()
         .rounded(px(18.))
-        .bg(p.toolbar)
-        .border_1()
-        .border_color(p.toolbar_line)
+        .map(toolbar_frame(p))
         .shadow_lg()
         .gap(px(3.))
         .px(px(8.))
@@ -118,14 +93,9 @@ impl Overlay {
         ] {
             let active = self.editor.shape == shape;
             let fg = if active { p.toolbar_text } else { p.sub };
-            let label = t(cx, key);
+            let label = lang(cx).text(key);
             line = line.child(
-                row()
-                    .id(key)
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .tab_stop(true)
-                    .cursor_pointer()
+                button_row(key, label)
                     .h(px(24.))
                     .rounded_full()
                     .px(px(9.))
@@ -229,8 +199,10 @@ impl Overlay {
                 Action::Ai => self.ai_open,
                 _ => false,
             };
-            let label = t(cx, key);
+            let label = lang(cx).text(key);
             let done = a == Action::Copy;
+            let show_label = done || option_width.is_some();
+            let help = if done { "ov.copy_tip" } else { key };
             let fg = if done {
                 rgb(0xffffff)
             } else if active {
@@ -238,12 +210,7 @@ impl Overlay {
             } else {
                 p.text
             };
-            let item = row()
-                .id(key)
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .tab_stop(true)
-                .cursor_pointer()
+            let item = button_row(key, label)
                 .justify_center()
                 .flex_shrink_0()
                 .rounded(px(7.))
@@ -274,26 +241,10 @@ impl Overlay {
                     } else {
                         fg
                     },
-                    if done || option_width.is_some() {
-                        13.5
-                    } else {
-                        15.
-                    },
+                    if show_label { 13.5 } else { 15. },
                 ))
-                .when(done || option_width.is_some(), |d| {
-                    d.child(div().truncate().child(label))
-                })
-                .tooltip(move |w, cx| {
-                    gpui_component::tooltip::Tooltip::new(t(
-                        cx,
-                        if a == Action::Copy {
-                            "ov.copy_tip"
-                        } else {
-                            key
-                        },
-                    ))
-                    .build(w, cx)
-                })
+                .when(show_label, |d| d.child(div().truncate().child(label)))
+                .tooltip(tip(help))
                 .on_click(cx.listener(move |this, _, w, cx| this.action(a, w, cx)));
             line = line.child(item);
         }
@@ -329,7 +280,7 @@ impl Overlay {
                     .bg(rgb24([c[0], c[1], c[2]]))
                     .border_1()
                     .border_color(p.line)
-                    .aria_label(t(cx, "ov.color_swatch"))
+                    .aria_label(lang(cx).text("ov.color_swatch"))
                     .when(c == self.editor.ink, |el| {
                         el.border_2().border_color(p.accent)
                     })
@@ -340,26 +291,19 @@ impl Overlay {
             );
         }
         if matches!(self.editor.tool, Tool::Rect | Tool::Ellipse) {
+            let key = if self.editor.filled {
+                "ov.filled"
+            } else {
+                "ov.stroked"
+            };
             line = line.child(
-                button(
-                    "fill",
-                    t(
-                        cx,
-                        if self.editor.filled {
-                            "ov.filled"
-                        } else {
-                            "ov.stroked"
-                        },
-                    ),
-                    p,
-                    false,
-                )
-                .h(px(24.))
-                .aria_label(t(cx, "ov.fill_toggle"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.editor.filled = !this.editor.filled;
-                    cx.notify()
-                })),
+                button("fill", lang(cx).text(key), p, false)
+                    .h(px(24.))
+                    .aria_label(lang(cx).text("ov.fill_toggle"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.editor.filled = !this.editor.filled;
+                        cx.notify()
+                    })),
             );
         }
         line
@@ -488,36 +432,31 @@ impl Overlay {
             recognize(&source.pixels(), &stop)
                 .map(|words| pinpix::redact::regions(&words, &keywords))
         });
-        cx.spawn(async move |weak, cx| {
-            let result = job.await;
-            let _ = weak.update(cx, move |this, cx| {
-                this.mosaic = None;
-                if !cx.has_global::<Desktop>()
-                    || !state(cx).capture.matches(this.id)
-                    || !this.editor.selected
-                    || this.editor.region != region
-                    || this.editor.shape != shape
-                    || this.editor.contour != contour
-                {
-                    return;
+        on_entity(cx, job, move |this, result, cx| {
+            this.mosaic = None;
+            if !state(cx).capture.matches(this.id)
+                || !this.editor.selected
+                || this.editor.region != region
+                || this.editor.shape != shape
+                || this.editor.contour != contour
+            {
+                return;
+            }
+            let l = lang(cx);
+            let msg = match result {
+                Err(e) => format!(
+                    "{} {e}",
+                    l.pick("自动打码需要本地 OCR", "Auto mosaic needs local OCR")
+                ),
+                Ok(hits) if hits.is_empty() => l.t("toast.no_sensitive"),
+                Ok(hits) => {
+                    this.editor.append(hits.iter().map(|hit| hit.annotation()));
+                    l.format("toast.redacted_count", &[&hits.len()])
                 }
-                let l = lang(cx);
-                let msg = match result {
-                    Err(e) => format!(
-                        "{} {e}",
-                        l.pick("自动打码需要本地 OCR", "Auto mosaic needs local OCR")
-                    ),
-                    Ok(hits) if hits.is_empty() => l.t("toast.no_sensitive"),
-                    Ok(hits) => {
-                        this.editor.append(hits.iter().map(|hit| hit.annotation()));
-                        l.format("toast.redacted_count", &[&hits.len()])
-                    }
-                };
-                toast::show(cx, msg);
-                cx.notify();
-            });
-        })
-        .detach()
+            };
+            toast::show(cx, msg);
+            cx.notify();
+        });
     }
 }
 

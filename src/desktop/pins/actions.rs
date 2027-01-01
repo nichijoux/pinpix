@@ -32,25 +32,39 @@ pub(super) enum Action {
     Mark(Mark),
 }
 impl Pin {
+    pub(super) fn clipboard_png(&self) -> Option<history::Png> {
+        let Payload::Image { original, .. } = &self.card else {
+            return None;
+        };
+        original
+            .as_ref()
+            .or_else(|| self.encoding.as_ref()?.png.get())
+            .filter(|_| self.marks.is_empty())
+            .cloned()
+    }
     fn copy_all(&self, cx: &mut App) {
         match &self.card {
             Payload::Image { base, .. } => {
                 let source = pinpix::export::Source::new(base.clone(), &self.marks);
-                copy::render(cx, None, move || source.render(&Default::default()))
+                copy::snapshot(cx, self.clipboard_png(), move || {
+                    source.render(&Default::default())
+                })
             }
             Payload::Color(c) => copy_color(cx, &paint::color_forms(*c)[0]),
-            Payload::File(path) if !path.as_os_str().is_empty() => {
-                copy_with_message(cx, &path.to_string_lossy(), t(cx, "toast.copied"))
-            }
+            Payload::File(path) if !path.as_os_str().is_empty() => copy_with_message(
+                cx,
+                path.to_string_lossy().into_owned(),
+                t(cx, "toast.copied"),
+            ),
             Payload::File(_) => (),
-            Payload::Text(s) => copy_text(cx, s),
+            Payload::Text(s) => copy_text(cx, s.clone()),
         }
     }
     pub(super) fn action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         use Action::*;
         let image = self.card.image().is_some();
         match action {
-            Copy if !self.words.selected.is_empty() => copy_text(cx, &self.words.text()),
+            Copy if !self.words.selected.is_empty() => copy_text(cx, self.words.text()),
             Copy if matches!(self.card, Payload::Text(_))
                 && !self.small
                 && gpui_base::TextSelection::has_selection(w, cx) =>
@@ -60,7 +74,7 @@ impl Pin {
                         project_note_selection(w, cx);
                         let selected = gpui_base::TextSelection::selected_text(w, cx);
                         if !selected.is_empty() {
-                            copy_text(cx, &selected);
+                            copy_text(cx, selected);
                         }
                     }
                 });
@@ -177,8 +191,8 @@ impl Pin {
         use menu::Item;
         let handle = self.handle;
         let l = lang(cx);
-        let entry = |key: &str, icon, action, hint: &str| {
-            Item::new(l.t(key), icon, move |cx| dispatch(cx, handle, action)).hint(hint)
+        let entry = |key: &'static str, icon, action, hint: &'static str| {
+            Item::new(l.text(key), icon, move |cx| dispatch(cx, handle, action)).hint(hint)
         };
         let mut items = Vec::new();
         if self.card.image().is_some() {

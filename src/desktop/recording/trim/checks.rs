@@ -190,6 +190,17 @@ fn trim_seeks_cancel_failure_and_export_after_close() {
                     .is_some_and(|p| p.as_bytes(0).unwrap()[..4] == [41, 23, 7, 255])
         })
         .await;
+        // Native picker errors must remain distinguishable from a user cancellation.
+        cx.update(|cx| {
+            v.update(cx, |this, cx| {
+                let (tx, rx) = async_channel::bounded(1);
+                tx.try_send(Err(anyhow::anyhow!("picker unavailable")))
+                    .unwrap();
+                this.export(h, rx, cx);
+            })
+        });
+        probe::until(cx, |cx| !v.read(cx).busy).await;
+        cx.update(|cx| assert!(v.read(cx).message.contains("picker unavailable")));
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("sample.webp");
         cx.update(|cx| {

@@ -1,6 +1,48 @@
 use super::*;
 use crate::http::mock::{Server, reply};
+use sha2::{Digest, Sha256};
+use std::time::Instant;
 use tempfile::tempdir;
+
+#[test]
+fn repair_checks_existing_models_and_keeps_them_on_cancellation() {
+    let dir = tempdir().unwrap();
+    let body = "model".repeat(256);
+    let sha = format!("{:x}", Sha256::digest(&body));
+    let server = Server::new(move |_, _| reply(200, &body));
+    let url = server.url();
+    let model = Asset {
+        name: DET,
+        label: "test",
+        url: &url,
+        sha: &sha,
+    };
+    let path = dir.path().join(DET);
+    let data = "model".repeat(256);
+    fs::write(&path, &data).unwrap();
+    install_assets(dir.path(), &Cancel::default(), &[model], |_| {}).unwrap();
+    assert!(server.requests().is_empty());
+    let damaged = "wrong".repeat(256);
+    fs::write(&path, &damaged).unwrap();
+    let stop = Cancel::default();
+    let result = install_assets(dir.path(), &stop, &[model], |p| {
+        if p.downloaded > 0 {
+            stop.cancel();
+        }
+    });
+    assert_eq!(result.unwrap_err().to_string(), "cancelled");
+    assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
+    let mut last = 0.;
+    install_assets(dir.path(), &Cancel::default(), &[model], |p| {
+        assert!((last..=100.).contains(&p.percent));
+        last = p.percent;
+    })
+    .unwrap();
+    assert_eq!(last, 100.);
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(fs::read_to_string(path).unwrap(), data);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
 
 fn probe(
     cancel: Cancel,

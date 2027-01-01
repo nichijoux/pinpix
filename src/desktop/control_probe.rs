@@ -9,12 +9,6 @@ use windows::Win32::{
 };
 
 fn bounds(desk: usize, handle: usize, name: &str) -> windows::core::Result<Option<Rect>> {
-    struct Sta;
-    impl Drop for Sta {
-        fn drop(&mut self) {
-            unsafe { CoUninitialize() }
-        }
-    }
     unsafe {
         let desktop = HDESK(desk as _);
         SetThreadDesktop(desktop)?;
@@ -23,8 +17,7 @@ fn bounds(desk: usize, handle: usize, name: &str) -> windows::core::Result<Optio
         let thread = GetWindowThreadProcessId(window, Some(&mut pid));
         assert_eq!(pid, std::process::id());
         assert_eq!(GetThreadDesktop(thread)?, desktop);
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let _guard = Sta;
+        let _guard = pinpix::native::apartment(COINIT_MULTITHREADED)?;
         let automation: IUIAutomation2 =
             CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         automation.SetConnectionTimeout(1500)?;

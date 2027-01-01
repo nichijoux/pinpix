@@ -1,28 +1,44 @@
 use super::*;
 use pinpix::geometry::Rect;
 
-#[derive(Clone, Copy)]
-pub(super) struct Palette {
-    pub dark: bool,
-    pub bg: Rgba,
-    pub surface: Rgba,
-    pub elevated: Rgba,
-    pub subtle: Rgba,
-    pub divider: Rgba,
-    pub toolbar: Rgba,
-    pub toolbar_line: Rgba,
-    pub toolbar_hover: Rgba,
-    pub toolbar_active: Rgba,
-    pub toolbar_text: Rgba,
-    pub sidebar: Rgba,
-    pub text: Rgba,
-    pub sub: Rgba,
-    pub muted: Rgba,
-    pub accent: Rgba,
-    pub soft: Rgba,
-    pub hover: Rgba,
-    pub danger: Rgba,
-    pub line: Rgba,
+// Keep the two theme variants of each color together (light, dark RGBA).
+macro_rules! palette_colors {
+    ($($name:ident: $light:literal, $dark:literal,)+) => {
+        #[derive(Clone, Copy)]
+        pub(super) struct Palette {
+            pub dark: bool,
+            $(pub $name: Rgba,)+
+        }
+        impl Palette {
+            fn new(dark: bool) -> Self {
+                Self {
+                    dark,
+                    $($name: rgba(if dark { $dark } else { $light }),)+
+                }
+            }
+        }
+    };
+}
+palette_colors! {
+    bg: 0xf5f5f7ff, 0x121214ff,
+    surface: 0xffffffff, 0x1e1e22ff,
+    elevated: 0xffffffff, 0x28282dff,
+    subtle: 0xf0f0f3ff, 0x25252aff,
+    divider: 0x0000000c, 0xffffff0e,
+    toolbar: 0xfdfdfef5, 0x1e1e22f5,
+    toolbar_line: 0x00000014, 0xffffff1a,
+    toolbar_hover: 0x0000000e, 0xffffff16,
+    toolbar_active: 0x0071e321, 0x2997ff33,
+    toolbar_text: 0x0066ccff, 0x5eb2ffff,
+    sidebar: 0xefeff2ff, 0x17171aff,
+    text: 0x1d1d1fff, 0xf5f5f7ff,
+    sub: 0x58585eff, 0xa8a8b2ff,
+    muted: 0x8e8e96ff, 0x73737cff,
+    accent: 0x0071e3ff, 0x2997ffff,
+    soft: 0xe3effcff, 0x202f42ff,
+    hover: 0xe6e6eaff, 0x343439ff,
+    danger: 0xe0484dff, 0xf26368ff,
+    line: 0xe4e4e8ff, 0x373739ff,
 }
 pub(super) fn palette(cx: &App) -> Palette {
     let s = state(cx);
@@ -54,29 +70,7 @@ fn palette_for(mode: &str, appearance: WindowAppearance) -> Palette {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         ),
     };
-    let color = |a, b| rgb(if dark { b } else { a });
-    Palette {
-        dark,
-        bg: color(0xf5f5f7, 0x121214),
-        surface: color(0xffffff, 0x1e1e22),
-        elevated: color(0xffffff, 0x28282d),
-        subtle: color(0xf0f0f3, 0x25252a),
-        divider: rgba(if dark { 0xffffff0e } else { 0x0000000c }),
-        toolbar: rgba(if dark { 0x1e1e22f5 } else { 0xfdfdfef5 }),
-        toolbar_line: rgba(if dark { 0xffffff1a } else { 0x00000014 }),
-        toolbar_hover: rgba(if dark { 0xffffff16 } else { 0x0000000e }),
-        toolbar_active: rgba(if dark { 0x2997ff33 } else { 0x0071e321 }),
-        toolbar_text: color(0x0066cc, 0x5eb2ff),
-        sidebar: color(0xefeff2, 0x17171a),
-        text: color(0x1d1d1f, 0xf5f5f7),
-        sub: color(0x58585e, 0xa8a8b2),
-        muted: color(0x8e8e96, 0x73737c),
-        accent: color(0x0071e3, 0x2997ff),
-        soft: color(0xe3effc, 0x202f42),
-        hover: color(0xe6e6ea, 0x343439),
-        danger: color(0xe0484d, 0xf26368),
-        line: color(0xe4e4e8, 0x373739),
-    }
+    Palette::new(dark)
 }
 pub(super) fn apply_theme(cx: &mut App) {
     use gpui_component::{Theme, ThemeMode};
@@ -103,11 +97,43 @@ pub(super) fn render_image(mut pixels: RgbaImage) -> Arc<RenderImage> {
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
 }
+pub(super) fn replace_texture(
+    slot: &mut Option<Arc<RenderImage>>,
+    next: Option<Arc<RenderImage>>,
+    cx: &mut App,
+) {
+    if let Some(old) = std::mem::replace(slot, next) {
+        cx.drop_image(old, None)
+    }
+}
 pub(super) fn row() -> Div {
     div().flex().flex_row().items_center()
 }
 pub(super) fn col() -> Div {
     div().flex().flex_col()
+}
+pub(super) fn expanding_column() -> Div {
+    col().flex_1().min_w_0()
+}
+pub(super) fn caption(size: f32, color: Rgba) -> Div {
+    div().text_size(px(size)).text_color(color)
+}
+pub(super) fn mono(size: f32, color: Rgba) -> Div {
+    caption(size, color).font_family("Cascadia Mono")
+}
+pub(super) fn tip(key: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |w, cx| gpui_component::tooltip::Tooltip::new(lang(cx).text(key)).build(w, cx)
+}
+pub(super) fn toolbar_frame<E: Styled>(p: Palette) -> impl FnOnce(E) -> E {
+    move |el| el.bg(p.toolbar).border_1().border_color(p.toolbar_line)
+}
+pub(super) fn tool_surface(p: Palette) -> Div {
+    col()
+        .size_full()
+        .p(px(20.))
+        .gap(px(14.))
+        .bg(p.bg)
+        .text_color(p.text)
 }
 pub(super) fn icon_path(name: &str) -> SharedString {
     // Names are the fixed actions declared by the desktop views. The icon
@@ -120,17 +146,17 @@ pub(super) fn icon_path(name: &str) -> SharedString {
         if let Some(path) = paths.get(name) {
             return path.clone();
         }
-        if super::icons::art(name).is_some() {
-            let path = SharedString::from(format!("pinpix/{name}"));
-            paths.insert(name.to_owned(), path.clone());
-            return path;
-        }
-        let path = format!("icons/{name}.svg");
-        #[cfg(all(test, feature = "render-test"))]
-        assert!(
-            gpui_kit_assets::AllAssets::get(&path).is_some(),
-            "missing action icon {path}"
-        );
+        let path = if super::icons::art(name).is_some() {
+            format!("pinpix/{name}")
+        } else {
+            let path = format!("icons/{name}.svg");
+            #[cfg(all(test, feature = "render-test"))]
+            assert!(
+                gpui_kit_assets::AllAssets::get(&path).is_some(),
+                "missing action icon {path}"
+            );
+            path
+        };
         let path = SharedString::from(path);
         paths.insert(name.to_owned(), path.clone());
         path
@@ -176,28 +202,40 @@ pub(super) fn well(p: Palette, name: &str, n: f32, active: bool) -> Div {
             if n < 36. { 14. } else { 16. },
         ))
 }
-pub(super) fn tool_heading(name: &str, title: String, p: Palette) -> Div {
-    row()
+pub(super) fn tool_header(name: &str, title: &'static str, p: Palette) -> Div {
+    let heading = row()
         .gap(px(9.))
         .child(well(p, name, 28., false))
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(15.))
-        .child(title)
+        .child(title);
+    row().justify_between().child(heading)
+}
+
+pub(super) fn fitted(image: Arc<RenderImage>) -> Img {
+    img(image).size_full().object_fit(ObjectFit::Contain)
+}
+pub(super) use gpui_component::input::TextareaState;
+pub(super) fn text_area(
+    field: &Entity<TextareaState>,
+    label: &'static str,
+) -> gpui_component::input::Textarea {
+    gpui_component::input::Textarea::new(field)
+        .aria_label(label)
+        .h(relative(1.))
+        .w_full()
 }
 pub(super) fn tool_badge(text: String, p: Palette) -> Div {
-    div()
+    mono(10.5, p.text)
         .min_w_0()
         .truncate()
-        .font_family("Cascadia Mono")
-        .text_size(px(10.5))
-        .text_color(p.text)
         .bg(p.subtle)
         .px(px(10.))
         .py(px(5.))
         .rounded_full()
         .child(text)
 }
-pub(super) fn preview_stage(p: Palette) -> Div {
+pub(super) fn preview_stage(p: Palette, texture: Option<Arc<RenderImage>>) -> Div {
     div()
         .relative()
         .flex_1()
@@ -206,6 +244,7 @@ pub(super) fn preview_stage(p: Palette) -> Div {
         .overflow_hidden()
         .rounded(px(18.))
         .bg(p.surface)
+        .when_some(texture, |el, image| el.child(fitted(image).absolute()))
 }
 pub(super) fn keycaps(shortcut: &str, p: Palette, bg: Rgba) -> Div {
     row().gap(px(4.)).flex_shrink_0().children(
@@ -227,6 +266,18 @@ pub(super) fn keycaps(shortcut: &str, p: Palette, bg: Rgba) -> Div {
             }),
     )
 }
+pub(super) fn button_row(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    row()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.into())
+        .tab_stop(true)
+        .cursor_pointer()
+}
+
 pub(super) fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -234,12 +285,7 @@ pub(super) fn button(
     primary: bool,
 ) -> Stateful<Div> {
     let label = label.into();
-    row()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .tab_stop(true)
-        .cursor_pointer()
+    button_row(id, label.clone())
         .justify_center()
         .px(px(13.))
         .h(px(32.))
@@ -259,7 +305,7 @@ pub(super) fn button(
 pub(super) fn labeled_button(
     id: impl Into<ElementId>,
     name: &str,
-    label: String,
+    label: impl Into<SharedString>,
     p: Palette,
     primary: bool,
 ) -> Stateful<Div> {
@@ -276,12 +322,7 @@ pub(super) fn icon_button(
     p: Palette,
     selected: bool,
 ) -> Stateful<Div> {
-    row()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.into())
-        .tab_stop(true)
-        .cursor_pointer()
+    button_row(id, label)
         .justify_center()
         .rounded(px(8.))
         .size(px(30.))
@@ -338,41 +379,45 @@ pub(super) fn dialog(
     let Some(result) = choose_file(w, cx, request) else {
         return;
     };
-    cx.spawn(async move |cx| {
-        let Ok(value) = result.recv().await else {
-            return;
-        };
-        cx.update(move |cx| {
-            if !cx.has_global::<Desktop>() {
-                return;
-            }
-            match value {
-                Ok(Some(path)) => on_accept(path, cx),
-                Ok(None) => (),
-                Err(e) => toast::show(cx, e.to_string()),
-            }
-        })
-    })
-    .detach()
+    on_ready(
+        cx,
+        async move { result.recv().await },
+        move |cx, event| match event {
+            Ok(Ok(Some(path))) => on_accept(path, cx),
+            Ok(Err(e)) => toast::show(cx, e.to_string()),
+            _ => (),
+        },
+    )
 }
-pub(super) fn segment(
+pub(super) fn progress_bar(p: Palette, percent: f64, height: f32) -> Div {
+    div()
+        .h(px(height))
+        .w_full()
+        .bg(p.line)
+        .rounded_full()
+        .child(
+            div()
+                .h_full()
+                .w(relative((percent / 100.).clamp(0., 1.) as f32))
+                .rounded_full()
+                .bg(p.accent),
+        )
+}
+
+pub(super) fn segment<V: 'static>(
     id: &'static str,
-    values: Vec<String>,
+    values: impl IntoIterator<Item = impl Into<SharedString>>,
     active: usize,
-    p: Palette,
-    change: impl Fn(usize, &mut App) + 'static,
+    cx: &Context<V>,
+    change: impl Fn(&mut V, usize, &mut Context<V>) + Clone + 'static,
 ) -> Div {
-    let change = std::rc::Rc::new(change);
+    let p = palette(cx);
     let mut group = row().p(px(3.)).rounded_full().bg(p.subtle);
     for (i, value) in values.into_iter().enumerate() {
+        let value: SharedString = value.into();
         let action = change.clone();
         group = group.child(
-            row()
-                .id((id, i))
-                .role(Role::Button)
-                .aria_label(value.clone())
-                .cursor_pointer()
-                .tab_stop(true)
+            button_row((id, i), value.clone())
                 .h(px(26.))
                 .px(px(11.))
                 .rounded_full()
@@ -387,14 +432,14 @@ pub(super) fn segment(
                         .font_weight(FontWeight::SEMIBOLD)
                 })
                 .child(value)
-                .on_click(move |_, _, cx| action(i, cx)),
+                .on_click(cx.listener(move |this, _, _, cx| action(this, i, cx))),
         )
     }
     group
 }
 pub(super) fn toggle(
     id: &'static str,
-    label: String,
+    label: impl Into<SharedString>,
     on: bool,
     p: Palette,
     change: impl Fn(bool, &mut App) + 'static,
@@ -402,7 +447,7 @@ pub(super) fn toggle(
     row()
         .id(id)
         .role(Role::Switch)
-        .aria_label(label)
+        .aria_label(label.into())
         .tab_stop(true)
         .cursor_pointer()
         .h(px(22.))
@@ -426,9 +471,8 @@ pub(super) fn stepper(
     id: &'static str,
     shown: String,
     p: Palette,
-    change: impl Fn(i32, &mut App) + 'static,
+    change: impl Fn(i32, &mut App) + Clone + 'static,
 ) -> Div {
-    let change = std::rc::Rc::new(change);
     let down = change.clone();
     row()
         .gap(px(6.))
@@ -453,31 +497,56 @@ pub(super) fn stepper(
         )
 }
 
-pub(super) fn tool_options(
-    cx: &App,
-    title: impl Into<SharedString>,
-    w: f32,
-    h: f32,
-    min_w: f32,
-    min_h: f32,
-) -> WindowOptions {
+pub(super) use gpui_component::slider::{Slider, SliderState};
+pub(super) fn slider<V: 'static>(
+    w: &mut Window,
+    cx: &mut Context<V>,
+    min: f32,
+    max: f32,
+    value: f32,
+    change: impl Fn(&mut V, f32, &mut Window, &mut Context<V>) + 'static,
+) -> Entity<SliderState> {
+    use gpui_component::slider::SliderEvent;
+    let slider = cx.new(|_| {
+        SliderState::new()
+            .min(min)
+            .max(max)
+            .step(1.)
+            .default_value(value)
+    });
+    cx.subscribe_in(&slider, w, move |this, _, e: &SliderEvent, w, cx| {
+        if let SliderEvent::Change(pos) = e {
+            change(this, pos.start().round(), w, cx);
+        }
+    })
+    .detach();
+    slider
+}
+
+pub(super) fn open_tool<V: Render + 'static>(
+    title: impl std::fmt::Display,
+    [w, h, min_w, min_h]: [f32; 4],
+    cx: &mut App,
+    view: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
+) {
     let area = Bounds::centered(None, size(px(w), px(h)), cx);
-    WindowOptions {
+    let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(area)),
         window_min_size: Some(size(px(min_w), px(min_h))),
         titlebar: Some(TitlebarOptions {
-            title: Some(title.into()),
+            title: Some(format!("PinPix · {title}").into()),
             ..Default::default()
         }),
         app_id: Some(pinpix::ID.into()),
         ..Default::default()
-    }
+    };
+    open(options, cx, move |w, cx| {
+        let view = cx.new(|cx| view(w, cx));
+        cx.new(|cx| gpui_component::Root::new(view, w, cx))
+    });
 }
 pub(super) fn save_dialog(cx: &App, ext: &str) -> pinpix::native::dialog::Dialog {
     let dir = state(cx).settings.save_dir.clone();
-    if state(cx).system_integration && !dir.as_os_str().is_empty() {
-        let _ = std::fs::create_dir_all(&dir);
-    }
     let name = format!(
         "PinPix_{}.{ext}",
         chrono::Local::now().format("%Y%m%d_%H%M%S")
@@ -490,29 +559,20 @@ pub(super) fn save_bytes(
     data: Arc<[u8]>,
     close_after: Option<AnyWindowHandle>,
 ) {
-    let task = background(cx, None, async move {
-        let result = pinpix::storage::save(&path, &data);
-        (path, data.len(), result)
-    });
-    cx.spawn(async move |cx| {
-        let (path, n, result) = task.await;
-        cx.update(move |cx| {
-            if !cx.has_global::<Desktop>() {
-                return;
+    run_background(
+        cx,
+        move || pinpix::storage::save(&path, &data).map(|_| (path, data.len())),
+        move |cx, result| match result {
+            Ok((path, n)) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let label =
+                    lang(cx).format("toast.saved_file", &[&name, &pinpix::export::size_text(n)]);
+                toast::saved(cx, label, path);
+                close(close_after, cx)
             }
-            match result {
-                Ok(()) => {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    let label = lang(cx)
-                        .format("toast.saved_file", &[&name, &pinpix::export::size_text(n)]);
-                    toast::saved(cx, label, path);
-                    close(close_after, cx)
-                }
-                Err(e) => toast::show(cx, lang(cx).format("toast.save_failed", &[&e])),
-            }
-        })
-    })
-    .detach()
+            Err(e) => toast::show(cx, lang(cx).format("toast.save_failed", &[&e])),
+        },
+    )
 }
 
 /// A new page or submenu replaces mouse targets. GPUI refreshes its dispatch

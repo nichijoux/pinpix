@@ -14,6 +14,7 @@ fn band(
     ys: Span,
     delta: (i32, i32),
     step: (usize, usize),
+    limit: f64,
 ) -> f64 {
     let (dx, dy) = delta;
     let (x, y) = (dx.unsigned_abs() as usize, dy.unsigned_abs() as usize);
@@ -30,6 +31,8 @@ fn band(
         ys.start + dy.max(0) as usize,
         ys.start + (-dy).max(0) as usize,
     );
+    let samples = (3 * cols.div_ceil(step.0) * rows.div_ceil(step.1)) as f64;
+    let cutoff = (limit * samples).ceil() as u64;
     let mut sum = 0u64;
     for j in (0..rows).step_by(step.1) {
         let p = &a.row(ay + j)[ax * 4..(ax + cols) * 4];
@@ -37,8 +40,11 @@ fn band(
         for i in (0..cols * 4).step_by(step.0 * 4) {
             sum += distance(&p[i..], &q[i..]) as u64;
         }
+        if sum > cutoff {
+            return 999.;
+        }
     }
-    sum as f64 / (3 * cols.div_ceil(step.0) * rows.div_ceil(step.1)) as f64
+    sum as f64 / samples
 }
 fn sticky(a: View<'_>, b: View<'_>, xs: Span, reverse: bool) -> usize {
     let mut n = 0;
@@ -113,13 +119,14 @@ impl Rows {
         }
         let mut body = fixed.0..h - fixed.1;
         if body.len() < 32 {
+            *fixed = (0, 0);
             body = 0..h
         }
         let max = (body.len() as f64 * 0.82) as i32;
         if max < 8 || xs.len() < 4 {
             return (0, 999., body);
         }
-        if band(prev, cur, xs.clone(), body.clone(), (0, 0), (6, 4)) < 1.2 {
+        if band(prev, cur, xs.clone(), body.clone(), (0, 0), (6, 4), 1.2) < 1.2 {
             return (0, 0., body);
         }
         // Width is fixed by Stitcher; sticky header/footer detection can
@@ -130,14 +137,29 @@ impl Rows {
         }
         signatures(&mut self.b, cur, xs.clone(), body.clone());
 
+        // Exact scrolling is common. The first zero signature score also
+        // wins the tie break if the pixel comparison verifies it.
+        let candidates =
+            (-max / 2..=max).filter(|&dy| dy != 0 && body.len() - dy.unsigned_abs() as usize >= 24);
+        let score = |dy, limit| band(prev, cur, xs.clone(), body.clone(), (0, dy), (4, 2), limit);
+        if let Some(dy) = candidates.clone().find(|&dy| {
+            let n = body.len() - dy.unsigned_abs() as usize;
+            let (a, b) = if dy > 0 {
+                (&self.a, &self.b)
+            } else {
+                (&self.b, &self.a)
+            };
+            a[a.len() - n..] == b[..n]
+        }) && score(dy, 0.) == 0.
+        {
+            return (dy, 0., body);
+        }
+
         // Preserve the first four smallest mean distances. No later rows can
         // rescue a candidate once its partial sum exceeds the fourth score.
         let mut best = [(0, f64::MAX); 4];
-        for dy in -max / 2..=max {
+        for dy in candidates {
             let overlap = body.len() - dy.unsigned_abs() as usize;
-            if dy == 0 || overlap < 24 {
-                continue;
-            }
             let p = &self.a[dy.max(0) as usize..];
             let q = &self.b[(-dy).max(0) as usize..];
             let bytes = (overlap * 12) as f64;
@@ -165,7 +187,7 @@ impl Rows {
         let mut shift = (0, f64::MAX);
         for (dy, _) in best {
             if dy != 0 {
-                let score = band(prev, cur, xs.clone(), body.clone(), (0, dy), (4, 2));
+                let score = score(dy, shift.1);
                 if score < shift.1 {
                     shift = (dy, score)
                 }
@@ -183,17 +205,24 @@ pub(super) fn horizontal(prev: View<'_>, cur: View<'_>) -> (i32, f64) {
     }
     let y0 = 8.min(h / 8);
     let ys = y0..h.min((y0 + 8).max(h.saturating_sub(20)));
+    // Probe for a perfect match in the same order as the coarse search.
+    // On the first non-matching scanline the candidate can be discarded.
+    let coarse = (-max / 2..=max).step_by(4).filter(|&dx| dx != 0);
+    let score = |dx, step, limit| band(prev, cur, 0..w, ys.clone(), (dx, 0), (step, step), limit);
+    if let Some(dx) = coarse.clone().find(|&dx| score(dx, 6, 0.) == 0.) {
+        return (dx, 0.);
+    }
     let mut best = (0, f64::MAX);
     let sample = |dx: i32, step: usize, best: &mut (i32, f64)| {
         if dx == 0 {
             return;
         }
-        let score = band(prev, cur, 0..w, ys.clone(), (dx, 0), (step, step));
+        let score = score(dx, step, best.1);
         if score < best.1 {
             *best = (dx, score)
         }
     };
-    for dx in (-max / 2..=max).step_by(4) {
+    for dx in coarse {
         sample(dx, 6, &mut best)
     }
     for dx in (-max / 2).max(best.0 - 5)..=max.min(best.0 + 5) {

@@ -47,49 +47,70 @@ impl Layout {
     }
 }
 
-#[derive(Default, Clone)]
-pub(super) struct Group(Rc<RefCell<Vec<AnyWindowHandle>>>);
+#[derive(Clone)]
+pub(super) struct Group {
+    windows: Rc<RefCell<Vec<AnyWindowHandle>>>,
+    cancel: fn(&mut App),
+}
 impl Group {
-    pub fn contains(&self, id: WindowId) -> bool {
-        self.0.borrow().iter().any(|h| h.window_id() == id)
+    pub fn new(cancel: fn(&mut App)) -> Self {
+        Self {
+            windows: Default::default(),
+            cancel,
+        }
+    }
+    pub fn on_close(&self, id: WindowId) -> Option<fn(&mut App)> {
+        self.windows
+            .borrow()
+            .iter()
+            .any(|h| h.window_id() == id)
+            .then_some(self.cancel)
     }
     pub fn refresh<V: Render + 'static>(&self, cx: &mut App) {
-        let window = self.0.borrow().iter().find_map(|h| h.downcast::<V>());
+        let window = self.windows.borrow().iter().find_map(|h| h.downcast::<V>());
         if let Some(handle) = window {
             let _ = handle.update(cx, |_, w, _| w.refresh());
         }
     }
     pub fn close(self, cx: &mut App) {
-        let windows = std::mem::take(&mut *self.0.borrow_mut());
-        cx.defer(move |cx| {
-            for h in windows {
-                close(Some(h), cx)
-            }
-        });
+        close_windows(cx, std::mem::take(&mut *self.windows.borrow_mut()));
     }
-    pub fn add<V: Render + 'static>(
+    pub fn frame(&self, cx: &mut App, layout: Layout, record: bool) {
+        let title = if record {
+            "PinPix Record Frame"
+        } else {
+            "PinPix Scroll Frame"
+        };
+        self.open(cx, layout.px(layout.frame), title, true, Border(record));
+    }
+    pub fn open(
         &self,
         cx: &mut App,
         area: Rect,
         title: &'static str,
         through: bool,
-        view: V,
-        failed: fn(&mut App),
+        view: impl Render + 'static,
     ) {
-        let live = Rc::downgrade(&self.0);
+        let live = Rc::downgrade(&self.windows);
         let owner = live.clone();
-        let task = cx.open_window(popup_opts(area, false, true), move |w, cx| {
+        let cancel = self.cancel;
+        let failed = move |cx: &mut App| {
+            if live.upgrade().is_some() {
+                cancel(cx)
+            }
+        };
+        open_or_else(popup_opts(area, false, true), cx, failed, move |w, cx| {
             if let Some(g) = owner.upgrade() {
                 let h = win::hwnd(w);
                 w.set_window_title(title);
                 g.borrow_mut().push(w.window_handle());
-                let result = if through {
-                    win::opacity(h, 255, true)
-                } else {
-                    Ok(())
-                }
-                .and_then(|_| win::popup(h, area, false, true));
-                if let Err(e) = result {
+                let place = || -> anyhow::Result<()> {
+                    if through {
+                        win::opacity(h, 255, true)?;
+                    }
+                    win::popup(h, area, false, true)
+                };
+                if let Err(e) = place() {
                     log::error!("cannot place capture controls: {e}");
                     w.remove_window();
                 }
@@ -98,21 +119,10 @@ impl Group {
             }
             cx.new(|_| view)
         });
-        cx.spawn(async move |cx| {
-            if let Err(e) = task.await {
-                log::error!("capture window: {e}");
-                cx.update(|cx| {
-                    if cx.has_global::<Desktop>() && live.upgrade().is_some() {
-                        failed(cx)
-                    }
-                });
-            }
-        })
-        .detach()
     }
     #[cfg(test)]
     pub fn handles(&self) -> Vec<AnyWindowHandle> {
-        self.0.borrow().clone()
+        self.windows.borrow().clone()
     }
 }
 pub(super) struct Border(pub bool);
@@ -133,9 +143,7 @@ pub(super) fn bar(p: Palette) -> Div {
         .px(px(8.))
         .gap(px(3.))
         .rounded(px(16.))
-        .bg(p.toolbar)
-        .border_1()
-        .border_color(p.toolbar_line)
+        .map(toolbar_frame(p))
         .text_color(p.text)
         .text_size(px(12.))
 }

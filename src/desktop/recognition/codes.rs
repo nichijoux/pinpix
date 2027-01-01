@@ -11,20 +11,14 @@ pub(in crate::desktop) fn generator(cx: &mut App) {
 }
 pub(in crate::desktop) fn scan(cx: &mut App, pixels: Arc<RgbaImage>) {
     toast::show(cx, t(cx, "barcode.scanning"));
-    let job = background(cx, None, async move { barcode::decode(&pixels) });
-    cx.spawn(async move |cx| {
-        let result = job.await;
-        cx.update(|cx| {
-            if !cx.has_global::<Desktop>() {
-                return;
-            }
-            match result {
-                Ok(code) => show(cx, Some(code)),
-                Err(_) => toast::show(cx, t(cx, "barcode.not_found")),
-            }
-        })
-    })
-    .detach()
+    run_background(
+        cx,
+        move || barcode::decode(&pixels),
+        |cx, result| match result {
+            Ok(code) => show(cx, Some(code)),
+            Err(_) => toast::show(cx, t(cx, "barcode.not_found")),
+        },
+    )
 }
 struct Codes {
     generated: bool,
@@ -34,16 +28,11 @@ struct Codes {
     qr: Option<(Arc<RgbaImage>, Arc<RenderImage>)>,
 }
 fn show(cx: &mut App, code: Option<Code>) {
-    let options = tool_options(
+    open_tool(
+        lang(cx).text("barcode.win_title"),
+        [460., 420., 420., 380.],
         cx,
-        format!("PinPix · {}", t(cx, "barcode.win_title")),
-        460.,
-        420.,
-        420.,
-        380.,
-    );
-    open(options, cx, move |w, cx| {
-        let view = cx.new(|cx: &mut Context<Codes>| {
+        move |w, cx: &mut Context<Codes>| {
             let (format, text) = code.map(|c| (c.format, c.text)).unwrap_or_default();
             let generated = text.is_empty();
             let mut last = if generated {
@@ -59,20 +48,15 @@ fn show(cx: &mut App, code: Option<Code>) {
             });
             cx.observe(&decoded, |_, _, cx| cx.notify()).detach();
             cx.observe(&source, move |this, input, cx| {
-                let content = input.read(cx).value();
-                if last == content.as_ref() {
+                let content = input.read(cx).text();
+                if content == &last {
                     return;
                 }
-                last = content.to_string();
+                last = content.into();
                 this.regenerate(cx)
             })
             .detach();
-            cx.on_release(|this, cx| {
-                if let Some((_, texture)) = this.qr.take() {
-                    cx.drop_image(texture, None)
-                }
-            })
-            .detach();
+            cx.on_release(|this, cx| this.clear(cx)).detach();
             let mut codes = Codes {
                 generated,
                 format,
@@ -80,22 +64,27 @@ fn show(cx: &mut App, code: Option<Code>) {
                 source,
                 qr: None,
             };
-            codes.regenerate(cx);
+            if generated {
+                codes.regenerate(cx);
+            }
             codes
-        });
-        cx.new(|cx| Root::new(view, w, cx))
-    })
+        },
+    )
 }
 impl Codes {
-    fn regenerate(&mut self, cx: &mut Context<Self>) {
-        let content = self.source.read(cx).value();
-        if let Ok(code) = barcode::qr(&content, 220) {
-            let texture = render_image(code.clone());
-            if let Some((_, old)) = self.qr.replace((Arc::new(code), texture)) {
-                cx.drop_image(old, None)
-            }
-            cx.notify();
+    fn clear(&mut self, cx: &mut App) {
+        if let Some((_, texture)) = self.qr.take() {
+            cx.drop_image(texture, None)
         }
+    }
+    fn regenerate(&mut self, cx: &mut Context<Self>) {
+        self.clear(cx);
+        let text = std::borrow::Cow::<str>::from(self.source.read(cx).text());
+        self.qr = barcode::qr(&text, 220).ok().map(|code| {
+            let texture = render_borrowed(&code);
+            (Arc::new(code), texture)
+        });
+        cx.notify();
     }
     fn use_image(&self, pin: bool, cx: &mut App) {
         if let Some((base, _)) = &self.qr {
@@ -120,39 +109,32 @@ impl Codes {
 impl Render for Codes {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let weak = cx.weak_entity();
+        let l = lang(cx);
         let options = segment(
             "barcode-tab",
-            vec![t(cx, "barcode.results"), t(cx, "barcode.generate")],
+            [l.text("barcode.results"), l.text("barcode.generate")],
             usize::from(self.generated),
-            p,
-            move |i, cx| {
-                let _ = weak.update(cx, |v, cx| {
-                    v.generated = i == 1;
-                    cx.notify()
-                });
+            cx,
+            |this, i, cx| {
+                this.generated = i == 1;
+                if this.generated && this.qr.is_none() {
+                    this.regenerate(cx);
+                }
+                cx.notify()
             },
         );
-        let view = surface(p).child(
-            row()
-                .justify_between()
-                .child(tool_heading("qr-code", t(cx, "barcode.heading"), p))
-                .child(options),
-        );
+        let view =
+            surface(p).child(tool_header("qr-code", l.text("barcode.heading"), p).child(options));
         if !self.generated {
             return view
                 .when(!self.format.is_empty(), |el| {
-                    el.child(
-                        row().child(badge(lang(cx).format("barcode.format", &[&self.format]), p)),
-                    )
+                    el.child(row().child(badge(l.format("barcode.format", &[&self.format]), p)))
                 })
                 .child(
-                    div().flex_1().min_h_0().child(
-                        Textarea::new(&self.decoded)
-                            .aria_label(t(cx, "barcode.results"))
-                            .h(relative(1.))
-                            .w_full(),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(text_area(&self.decoded, l.text("barcode.results"))),
                 )
                 .child(row().justify_end().child(actions(
                     &self.decoded,
@@ -161,10 +143,19 @@ impl Render for Codes {
                     cx,
                 )));
         }
+        let action = |id: &'static str, label: &'static str, pin: bool| {
+            labeled_button(id, id, l.text(label), p, !pin)
+                .when(self.qr.is_none(), |el| {
+                    el.opacity(0.45).cursor_default().tab_stop(false)
+                })
+                .when(self.qr.is_some(), |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| this.use_image(pin, cx)))
+                })
+        };
         view.child(
             Input::new(&self.source)
                 .id("qr-input")
-                .aria_label(t(cx, "barcode.qrcode")),
+                .aria_label(l.text("barcode.qrcode")),
         )
         .child(
             row().justify_center().flex_1().min_h_0().child(
@@ -175,12 +166,24 @@ impl Render for Codes {
                     .bg(rgb(0xffffff))
                     .rounded(px(14.))
                     .p(px(8.))
+                    .when(self.qr.is_none(), |el| {
+                        let msg = if self.source.read(cx).text().len() == 0 {
+                            l.pick("请输入二维码内容", "Enter text to generate a QR code")
+                        } else {
+                            l.pick(
+                                "无法生成二维码，请缩短内容",
+                                "Cannot generate a QR code. Try shorter text.",
+                            )
+                        };
+                        el.flex()
+                            .items_center()
+                            .justify_center()
+                            .text_center()
+                            .text_color(rgb(0x535860))
+                            .child(msg)
+                    })
                     .when_some(self.qr.as_ref(), |el, (_, texture)| {
-                        el.child(
-                            img(texture.clone())
-                                .size_full()
-                                .object_fit(ObjectFit::Contain),
-                        )
+                        el.child(fitted(texture.clone()))
                     }),
             ),
         )
@@ -188,14 +191,8 @@ impl Render for Codes {
             row()
                 .justify_center()
                 .gap(px(8.))
-                .child(
-                    labeled_button("pin", "pin", t(cx, "barcode.pin_image"), p, false)
-                        .on_click(cx.listener(|this, _, _, cx| this.use_image(true, cx))),
-                )
-                .child(
-                    labeled_button("copy", "copy", t(cx, "barcode.copy_qrcode"), p, true)
-                        .on_click(cx.listener(|this, _, _, cx| this.use_image(false, cx))),
-                ),
+                .child(action("pin", "barcode.pin_image", true))
+                .child(action("copy", "barcode.copy_qrcode", false)),
         )
     }
 }
@@ -204,6 +201,48 @@ impl Render for Codes {
 mod checks {
     use super::*;
     use std::prelude::v1::test;
+    #[test]
+    fn rejected_input_never_publishes_the_previous_qr() {
+        probe::run(async |cx| {
+            cx.update(generator);
+            probe::until(cx, |cx| !cx.windows().is_empty()).await;
+            let (h, v) = cx.update(|cx| {
+                let h = cx.windows()[0];
+                (h, probe::root::<Codes>(h, cx))
+            });
+            for invalid in [String::new(), "汉".repeat(4096)] {
+                for value in [invalid, "new content".to_owned()] {
+                    let valid = value == "new content";
+                    cx.update(|cx| {
+                        h.update(cx, |_, w, cx| {
+                            let source = v.read(cx).source.clone();
+                            source.update(cx, |input, cx| input.set_value(value, w, cx));
+                        })
+                        .unwrap();
+                    });
+                    probe::tick(cx).await;
+                    cx.update(|cx| {
+                        let codes = v.read(cx);
+                        if valid {
+                            assert_eq!(
+                                barcode::decode(&codes.qr.as_ref().unwrap().0).unwrap().text,
+                                "new content"
+                            );
+                        } else {
+                            assert!(codes.qr.is_none());
+                            v.update(cx, |codes, cx| {
+                                codes.use_image(true, cx);
+                                codes.use_image(false, cx);
+                            });
+                            assert!(state(cx).clipboard_tail.is_none());
+                            assert_eq!(state(cx).pins.stats(), (0, 0));
+                        }
+                    });
+                }
+            }
+            cx.update(|cx| close(Some(h), cx));
+        });
+    }
     #[test]
     fn regenerate_and_copy() {
         probe::run(async |cx| {

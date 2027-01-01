@@ -1,8 +1,6 @@
 use super::*;
+use crate::resources::Snapshot;
 use std::time::Instant;
-#[path = "../../../tests/support/resources.rs"]
-mod resources;
-use resources::Snapshot;
 
 pub(super) fn inspect(writer: &IMFSinkWriter, stream: u32) {
     let mut stats = MF_SINK_WRITER_STATISTICS {

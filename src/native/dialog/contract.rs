@@ -6,12 +6,6 @@ use windows::{
     core::Interface,
 };
 
-struct Sta;
-impl Drop for Sta {
-    fn drop(&mut self) {
-        unsafe { CoUninitialize() }
-    }
-}
 #[test]
 fn windows_picker_classes_flags_and_unicode_name_before_show() {
     std::thread::spawn(|| unsafe {
@@ -36,11 +30,12 @@ fn windows_picker_classes_flags_and_unicode_name_before_show() {
             let folder = dir.path().join("本地 目录");
             std::fs::create_dir(&folder).unwrap();
             let original = std::env::current_dir().unwrap();
-            CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
-                .ok()
-                .unwrap();
-            let apartment = Sta;
+            let apartment =
+                crate::native::apartment(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+                    .unwrap();
+            let save_dir = dir.path().join("新建").join("导出");
             let mut selected = vec![
+                Dialog::save("保存".into(), save_dir.clone(), "截图.png".into(), "png"),
                 Dialog::open("载入".into(), folder.clone(), "json"),
                 Dialog::folder("选择文件夹".into(), folder.clone()),
             ];
@@ -95,6 +90,7 @@ fn windows_picker_classes_flags_and_unicode_name_before_show() {
                 assert!(OPEN.with_borrow(Option::is_none));
             }
             assert_eq!(std::env::current_dir().unwrap(), original);
+            assert!(save_dir.is_dir());
             assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
             drop(apartment);
         })

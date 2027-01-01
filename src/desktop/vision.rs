@@ -1,10 +1,6 @@
 use super::{kit::*, *};
 #[cfg(test)]
 mod delivery;
-use gpui_component::{
-    Root,
-    input::{Textarea, TextareaState},
-};
 use pinpix::{
     ai::{self, LANGUAGES, Vision},
     documents::Format,
@@ -20,20 +16,15 @@ pub(super) fn allowed(cx: &App, cfg: &Provider) -> bool {
 }
 
 pub(super) fn show(cx: &mut App, img: Arc<RgbaImage>, task: Vision) {
-    let opt = tool_options(
-        cx,
-        format!("PinPix · {}", t(cx, task.title())),
-        660.,
-        460.,
-        540.,
-        380.,
-    );
     let mut target = state(cx).settings.target_lang.clone();
     if target.is_empty() {
         target = LANGUAGES[0].into()
     }
-    open(opt, cx, move |w, cx| {
-        let view = cx.new(|cx: &mut Context<Analysis>| {
+    open_tool(
+        lang(cx).text(task.title()),
+        [660., 460., 540., 380.],
+        cx,
+        move |w, cx: &mut Context<Analysis>| {
             let result = cx.new(|cx| TextareaState::new(w, cx));
             cx.observe(&result, |_, _, cx| cx.notify()).detach();
             cx.on_release(|this, _| this.stop.cancel()).detach();
@@ -49,9 +40,8 @@ pub(super) fn show(cx: &mut App, img: Arc<RgbaImage>, task: Vision) {
             };
             this.run(cx);
             this
-        });
-        cx.new(|cx| Root::new(view, w, cx))
-    });
+        },
+    );
 }
 struct Analysis {
     img: Arc<RgbaImage>,
@@ -63,17 +53,18 @@ struct Analysis {
     loading: bool,
     error: String,
 }
+#[derive(Clone)]
 enum Selection {
     Profile(String),
     Language(&'static str),
 }
 impl Analysis {
     fn run(&mut self, cx: &mut Context<Self>) {
-        let settings = &state(cx).settings;
-        let cfg = settings.ai_profiles[settings.active_index()].config.clone();
-        if !allowed(cx, &cfg) {
+        let cfg = &state(cx).settings.active().config;
+        if !allowed(cx, cfg) {
             return;
         }
+        let cfg = cfg.clone();
         self.loading = true;
         self.error.clear();
         cx.notify();
@@ -87,31 +78,28 @@ impl Analysis {
         let work = background(cx, Some(token.clone()), async move {
             ai::vision(&cfg, &img, task, &target, &token)
         });
-        cx.spawn(async move |weak, cx| {
-            let answer = work.await;
-            // Preserve the baseline's completion order for overlapping vision
-            // requests. A response never writes back a captured profile.
-            let _ = handle.update(cx, move |_, w, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.loading = false;
-                    match answer {
-                        Ok(text) => this
-                            .result
-                            .update(cx, |field, cx| field.set_value(text, w, cx)),
-                        Err(e) => {
-                            log::warn!(
-                                "vision {:?}: {}",
-                                task,
-                                pinpix::diagnostics::remote_error(&e)
-                            );
-                            this.error = format!("{e:#}");
-                        }
+        let weak = cx.weak_entity();
+        // Preserve the baseline's completion order for overlapping vision
+        // requests. A response never writes back a captured profile.
+        on_window(cx, handle, work, move |w, answer, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.loading = false;
+                match answer {
+                    Ok(text) => this
+                        .result
+                        .update(cx, |field, cx| field.set_value(text, w, cx)),
+                    Err(e) => {
+                        log::warn!(
+                            "vision {:?}: {}",
+                            task,
+                            pinpix::diagnostics::remote_error(&e)
+                        );
+                        this.error = format!("{e:#}");
                     }
-                    cx.notify()
-                });
+                }
+                cx.notify()
             });
-        })
-        .detach()
+        });
     }
     fn choose(&mut self, selection: Selection, cx: &mut Context<Self>) {
         let s = &mut edit(cx).settings;
@@ -132,82 +120,68 @@ impl Analysis {
         cx.refresh_windows();
         self.run(cx)
     }
+    fn option(
+        &self,
+        label: impl Into<SharedString>,
+        choice: Selection,
+        cx: &Context<Self>,
+    ) -> menu::Item {
+        let icon = match &choice {
+            Selection::Profile(id) if *id != state(cx).settings.active_ai_profile_id => "server",
+            Selection::Language(lang) if self.target != *lang => "languages",
+            _ => "check",
+        };
+        let weak = cx.weak_entity();
+        menu::Item::new(label, icon, move |cx| {
+            let _ = weak.update(cx, |this, cx| this.choose(choice.clone(), cx));
+        })
+    }
     fn profiles(&self, cx: &mut Context<Self>) {
         let s = &state(cx).settings;
         let items = s
             .labels()
             .into_iter()
             .zip(&s.ai_profiles)
-            .map(|(name, p)| {
-                let weak = cx.weak_entity();
-                let id = p.id.clone();
-                menu::Item::new(
-                    name,
-                    if s.active_ai_profile_id == p.id {
-                        "check"
-                    } else {
-                        "server"
-                    },
-                    move |cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.choose(Selection::Profile(id.clone()), cx)
-                        });
-                    },
-                )
-            })
+            .map(|(name, p)| self.option(name, Selection::Profile(p.id.clone()), cx))
             .collect();
         menu::show(cx, capture::cursor(), items)
     }
     fn languages(&self, cx: &mut Context<Self>) {
         let items = LANGUAGES
             .iter()
-            .map(|&lang| {
-                let weak = cx.weak_entity();
-                menu::Item::new(
-                    lang,
-                    if self.target == lang {
-                        "check"
-                    } else {
-                        "languages"
-                    },
-                    move |cx| {
-                        let _ =
-                            weak.update(cx, |this, cx| this.choose(Selection::Language(lang), cx));
-                    },
-                )
-            })
+            .map(|&lang| self.option(lang, Selection::Language(lang), cx))
             .collect();
         menu::show(cx, capture::cursor(), items)
     }
     fn export(&self, kind: Format, w: &mut Window, cx: &mut Context<Self>) {
-        let text = self.result.read(cx).value().to_string();
-        if text.is_empty() {
+        let text = self.result.read(cx).text().clone();
+        if text.len() == 0 {
             return;
         }
-        let job = background(cx, None, async move { kind.encode(&text) });
-        cx.spawn_in(w, async move |_, cx| {
-            let result = job.await;
-            let _ = cx.update(|w, cx| {
-                if !cx.has_global::<Desktop>() {
-                    return;
+        let job = background(cx, None, async move {
+            kind.encode(&std::borrow::Cow::<str>::from(&text))
+        });
+        on_window(
+            cx,
+            w.window_handle(),
+            job,
+            move |w, result, cx| match result {
+                Ok(data) => {
+                    let mut request = save_dialog(cx, kind.extension());
+                    request.filename = kind.filename();
+                    dialog(w, cx, request, move |path, cx| {
+                        save_bytes(cx, path, data.into(), None)
+                    })
                 }
-                match result {
-                    Ok(data) => {
-                        let mut request = save_dialog(cx, kind.extension());
-                        request.filename = kind.filename();
-                        dialog(w, cx, request, move |path, cx| {
-                            save_bytes(cx, path, data.into(), None)
-                        })
-                    }
-                    Err(e) => toast::show(cx, lang(cx).format("toast.export_failed", &[&e])),
-                }
-            });
-        })
-        .detach();
+                Err(e) => toast::show(cx, lang(cx).format("toast.export_failed", &[&e])),
+            },
+        );
     }
 
     fn footer(&self, w: &Window, p: Palette, cx: &Context<Self>) -> Div {
-        let result = self.result.read(cx).value();
+        // The rope snapshot preserves the displayed result without copying its bytes on repaint.
+        let result = self.result.read(cx).text().clone();
+        let has_result = result.len() > 0;
         let mut left = row().gap(px(6.));
         let formats = match self.task {
             Vision::Document => Some([
@@ -220,9 +194,7 @@ impl Analysis {
             ]),
             _ => None,
         };
-        if !result.is_empty()
-            && let Some(formats) = formats
-        {
+        if has_result && let Some(formats) = formats {
             for (key, format) in formats {
                 let label = if w.viewport_size().width < px(610.) {
                     format.extension().to_uppercase()
@@ -239,17 +211,17 @@ impl Analysis {
             row()
                 .gap(px(7.))
                 .child(
-                    labeled_button("rerun", "refresh-cw", t(cx, "ai.rerun"), p, false)
+                    labeled_button("rerun", "refresh-cw", lang(cx).text("ai.rerun"), p, false)
                         .when(self.loading, |v| v.opacity(0.45))
                         .when(!self.loading, |v| {
                             v.on_click(cx.listener(|this, _, _, cx| this.run(cx)))
                         }),
                 )
                 .child(
-                    labeled_button("copy", "copy", t(cx, "ai.copy_result"), p, true)
-                        .when(result.is_empty(), |v| v.opacity(0.45))
-                        .when(!result.is_empty(), |v| {
-                            v.on_click(move |_, _, cx| copy_text(cx, &result))
+                    labeled_button("copy", "copy", lang(cx).text("ai.copy_result"), p, true)
+                        .when(!has_result, |v| v.opacity(0.45))
+                        .when(has_result, |v| {
+                            v.on_click(move |_, _, cx| copy_text(cx, result.clone()))
                         }),
                 ),
         )
@@ -260,22 +232,25 @@ impl Render for Analysis {
         let p = palette(cx);
         let s = &state(cx).settings;
         let profile = s.labels()[s.active_index()].clone();
-        let mut controls = row().gap(px(8.)).child(
-            button("provider", profile, p, false)
-                .max_w(px(157.))
-                .truncate()
-                .child(icon("chevron-down", p.sub, 13.))
-                .on_click(cx.listener(|this, _, _, cx| this.profiles(cx))),
-        );
-        if self.task == Vision::Translate {
-            controls = controls.child(
-                button("target", self.target.clone(), p, false)
-                    .max_w(px(125.))
+        let dropdown =
+            |id: &'static str, title: String, width, show: fn(&Self, &mut Context<Self>)| {
+                button(id, title, p, false)
+                    .max_w(px(width))
                     .truncate()
                     .child(icon("chevron-down", p.sub, 13.))
-                    .on_click(cx.listener(|this, _, _, cx| this.languages(cx))),
-            )
-        }
+                    .on_click(cx.listener(move |this, _, _, cx| show(this, cx)))
+            };
+        let controls = row()
+            .gap(px(8.))
+            .child(dropdown("provider", profile, 157., Self::profiles))
+            .when(self.task == Vision::Translate, |el| {
+                el.child(dropdown(
+                    "target",
+                    self.target.clone(),
+                    125.,
+                    Self::languages,
+                ))
+            });
         let body = col()
             .flex_1()
             .min_h_0()
@@ -288,7 +263,7 @@ impl Render for Analysis {
                 .gap(px(10.))
                 .text_color(p.sub)
                 .child(icon("sparkles", p.accent, 24.))
-                .child(t(cx, "ai.analyzing"))
+                .child(lang(cx).text("ai.analyzing"))
         } else if !self.error.is_empty() {
             body.p(px(16.))
                 .gap(px(12.))
@@ -304,35 +279,20 @@ impl Render for Analysis {
                     row()
                         .gap(px(8.))
                         .child(
-                            button("settings", t(cx, "ai.goto_settings"), p, false)
+                            button("settings", lang(cx).text("ai.goto_settings"), p, false)
                                 .on_click(|_, _, cx| panel::show(cx, 3)),
                         )
                         .child(
-                            button("retry", t(cx, "ai.retry"), p, false)
+                            button("retry", lang(cx).text("ai.retry"), p, false)
                                 .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
                         ),
                 )
         } else {
-            body.child(
-                Textarea::new(&self.result)
-                    .aria_label(t(cx, self.task.title()))
-                    .w_full()
-                    .h(relative(1.)),
-            )
+            body.child(text_area(&self.result, lang(cx).text(self.task.title())))
         };
-        col()
-            .size_full()
-            .p(px(20.))
-            .gap(px(14.))
-            .bg(p.bg)
+        tool_surface(p)
             .text_size(px(14.))
-            .text_color(p.text)
-            .child(
-                row()
-                    .justify_between()
-                    .child(tool_heading("sparkles", t(cx, self.task.title()), p))
-                    .child(controls),
-            )
+            .child(tool_header("sparkles", lang(cx).text(self.task.title()), p).child(controls))
             .child(body)
             .child(self.footer(w, p, cx))
     }

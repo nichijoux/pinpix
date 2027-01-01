@@ -51,6 +51,22 @@ fn imported_fields_supersede_late_edits_and_keep_local_and_mirror_in_sync() {
             assert_eq!(fs::read(&local).unwrap(), bytes);
             assert_eq!(state(cx).toast_id, toast);
             assert_eq!(v.read(cx).inputs["gen.watermark"], prior);
+            for data in [
+                "{broken",
+                "{}",
+                r#"{"otherApp":true}"#,
+                r#"{"ai":{"unknown":null}}"#,
+            ] {
+                fs::write(&exported, data).unwrap();
+                Panel::accept(v.downgrade(), Pick::Import, exported.clone(), cx);
+                assert_eq!(state(cx).settings.watermark_text, "水印");
+                assert_eq!(fs::read(&local).unwrap(), bytes);
+                assert_eq!(v.read(cx).inputs["gen.watermark"], prior);
+            }
+        });
+        probe::until(cx, |cx| state(cx).toast.is_some()).await;
+        cx.update(|cx| {
+            assert_ne!(toast::contents(cx).0, t(cx, "toast.config_imported"));
             Panel::accept(v.downgrade(), Pick::Export, exported.clone(), cx);
             assert_eq!(fs::read(&exported).unwrap(), bytes);
         });
@@ -110,7 +126,12 @@ fn provider_and_language_switch_retire_the_input_registry() {
         for switch_provider in [true, false] {
             let old = cx.update(|cx| {
                 let panel = v.read(cx);
-                assert!(panel.inputs["ai.api_key"].read(cx).is_masked());
+                assert!(
+                    panel.inputs["ai.api_key"]
+                        .read(cx)
+                        .presentation()
+                        .is_masked()
+                );
                 let field = panel.inputs["ai.model_name"].clone();
                 h.update(cx, |_, w, cx| {
                     field.update(cx, |input, cx| input.focus(w, cx));

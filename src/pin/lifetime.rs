@@ -23,7 +23,7 @@ fn spill(stack: &mut Restore, temp: &Path) -> (HANDLE, PathBuf) {
         )
         .unwrap();
     stack.enforce(temp, 0);
-    let Snapshot::Spilled(f) = &stack.stack.back().unwrap().0 else {
+    let Snapshot::Spilled(f, _) = &stack.stack.back().unwrap().0 else {
         panic!("did not spill")
     };
     let handle = HANDLE(f.as_raw_handle());

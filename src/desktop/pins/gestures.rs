@@ -196,6 +196,34 @@ fn direct_text_gestures_leave_blank_alt_and_thumbnail_for_dragging() {
 }
 
 #[test]
+fn pin_marks_include_release_and_drop_an_interrupted_stroke() {
+    probe::run(async |cx| {
+        picture(cx).await;
+        visit(cx, |v, w, cx| {
+            v.update(cx, |pin, cx| pin.action(Action::Annotate, w, cx));
+            let (from, to) = (at(15., 24.), at(103., 69.));
+            let start = v.read(cx).point(from, w);
+            let end = v.read(cx).point(to, w);
+            for tool in [Tool::Brush, Tool::Rect] {
+                v.update(cx, |pin, _| pin.tool = tool);
+                press(w, cx, from, 1, false);
+                up(w, cx, to);
+                let a = v.read(cx).marks.last().unwrap();
+                assert_eq!((a.start, a.end), (start, end));
+                if tool == Tool::Brush {
+                    assert_eq!(a.points, [start, end]);
+                }
+            }
+            press(w, cx, from, 1, false);
+            moved(w, cx, to, false);
+            assert!(v.read(cx).draft.is_none());
+            up(w, cx, to);
+            assert_eq!(v.read(cx).marks.len(), 2);
+        });
+        cx.update(close_all);
+    })
+}
+#[test]
 fn menu_annotation_over_text_draws_once_and_done_leaves_selection_idle() {
     probe::run(async |cx| {
         picture(cx).await;

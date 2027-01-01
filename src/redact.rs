@@ -56,8 +56,10 @@ pub fn regions(words: &[Word], custom: &str) -> Vec<Match> {
         .collect();
     let mut matches = vec![];
     let mut check = |s: &str, r: Rect| {
-        let lower = s.to_lowercase();
-        let label = if custom.iter().any(|k| lower.contains(k)) {
+        let label = if !custom.is_empty() && {
+            let lower = s.to_lowercase();
+            custom.iter().any(|k| lower.contains(k))
+        } {
             "自定义关键词"
         } else if let Some((label, _)) = PATTERNS.iter().find(|(_, p)| p.is_match(s)) {
             *label
@@ -82,14 +84,17 @@ pub fn regions(words: &[Word], custom: &str) -> Vec<Match> {
         });
         lines[i].push(word)
     }
+    let mut text = String::new();
     for line in lines {
         for word in &line {
             check(&word.text, word.rect)
         }
-        for (i, word) in line.iter().enumerate() {
-            let mut text = word.text.clone();
+        for i in 1..line.len() {
+            let word = line[i - 1];
+            text.clear();
+            text.push_str(&word.text);
             let mut bounds = word.rect;
-            for b in line[i + 1..].iter().take(3) {
+            for b in line[i..].iter().take(3) {
                 text.push_str(&b.text);
                 bounds = bounds.union(b.rect);
                 check(&text, bounds);

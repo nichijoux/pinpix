@@ -99,6 +99,13 @@ fn transform_select_recover_and_restore() {
         probe::tick(cx).await;
         send(cx, |this, w, cx| {
             assert_eq!(win::client(win::hwnd(w)).unwrap(), this.bounds(w));
+            assert!(Arc::ptr_eq(
+                &this.clipboard_png().unwrap(),
+                &png.upgrade().unwrap()
+            ));
+            this.marks.push(Annotation::default());
+            assert!(this.clipboard_png().is_none());
+            this.marks.clear();
             this.words.chars = characters(&[Word {
                 text: "选字".into(),
                 rect: Rect::xywh(5, 17, 40, 20),

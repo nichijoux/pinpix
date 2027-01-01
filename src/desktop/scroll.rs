@@ -7,10 +7,10 @@ use pinpix::{
 
 pub(super) struct Session {
     runner: Runner,
-    group: hud::Group,
+    pub(super) group: hud::Group,
     state: Status,
     texture: Option<Arc<RenderImage>>,
-    opened: bool,
+    layout: Option<hud::Layout>,
 }
 pub(super) fn select(cx: &mut App) {
     overlay::select(cx, overlay::Mode::Scroll)
@@ -28,39 +28,42 @@ pub(super) fn start(cx: &mut App, area: Rect, scale: f32) {
 fn listen(cx: &mut App, area: Rect, scale: f32, runner: Runner, events: Events) {
     edit(cx).scroll = Some(Session {
         runner,
-        group: Default::default(),
+        group: hud::Group::new(cancel),
         state: Status::default(),
         texture: None,
-        opened: false,
+        layout: Some(hud::Layout::new(area, scale)),
     });
-    let layout = hud::Layout::new(area, scale);
     cx.spawn(async move |cx| {
         loop {
             let event = events.recv().await.unwrap_or(Event::Closed);
-            let done = !matches!(event, Event::Update(_));
-            cx.update(|cx| {
+            let done = cx.update(|cx| {
                 if !cx.has_global::<Desktop>() {
-                    return;
+                    return true;
                 }
+                if let Event::Update(status) = event {
+                    update(cx, status);
+                    return false;
+                }
+                teardown(cx);
                 match event {
-                    Event::Update(status) => update(cx, status, layout),
-                    Event::Finished { pin, image } => {
-                        teardown(cx);
-                        if let Some(image) = image {
-                            if pin {
-                                pins::captured(cx, Arc::new(image), pt(140, 80), "长截图".into())
-                            } else {
-                                let title = format!("长截图 {}×{}", image.width(), image.height());
-                                copy_image(cx, Arc::new(image), Some(title));
-                            }
+                    Event::Finished {
+                        pin,
+                        image: Some(image),
+                    } => {
+                        let image = Arc::new(image);
+                        if pin {
+                            pins::captured(cx, image, pt(140, 80), "长截图".into());
+                        } else {
+                            let title = format!("长截图 {}×{}", image.width(), image.height());
+                            copy_image(cx, image, Some(title));
                         }
                     }
-                    Event::Closed => teardown(cx),
                     Event::Failed(error) => {
-                        teardown(cx);
                         toast::show(cx, lang(cx).format("scroll.failed", &[&error]))
                     }
+                    _ => (),
                 }
+                true
             });
             if done {
                 break;
@@ -69,52 +72,41 @@ fn listen(cx: &mut App, area: Rect, scale: f32, runner: Runner, events: Events) 
     })
     .detach();
 }
-fn update(cx: &mut App, status: Status, layout: hud::Layout) {
+fn update(cx: &mut App, status: Status) {
     let Some(session) = &mut edit(cx).scroll else {
         return;
     };
-    let same = match (&status.preview, &session.state.preview) {
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-        (None, None) => true,
-        _ => false,
-    };
+    let same =
+        status.preview.as_ref().map(Arc::as_ptr) == session.state.preview.as_ref().map(Arc::as_ptr);
     let preview_changed = !same || session.state.size != status.size;
     let controls_changed = session.state.auto != status.auto
         || session.state.direction != status.direction
         || session.state.crop != status.crop;
-    let old = if same {
-        None
+    let old = if !same {
+        std::mem::replace(
+            &mut session.texture,
+            status.preview.as_deref().map(render_borrowed),
+        )
     } else {
-        let next = status.preview.as_ref().map(|p| render_image((**p).clone()));
-        std::mem::replace(&mut session.texture, next)
+        None
     };
     session.state = status;
     let group = session.group.clone();
-    if !session.opened {
-        session.opened = true;
-        group.add(
-            cx,
-            layout.px(layout.frame),
-            "PinPix Scroll Frame",
-            true,
-            hud::Border(false),
-            cancel,
-        );
-        group.add(
+    if let Some(layout) = session.layout.take() {
+        group.frame(cx, layout, false);
+        group.open(
             cx,
             layout.px(layout.preview),
             "PinPix Scroll Preview",
             false,
             Preview,
-            cancel,
         );
-        group.add(
+        group.open(
             cx,
             layout.px(layout.scroll),
             "PinPix Scroll Controls",
             false,
             Controls,
-            cancel,
         );
     }
     if let Some(old) = old {
@@ -143,15 +135,6 @@ fn send(cx: &App, cmd: Command) {
 fn cancel(cx: &mut App) {
     send(cx, Command::Cancel)
 }
-pub(super) fn closed(cx: &mut App, id: WindowId) {
-    if state(cx)
-        .scroll
-        .as_ref()
-        .is_some_and(|s| s.group.contains(id))
-    {
-        cancel(cx)
-    }
-}
 struct Preview;
 impl Render for Preview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -163,9 +146,7 @@ impl Render for Preview {
         col()
             .size_full()
             .p(px(10.))
-            .bg(p.toolbar)
-            .border_1()
-            .border_color(p.toolbar_line)
+            .map(toolbar_frame(p))
             .rounded(px(18.))
             .gap(px(8.))
             .child(
@@ -173,13 +154,8 @@ impl Render for Preview {
                     .justify_between()
                     .text_color(p.text)
                     .text_size(px(12.))
-                    .child(t(cx, "scroll.live_preview"))
-                    .child(
-                        div()
-                            .text_color(p.accent)
-                            .text_size(px(11.))
-                            .child(format!("{w} × {h}")),
-                    ),
+                    .child(lang(cx).text("scroll.live_preview"))
+                    .child(caption(11., p.accent).child(format!("{w} × {h}"))),
             )
             .child(
                 div()
@@ -188,9 +164,7 @@ impl Render for Preview {
                     .rounded(px(7.))
                     .bg(p.subtle)
                     .overflow_hidden()
-                    .when_some(session.texture.clone(), |el, v| {
-                        el.child(img(v).size_full().object_fit(ObjectFit::Contain))
-                    }),
+                    .when_some(session.texture.clone(), |el, v| el.child(fitted(v))),
             )
     }
 }
@@ -221,7 +195,7 @@ impl Render for Controls {
             ("scroll.crop_bottom", false, Command::Bottom),
         ] {
             bar = bar.child(
-                button(key, t(cx, key), p, active)
+                button(key, lang(cx).text(key), p, active)
                     .px(px(6.))
                     .rounded(px(8.))
                     .h(px(28.))
@@ -235,7 +209,7 @@ impl Render for Controls {
             ("ov.cancel", "x", Command::Cancel),
         ] {
             bar = bar.child(
-                icon_button(key, icon, t(cx, key), p, cmd == Command::Copy)
+                icon_button(key, icon, lang(cx).text(key), p, cmd == Command::Copy)
                     .size(px(28.))
                     .on_click(move |_, _, cx| send(cx, cmd)),
             )

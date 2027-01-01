@@ -61,11 +61,7 @@ fn dismiss(cx: &mut App) {
     let group = &mut edit(cx).capture;
     group.active = false;
     let windows = std::mem::take(&mut group.windows);
-    cx.defer(move |cx| {
-        for handle in windows {
-            close(Some(handle), cx)
-        }
-    });
+    close_windows(cx, windows);
 }
 pub(super) fn closed(cx: &mut App, id: WindowId) {
     let group = &mut edit(cx).capture;
@@ -136,15 +132,12 @@ pub(super) fn select(cx: &mut App, mode: Mode) {
     let pending = snapshot::start_refinement(&roots, cursor);
     let nodes = cx.new(|_| roots);
     if let Some(pending) = pending {
-        let result = background(cx, None, async move { pending.wait() });
         let nodes = nodes.clone();
-        cx.spawn(async move |cx| {
-            let panes = result.await;
-            if panes.is_empty() {
-                return;
-            }
-            cx.update(|cx| {
-                if cx.has_global::<Desktop>() && state(cx).capture.matches(id) {
+        run_background(
+            cx,
+            move || pending.wait(),
+            move |cx, panes| {
+                if !panes.is_empty() && state(cx).capture.matches(id) {
                     nodes.update(cx, |tree, cx| {
                         for root in tree {
                             root.attach(&panes);
@@ -152,23 +145,18 @@ pub(super) fn select(cx: &mut App, mode: Mode) {
                         cx.notify();
                     });
                 }
-            });
-        })
-        .detach();
+            },
+        );
     }
-    cx.spawn(async move |cx| {
-        let result = frames.await;
-        cx.update(move |cx| {
-            if !cx.has_global::<Desktop>() || !state(cx).capture.matches(id) {
-                return;
-            }
-            match result {
-                Ok(frames) => present_session(cx, id, frames, nodes, cursor),
-                Err(e) => failed(cx, id, e),
-            }
-        });
-    })
-    .detach();
+    on_ready(cx, frames, move |cx, result| {
+        if !state(cx).capture.matches(id) {
+            return;
+        }
+        match result {
+            Ok(frames) => present_session(cx, id, frames, nodes, cursor),
+            Err(e) => failed(cx, id, e),
+        }
+    });
 }
 fn failed(cx: &mut App, id: u64, e: anyhow::Error) {
     if !cx.has_global::<Desktop>() || !state(cx).capture.matches(id) {
@@ -313,9 +301,7 @@ fn present_session(
                         job.cancel()
                     }
                     cx.drop_image(this.frame.image.clone(), None);
-                    if let Some((_, image)) = this.preview.take() {
-                        cx.drop_image(image, None);
-                    }
+                    Preview::replace(&mut this.preview, None, cx);
                 })
                 .detach();
                 Overlay {
@@ -330,7 +316,6 @@ fn present_session(
                     more: false,
                     ai_open: false,
                     preview: None,
-                    draft_base: None,
                     rendering: false,
                     mosaic: None,
                     rendered: 0,
@@ -338,12 +323,11 @@ fn present_session(
             });
             cx.new(|cx| Root::new(view, w, cx))
         });
-        cx.spawn(async move |cx| {
-            if let Err(e) = task.await {
-                cx.update(|cx| failed(cx, id, e));
+        on_ready(cx, task, move |cx, result| {
+            if let Err(e) = result {
+                failed(cx, id, e);
             }
-        })
-        .detach();
+        });
     }
 }
 
@@ -375,6 +359,8 @@ impl Selection {
     }
 }
 
+use draft::Preview;
+
 struct Overlay {
     mosaic: Option<pinpix::task::Cancel>,
     id: u64,
@@ -387,8 +373,7 @@ struct Overlay {
     text: Option<Entity<InputState>>,
     more: bool,
     ai_open: bool,
-    preview: Option<(Rect, Arc<RenderImage>)>,
-    draft_base: Option<draft::Base>,
+    preview: Option<Preview>,
     rendering: bool,
     rendered: u64,
 }
@@ -421,9 +406,9 @@ impl Overlay {
     }
     fn commit_text(&mut self, accept: bool, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(input) = self.text.take() {
-            let value = input.read(cx).value();
+            let value = accept.then(|| std::borrow::Cow::<str>::from(input.read(cx).text()));
             self.editor
-                .commit_text(if accept { value.as_ref() } else { "" });
+                .commit_text(value.as_deref().unwrap_or_default());
             self.focus.focus(w, cx);
             // The field disappears before it can render a blur. Querying
             // the component registry evicts the stale strong reference.
@@ -559,12 +544,14 @@ impl Overlay {
         }
         let p = self.at(e.position, w);
         let previous = view::canvas_cursor(&self.editor, w.scale_factor());
-        if self.editor.dragging() && e.pressed_button.is_none() {
+        let lost_button = self.editor.dragging() && e.pressed_button.is_none();
+        if lost_button {
             self.editor.release(p, true);
             self.desk.remember(&self.editor);
         }
         self.editor.motion(self.nodes.read(cx), p);
-        if !self.editor.selected
+        if lost_button
+            || !self.editor.selected
             || self.editor.dragging()
             || self.editor.current.is_some()
             || previous != view::canvas_cursor(&self.editor, w.scale_factor())
@@ -583,50 +570,49 @@ impl Overlay {
     // revision rather than queueing another full-frame allocation.
     fn refresh_preview(&mut self, cx: &mut Context<Self>) {
         let rev = self.editor.revision;
-        if self.rendered == rev || self.rendering {
+        if self.rendered == rev {
             return;
         }
-        let mut current = self
+        let current = self
             .editor
             .current
-            .clone()
+            .as_ref()
             .filter(|a| a.kind != Tool::Ruler);
+        if (self.editor.annotations.is_empty() && current.is_none()) || !self.editor.selected {
+            self.rendered = rev;
+            Preview::replace(&mut self.preview, None, cx);
+            return;
+        }
+        if self.rendering {
+            return;
+        }
+        let mut current = current.cloned();
         if let Some(a) = &mut current
             && a.kind == Tool::Polyline
         {
             a.points
                 .push((self.editor.cursor - self.editor.region.start()).into());
         }
-        if (self.editor.annotations.is_empty() && current.is_none()) || !self.editor.selected {
-            self.rendered = rev;
-            self.draft_base = None;
-            if let Some((_, old)) = self.preview.take() {
-                cx.drop_image(old, None)
-            }
-            return;
-        }
+        let stroke = current.as_ref().map(|a| (a.kind, a.start));
         let area = self.editor.region;
-        let base = draft::Base::matching(self.draft_base.take(), area, &self.editor.annotations);
+        let base = draft::Base::matching(self.preview.as_ref(), area, &self.editor.annotations);
         let frozen = self.frame.rgba.clone();
         self.rendering = true;
-        let task = background(cx, None, async move {
-            let (pixels, base) = base.render(&frozen, current);
-            (render_image(pixels), base)
-        });
-        cx.spawn(async move |this, cx| {
-            let (image, base) = task.await;
-            let _ = this.update(cx, |view, cx| {
-                view.rendering = false;
-                if area == view.editor.region && view.editor.selected {
-                    view.draft_base = base;
-                    if let Some((_, old)) = view.preview.replace((area, image)) {
-                        cx.drop_image(old, None);
-                    }
-                }
+        let task = background(cx, None, async move { base.render(&frozen, current) });
+        on_entity(cx, task, move |view, preview, cx| {
+            view.rendering = false;
+            // Let a continuous stroke make progress. Do not resurrect a
+            // cancelled stroke or an edit undone while we were rendering.
+            let e = &view.editor;
+            let ongoing = e
+                .current
+                .as_ref()
+                .is_some_and(|a| Some((a.kind, a.start)) == stroke);
+            if e.selected && area == e.region && (rev == e.revision || ongoing) {
+                Preview::replace(&mut view.preview, Some(preview), cx);
                 view.rendered = rev;
-                cx.notify()
-            });
-        })
-        .detach();
+            }
+            cx.notify()
+        });
     }
 }

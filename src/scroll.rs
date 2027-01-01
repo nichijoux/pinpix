@@ -96,10 +96,7 @@ impl State {
             .map(|view| Arc::new(view.preview(width, 420)));
     }
     fn sample(&mut self, src: &mut impl Source, first: bool) -> bool {
-        if src.read(&mut self.frame).is_err() {
-            return false;
-        }
-        if self.page.add(&self.frame).changed() {
+        if src.read(&mut self.frame).is_ok() && self.page.add(&self.frame).changed() {
             self.stalls = 0;
             self.refresh(if first { 220 } else { 200 });
             return true;
@@ -119,20 +116,25 @@ impl State {
         match c {
             Cancel => return Event::Closed,
             Pin | Copy => {
-                let page =
-                    std::mem::replace(&mut self.page, Stitcher::new(status.direction, status.crop));
+                let page = std::mem::take(&mut self.page);
                 return Event::Finished {
                     pin: c == Pin,
                     image: page.into_result(),
                 };
             }
-            Auto => status.auto = !status.auto,
+            Auto => {
+                status.auto = !status.auto;
+                self.stalls = 0;
+            }
             Axis => {
                 status.direction = match status.direction {
                     Direction::Vertical => Direction::Horizontal,
                     Direction::Horizontal => Direction::Vertical,
                 };
                 self.page = Stitcher::new(status.direction, status.crop);
+                status.top = 0;
+                status.bottom = 0;
+                self.stalls = 0;
                 self.refresh(200);
             }
             ReverseCrop => {

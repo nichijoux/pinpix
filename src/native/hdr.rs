@@ -3,7 +3,7 @@
 use super::capture::Monitor;
 use anyhow::{Result, anyhow, ensure};
 use image::RgbaImage;
-use std::{thread, time::Instant};
+use std::{sync::LazyLock, time::Instant};
 use windows::{
     Win32::{
         Devices::Display::*,
@@ -122,7 +122,31 @@ fn srgb(value: f64) -> u8 {
     (s * 255. + 0.5) as u8
 }
 pub fn tone_pixel(channels: [u16; 3], white: f64) -> [u8; 4] {
-    let scale = white_scale(white);
+    tone(channels, white_scale(white), srgb)
+}
+
+// An interval with equal rounded endpoints has a single sRGB byte.
+// Retain the exact transfer function for intervals crossing a threshold.
+fn lookup(x: f64) -> u8 {
+    const N: usize = 8192;
+    static TABLE: LazyLock<[u8; N + 1]> =
+        LazyLock::new(|| std::array::from_fn(|i| srgb(i as f64 / N as f64)));
+    if x >= 1. {
+        return 255;
+    }
+    if x <= 0. {
+        return 0;
+    }
+    let i = (x * N as f64) as usize;
+    let lut = &*TABLE;
+    if lut[i] == lut[i + 1] {
+        lut[i]
+    } else {
+        srgb(x)
+    }
+}
+
+fn tone(channels: [u16; 3], scale: f64, encode: impl Fn(f64) -> u8) -> [u8; 4] {
     let rgb = channels.map(|v| half::f16::from_bits(v).to_f64() * scale);
     let max = rgb[0].max(rgb[1]).max(rgb[2]);
     let ratio = if max > 1. {
@@ -130,12 +154,12 @@ pub fn tone_pixel(channels: [u16; 3], white: f64) -> [u8; 4] {
     } else {
         1.
     };
-    let [r, g, b] = rgb.map(|v| srgb(v * ratio));
+    let [r, g, b] = rgb.map(|v| encode(v * ratio));
     [r, g, b, 255]
 }
 
 struct ToneMap {
-    white: f64,
+    scale: f64,
     limit: i16,
     bytes: Box<[u8; 1 << 16]>,
 }
@@ -151,11 +175,11 @@ impl ToneMap {
             if x > 1. {
                 break;
             }
-            bytes[bits as usize] = srgb(x);
+            bytes[bits as usize] = lookup(x);
             limit = bits as i16;
         }
         Self {
-            white,
+            scale,
             limit,
             bytes,
         }
@@ -164,7 +188,7 @@ impl ToneMap {
         // Negative channels clamp to zero. If any channel is above white,
         // the rolloff depends on the peak of all three channels.
         if (r as i16).max(g as i16).max(b as i16) > self.limit {
-            return tone_pixel([r, g, b], self.white);
+            return tone([r, g, b], self.scale, lookup);
         }
         [
             self.bytes[r as usize],
@@ -191,37 +215,22 @@ fn tone_rows<'a>(
     let mut img = RgbaImage::new(width, height);
     let pixels = img.len() / 4;
     let map = (pixels >= 65536).then(|| ToneMap::new(white));
-    let convert = |src: &[&[u16]], dst: &mut [u8]| {
-        for (words, row) in src.iter().zip(dst.chunks_exact_mut(stride)) {
-            let input = words.as_chunks::<4>().0;
-            let output = row.as_chunks_mut::<4>().0;
-            if let Some(map) = &map {
-                for (p, q) in input.iter().zip(output) {
-                    *q = map.convert(*p);
-                }
-            } else {
-                for (p, q) in input.iter().zip(output) {
-                    *q = tone_pixel([p[0], p[1], p[2]], white);
+    // All workers finish while the texture is still mapped. Only the
+    // calling thread touches D3D or releases the mapping.
+    let workers = (pixels / (512 * 1024)).clamp(1, 8);
+    crate::canvas::draw_rows(&mut img, workers, |start, out| {
+        for (words, row) in rows[start..]
+            .iter()
+            .zip(out.chunks_exact_mut(width as usize))
+        {
+            for (&pixel, dest) in words.as_chunks::<4>().0.iter().zip(row) {
+                *dest = match &map {
+                    Some(map) => map.convert(pixel),
+                    None => tone_pixel([pixel[0], pixel[1], pixel[2]], white),
                 }
             }
         }
-    };
-    // Only borrow visible data while the texture is mapped. All D3D calls
-    // stay on this thread, including Unmap after the workers have joined.
-    let workers = (pixels / (512 * 1024))
-        .clamp(1, 8)
-        .min(thread::available_parallelism().map_or(1, usize::from));
-    let lines = rows.len().div_ceil(workers);
-    thread::scope(|scope| -> Result<()> {
-        let mut chunks = rows.chunks(lines).zip(img.chunks_mut(lines * stride));
-        let (first, dst) = chunks.next().unwrap();
-        for (src, out) in chunks {
-            let convert = &convert;
-            thread::Builder::new().spawn_scoped(scope, move || convert(src, out))?;
-        }
-        convert(first, dst);
-        Ok(())
-    })?;
+    });
     Ok(img)
 }
 

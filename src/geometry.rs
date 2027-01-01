@@ -87,10 +87,20 @@ impl Rect {
         p.x >= self.l && p.x < self.r && p.y >= self.t && p.y < self.b
     }
     pub fn shift(self, p: Pt) -> Self {
-        rect(self.l + p.x, self.t + p.y, self.r + p.x, self.b + p.y)
+        rect(
+            self.l.saturating_add(p.x),
+            self.t.saturating_add(p.y),
+            self.r.saturating_add(p.x),
+            self.b.saturating_add(p.y),
+        )
     }
     pub fn grow(self, n: i32) -> Self {
-        rect(self.l - n, self.t - n, self.r + n, self.b + n)
+        rect(
+            self.l.saturating_sub(n),
+            self.t.saturating_sub(n),
+            self.r.saturating_add(n),
+            self.b.saturating_add(n),
+        )
     }
     pub fn intersect(self, other: Self) -> Self {
         rect(

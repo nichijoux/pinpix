@@ -28,6 +28,31 @@ fn synthetic_install(dir: &Path) -> io::Result<()> {
 }
 
 #[test]
+fn cancel_at_completion_keeps_the_selected_engine() {
+    probe::run(async |cx| {
+        cx.update(|cx| {
+            Local::download_with(cx, |dir, stop, report| {
+                synthetic_install(dir)?;
+                report(Progress {
+                    percent: 100.,
+                    ..Default::default()
+                });
+                stop.cancel();
+                Ok(())
+            });
+        });
+        finished(cx).await;
+        cx.update(|cx| {
+            let s = state(cx);
+            assert!(s.local.installed());
+            assert_eq!(s.settings.ocr_engine, "system");
+            assert_eq!(s.local.error, t(cx, "ai.ppocr_canceled"));
+            assert!(!s.paths.settings().exists());
+        });
+    });
+}
+
+#[test]
 fn cancel_failure_retry_and_remove_from_the_settings_panel() {
     probe::run(async |cx| {
         let h = ai_panel(cx).await;

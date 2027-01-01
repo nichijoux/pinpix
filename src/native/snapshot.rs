@@ -41,7 +41,7 @@ fn siblings(parent: Option<HWND>) -> Vec<HWND> {
         if h.is_invalid() || !seen.insert(h.0) || seen.len() > 4096 {
             break;
         }
-        if parent.is_none() || unsafe { GetAncestor(h, GA_PARENT) } == parent.unwrap() {
+        if parent.is_none_or(|p| unsafe { GetAncestor(h, GA_PARENT) } == p) {
             list.push(h)
         }
         cursor = unsafe { GetWindow(h, GW_HWNDNEXT) };
@@ -62,30 +62,22 @@ fn dwm<T: Default>(h: HWND, attr: DWMWINDOWATTRIBUTE) -> Option<T> {
     Some(value)
 }
 fn region(h: HWND, outer: Rect, bounds: Rect, rtl: bool) -> Option<Vec<Rect>> {
-    struct Region(HRGN);
-    impl Drop for Region {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = DeleteObject(self.0.into());
-            }
-        }
-    }
     unsafe {
-        let r = Region(CreateRectRgn(0, 0, 0, 0));
-        if r.0.is_invalid() {
+        let r = windows::core::Owned::new(CreateRectRgn(0, 0, 0, 0));
+        if r.is_invalid() {
             return None;
         }
-        match GetWindowRgn(h, r.0).0 {
+        match GetWindowRgn(h, *r).0 {
             0 => return None,
             1 => return Some(vec![]),
             _ => (),
         }
-        let bytes = GetRegionData(r.0, 0, None);
+        let bytes = GetRegionData(*r, 0, None);
         if !(32..=65536).contains(&bytes) {
             return None;
         }
         let mut raw = vec![0i32; bytes.div_ceil(4) as usize];
-        if GetRegionData(r.0, bytes, Some(raw.as_mut_ptr().cast())) != bytes {
+        if GetRegionData(*r, bytes, Some(raw.as_mut_ptr().cast())) != bytes {
             return None;
         }
         let count = raw[2] as usize;
@@ -121,17 +113,18 @@ fn class_name(h: HWND) -> String {
 }
 fn process_name(id: u32) -> Option<String> {
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
+        let handle = windows::core::Owned::new(
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?,
+        );
         let mut buf = [0u16; 1024];
         let mut n = buf.len() as u32;
-        let result = QueryFullProcessImageNameW(
-            handle,
+        QueryFullProcessImageNameW(
+            *handle,
             PROCESS_NAME_FORMAT(0),
             PWSTR(buf.as_mut_ptr()),
             &mut n,
-        );
-        let _ = CloseHandle(handle);
-        result.ok()?;
+        )
+        .ok()?;
         Some(
             std::path::Path::new(&from_wide(&buf[..n as usize]))
                 .file_stem()?
@@ -277,12 +270,6 @@ impl Drop for Permit {
         AUTOMATION.store(false, Ordering::Release)
     }
 }
-struct Apartment;
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        unsafe { CoUninitialize() }
-    }
-}
 struct Tree {
     condition: IUIAutomationCondition,
     cache: IUIAutomationCacheRequest,
@@ -350,8 +337,7 @@ fn automate(
     tx: mpsc::Sender<Vec<(usize, Rect)>>,
 ) -> windows::core::Result<()> {
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let _com = Apartment;
+        let _com = super::apartment(COINIT_MULTITHREADED)?;
         let automation: IUIAutomation2 =
             CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         let _ = automation.SetConnectionTimeout(40);
@@ -425,8 +411,11 @@ pub struct PendingPanes {
 impl PendingPanes {
     pub fn wait(self) -> Regions {
         let mut regions = Vec::new();
-        while let Some(remaining) = self.deadline.checked_duration_since(Instant::now())
-            && let Ok(panes) = self.rx.recv_timeout(remaining)
+        // A slow capture can occupy the pool until the budget expires.
+        // Still drain the panes already delivered without waiting any longer.
+        while let Ok(panes) = self
+            .rx
+            .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
         {
             regions.extend(panes);
         }

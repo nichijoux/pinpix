@@ -16,6 +16,7 @@ pub fn valid_pane(r: Rect) -> bool {
     r.w() >= 16 && r.h() >= 16
 }
 impl Node {
+    #[inline]
     pub fn contains(&self, p: Pt) -> bool {
         self.bounds.contains(p)
             && self
@@ -65,13 +66,13 @@ pub fn at(mut nodes: &[Node], p: Pt) -> Option<Hit<'_>> {
             best = pane
         }
     }
-    let id = if best != owner.bounds {
-        leaf.id
-    } else {
+    let id = if best == owner.bounds {
         if !owner.frame.empty() {
-            best = owner.frame
+            best = owner.frame;
         }
         owner.id
+    } else {
+        leaf.id
     };
     Some(Hit {
         id,

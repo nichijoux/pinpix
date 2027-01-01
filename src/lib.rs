@@ -24,5 +24,9 @@ pub mod storage;
 pub mod task;
 pub mod update;
 
+#[cfg(all(test, any(feature = "long-record-test", feature = "performance-test")))]
+#[path = "../tests/support/resources.rs"]
+mod resources;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const ID: &str = "app.pinpix.capture";

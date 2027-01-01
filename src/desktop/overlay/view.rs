@@ -114,22 +114,18 @@ impl Overlay {
                     .child(self.color()),
             )
             .child(
-                div()
+                caption(10., p.sub)
                     .ml(px(4.))
                     .mt(px(3.))
                     .h(px(14.))
-                    .text_size(px(10.))
-                    .text_color(p.sub)
                     .child(format!("{}, {}", cursor.x, cursor.y)),
             )
             .child(
-                div()
+                caption(9.5, p.muted)
                     .ml(px(4.))
                     .h(px(12.))
-                    .text_size(px(9.5))
                     .whitespace_nowrap()
-                    .text_color(p.muted)
-                    .child(l.t("ov.loupe_copy")),
+                    .child(l.text("ov.loupe_copy")),
             )
     }
 
@@ -157,14 +153,16 @@ impl Overlay {
                 }
             }
             let snap = !e.selected && !e.dragging();
-            if let Some((area, texture)) = &self.preview
+            if let Some(preview) = &self.preview
                 && e.selected
-                && *area == e.region
+                && preview.area() == e.region
             {
-                layer = layer.child(
-                    place(r, scale)
-                        .child(img(texture.clone()).size_full().object_fit(ObjectFit::Fill)),
-                );
+                for (draw, image) in preview.layers() {
+                    layer = layer.child(
+                        place(draw, scale)
+                            .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill)),
+                    );
+                }
             }
             layer = layer.child(
                 place(r, scale)
@@ -200,12 +198,14 @@ impl Overlay {
             }
             let mut label = format!("{} × {}", r.w(), r.h());
             if snap {
-                let title = if e.title.is_empty() {
-                    l.t("ov.entire_screen")
+                label.push_str(" · ");
+                if e.title.is_empty() {
+                    label.push_str(l.text("ov.entire_screen"));
                 } else {
-                    e.title.chars().take(18).collect::<String>()
-                };
-                label.push_str(&format!(" · {} · {}", title, l.t("ov.snap_hint")));
+                    label.extend(e.title.chars().take(18));
+                }
+                label.push_str(" · ");
+                label.push_str(l.text("ov.snap_hint"));
             }
             let x = (r.l as f32 / scale)
                 .min((b.r as f32 / scale - 10. - label.chars().count() as f32 * 10.).max(8.))
@@ -277,9 +277,7 @@ fn badge(x: f32, y: f32, text: String, p: Palette) -> Div {
         .absolute()
         .left(px(x))
         .top(px(y))
-        .bg(p.toolbar)
-        .border_1()
-        .border_color(p.toolbar_line)
+        .map(toolbar_frame(p))
         .text_color(p.text)
         .font_family("Cascadia Mono")
         .text_size(px(12.))
@@ -349,7 +347,7 @@ impl Render for Overlay {
                                 .min(e.screen.h() as f32 / scale - 38.)
                                 .max(0.)))
                             .w(px(206.))
-                            .child(Input::new(input).aria_label(t(cx, "ov.tool_text"))),
+                            .child(Input::new(input).aria_label(lang(cx).text("ov.tool_text"))),
                     );
                 }
             } else if !e.dragging() {

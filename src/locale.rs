@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{collections::BTreeMap, fmt::Write, sync::LazyLock};
 use windows::Win32::Globalization::{GetUserDefaultLocaleName, GetUserDefaultUILanguage};
 use windows_registry::CURRENT_USER;
 
@@ -59,17 +59,19 @@ impl Language {
     pub fn pick<'a>(self, zh: &'a str, en: &'a str) -> &'a str {
         if self == Self::Chinese { zh } else { en }
     }
-    pub fn t(self, key: &str) -> String {
+    /// Static keys can flow straight into GPUI's shared strings.
+    pub fn text(self, key: &str) -> &str {
         CATALOG
             .get(key)
             .map(|pair| self.pick(&pair[0], &pair[1]))
             .unwrap_or(key)
-            .into()
+    }
+    pub fn t(self, key: &str) -> String {
+        self.text(key).to_owned()
     }
     pub fn format(self, key: &str, args: &[&dyn std::fmt::Display]) -> String {
-        let template = self.t(key);
-        let mut rest = template.as_str();
-        let mut result = String::new();
+        let mut rest = self.text(key);
+        let mut result = String::with_capacity(rest.len());
         for arg in args {
             let Some(i) = rest.find('%') else { break };
             result.push_str(&rest[..i]);
@@ -80,11 +82,11 @@ impl Language {
             else {
                 break;
             };
-            result.push_str(&match fmt {
-                "%.1f" => format!("{arg:.1}"),
-                "%.0f" => format!("{arg:.0}"),
-                _ => arg.to_string(),
-            });
+            let _ = match fmt {
+                "%.1f" => write!(result, "{arg:.1}"),
+                "%.0f" => write!(result, "{arg:.0}"),
+                _ => write!(result, "{arg}"),
+            };
             rest = &rest[fmt.len()..];
         }
         result.push_str(rest);

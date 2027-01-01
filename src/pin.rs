@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashSet, VecDeque},
     fs::{self, File},
-    io::{self, Read, Seek, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -63,24 +63,17 @@ impl Payload {
         }
     }
     pub fn bounds(&self, state: Transform, small: bool, dpi: f32) -> Rect {
+        let dip = |w, h| Pt::from_dip(w, h, dpi);
         let size = match self {
             Self::Image { base, .. } => state.size(base.dimensions(), small),
-            _ => {
-                let (w, h) = if small {
-                    (76, 76)
-                } else {
-                    match self {
-                        Self::Text(text) => (
-                            320,
-                            ((text.matches('\n').count() + 1) * 22 + 64).clamp(110, 460),
-                        ),
-                        Self::Color(_) => (248, 196),
-                        Self::File(_) => (264, 84),
-                        _ => unreachable!(),
-                    }
-                };
-                Pt::from_dip(w as f32, h as f32, dpi)
+            _ if small => dip(76., 76.),
+            Self::Text(text) => {
+                // Eighteen lines already fill the maximum card height.
+                let lines = 1 + text.matches('\n').take(17).count();
+                dip(320., (lines * 22 + 64).max(110) as f32)
             }
+            Self::Color(_) => dip(248., 196.),
+            Self::File(_) => dip(264., 84.),
         };
         Rect::xywh(state.position.x, state.position.y, size.x, size.y)
     }
@@ -165,16 +158,16 @@ impl Transform {
 
 enum Snapshot {
     Ram(Png),
-    Spilled(File),
+    Spilled(Arc<File>, usize),
     Card(Payload),
 }
 impl Snapshot {
     fn restore(self) -> Result<Payload> {
         let data = match self {
             Self::Ram(bytes) => bytes,
-            Self::Spilled(mut file) => {
-                let mut bytes = Vec::new();
-                file.read_to_end(&mut bytes)?;
+            Self::Spilled(file, len) => {
+                let mut bytes = vec![0; len];
+                crate::storage::read_at(&file, 0, &mut bytes)?;
                 bytes.into()
             }
             Self::Card(card) => return Ok(card),
@@ -213,7 +206,6 @@ impl Spill {
         fs::create_dir_all(dir)?;
         let mut file = tempfile::tempfile_in(dir)?;
         file.write_all(&source)?;
-        file.rewind()?;
         Ok(Self { source, file })
     }
 }
@@ -288,24 +280,36 @@ impl Restore {
             self.stack.pop_front();
         }
     }
-    fn overflow(&self, mut bytes: usize) -> Option<(usize, &Png)> {
+    fn overflow(&self, mut bytes: usize) -> Option<&Png> {
         let mut shared = HashSet::new();
-        for (i, (snapshot, _)) in self.stack.iter().enumerate().rev() {
+        for (snapshot, _) in self.stack.iter().rev() {
             if let Snapshot::Ram(png) = snapshot
                 && shared.insert(png.as_ptr())
             {
                 if png.len() > bytes {
-                    return Some((i, png));
+                    return Some(png);
                 }
                 bytes -= png.len();
             }
         }
         None
     }
+    // Multiple closed pins may share the same encoded snapshot. Read with
+    // explicit offsets so concurrent restores can also share one temporary file.
+    fn replace_shared(&mut self, spill: Spill) {
+        let file = Arc::new(spill.file);
+        for (snapshot, _) in &mut self.stack {
+            if let Snapshot::Ram(png) = snapshot
+                && Arc::ptr_eq(png, &spill.source)
+            {
+                *snapshot = Snapshot::Spilled(file.clone(), png.len());
+            }
+        }
+    }
     fn enforce(&mut self, dir: &Path, bytes: usize) {
-        while let Some((i, png)) = self.overflow(bytes) {
+        while let Some(png) = self.overflow(bytes) {
             match Spill::write(png.clone(), dir) {
-                Ok(spill) => self.stack[i].0 = Snapshot::Spilled(spill.file),
+                Ok(spill) => self.replace_shared(spill),
                 Err(e) => {
                     log::warn!("pin snapshot retained in RAM: {:?}", e.kind());
                     break;
@@ -314,15 +318,15 @@ impl Restore {
         }
     }
     pub fn spill_job(&self, dir: PathBuf) -> Option<impl FnOnce() -> io::Result<Spill> + use<>> {
-        let source = self.overflow(history::BUDGET)?.1.clone();
+        let source = self.overflow(history::BUDGET)?.clone();
         Some(move || Spill::write(source, &dir))
     }
     pub fn finish_spill(&mut self, spill: Spill) {
         // A restore or eviction may have changed the stack while writing.
-        if let Some((i, png)) = self.overflow(history::BUDGET)
+        if let Some(png) = self.overflow(history::BUDGET)
             && Arc::ptr_eq(png, &spill.source)
         {
-            self.stack[i].0 = Snapshot::Spilled(spill.file);
+            self.replace_shared(spill);
         }
     }
     pub fn take(&mut self) -> Option<ClosedPin> {
@@ -503,11 +507,22 @@ mod tests {
         assert_eq!(Arc::strong_count(&png), 4);
         r.enforce(d.path(), 0);
         assert_eq!(Arc::strong_count(&png), 1);
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 2); // blocked + one shared file
         drop(png);
         assert!(weak.upgrade().is_none());
         let (image, restored) = r.pop().unwrap().unwrap();
         assert_eq!(image.image().unwrap(), &base);
         assert_eq!(state, restored);
+        let a = r.take().unwrap();
+        let b = r.take().unwrap();
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| a.load().unwrap());
+            for (restored, transform) in [b.load().unwrap(), task.join().unwrap()] {
+                assert_eq!(restored.image().unwrap(), &base);
+                assert_eq!(transform, state);
+            }
+        });
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
         for n in 1..=13 {
             r.push(Payload::Text(n.to_string()), state, d.path())
                 .unwrap();

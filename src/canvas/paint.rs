@@ -2,19 +2,54 @@ use super::*;
 use image::Rgba;
 
 pub(super) fn blend(img: &mut RgbaImage, x: i32, y: i32, c: Color) {
-    if c[3] == 0 {
-        return;
+    if let Some(px) = img.get_pixel_mut_checked(x as _, y as _) {
+        blend_pixel(&mut px.0, c);
     }
-    let Some(px) = img.get_pixel_mut_checked(x as _, y as _) else {
-        return;
-    };
+}
+
+#[inline]
+fn blend_pixel(px: &mut Color, c: Color) {
+    match c[3] {
+        0 => (),
+        255 => *px = c,
+        a => {
+            let a = a as u32;
+            for (out, incoming) in px.iter_mut().zip([c[0], c[1], c[2], 255]) {
+                *out = ((incoming as u32 * a + *out as u32 * (255 - a) + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
+fn fill(span: &mut [Color], c: Color) {
     if c[3] == 255 {
-        px.0 = c;
+        span.fill(c);
+    } else {
+        span.iter_mut().for_each(|p| blend_pixel(p, c));
+    }
+}
+
+// Paint the gaps between holes. A single scan also handles overlapping spotlights.
+fn shade(img: &mut RgbaImage, area: Rect, holes: &mut [Rect], c: Color) {
+    if area.empty() || c[3] == 0 {
         return;
     }
-    let a = c[3] as u32;
-    for (out, incoming) in px.0.iter_mut().zip([c[0], c[1], c[2], 255]) {
-        *out = ((incoming as u32 * a + *out as u32 * (255 - a) + 127) / 255) as u8;
+    holes.sort_unstable_by_key(|r| r.l);
+    let w = img.width() as usize;
+    let pixels = img.as_chunks_mut::<4>().0;
+    for y in area.t..area.b {
+        let row = &mut pixels[y as usize * w..][..w];
+        let mut x = area.l;
+        for hole in holes
+            .iter()
+            .filter(|r| !r.empty() && (r.t..r.b).contains(&y))
+        {
+            if x < hole.l {
+                fill(&mut row[x as usize..hole.l.min(area.r) as usize], c);
+            }
+            x = x.max(hole.r).min(area.r);
+        }
+        fill(&mut row[x as usize..area.r as usize], c);
     }
 }
 fn coverage(c: Color, value: f64) -> Color {
@@ -26,44 +61,76 @@ fn coverage(c: Color, value: f64) -> Color {
     ]
 }
 pub fn disc(img: &mut RgbaImage, p: Pos, r: f64, c: Color) {
-    let b = rect(
-        (p.x - r - 1.).floor() as i32,
-        (p.y - r - 1.).floor() as i32,
-        (p.x + r + 2.).ceil() as i32,
-        (p.y + r + 2.).ceil() as i32,
-    )
-    .intersect(Rect::image(img));
-    for y in b.t..b.b {
-        for x in b.l..b.r {
-            let d = (x as f64 - p.x).hypot(y as f64 - p.y);
-            if d <= r + 0.5 {
-                blend(img, x, y, coverage(c, r + 0.5 - d))
-            }
+    let outer = r + 0.5;
+    let inner = (r - 0.5).max(0.);
+    let (w, h) = (img.width() as usize, img.height() as i32);
+    let rows = ((p.y - outer).floor() as i32).max(0)..((p.y + outer).ceil() as i32).min(h);
+    let pixels = img.as_chunks_mut::<4>().0;
+    for y in rows {
+        let dy = y as f64 - p.y;
+        let extent = |radius: f64| (radius * radius - dy * dy).max(0.).sqrt();
+        let outside = extent(outer);
+        let inside = extent(inner);
+        let start = ((p.x - outside).floor() as usize).min(w);
+        let end = ((p.x + outside).ceil() as usize).min(w);
+        let near = ((p.x - inside).ceil() as usize).min(w);
+        let far = ((p.x + inside).ceil() as usize).min(w);
+        let row = &mut pixels[y as usize * w..][..w];
+        fill(&mut row[near..far], c);
+        for x in (start..near).chain(far..end) {
+            let d = (x as f64 - p.x).hypot(dy);
+            blend_pixel(&mut row[x], coverage(c, outer - d));
         }
     }
 }
 pub fn line(img: &mut RgbaImage, start: Pos, end: Pos, c: Color, width: f64) {
+    line_at(img, start, end, c, width, Pt::default())
+}
+// Restrict the original sample indices, not the endpoints. Rebuilding a
+// shorter segment would change spacing and opacity along the visible path.
+pub(super) fn samples(
+    start: Pos,
+    end: Pos,
+    density: f64,
+    bounds: Rect,
+    radius: f64,
+) -> impl Iterator<Item = Pos> {
     let v = end - start;
-    let steps = ((v.len() * 1.5).ceil() as usize).max(1);
-    for i in 0..=steps {
-        disc(
-            img,
-            start + v * (i as f64 / steps as f64),
-            width.max(1.) / 2.,
-            c,
-        )
+    let steps = ((v.len() * density).ceil() as usize).max(1);
+    let (mut first, mut last) = (0, steps.saturating_add(1));
+    if steps == usize::MAX || bounds.empty() {
+        last = 0;
+    } else if steps > 64 {
+        for (p, d, lo, hi) in [
+            (start.x, v.x, bounds.l, bounds.r),
+            (start.y, v.y, bounds.t, bounds.b),
+        ] {
+            if d == 0. {
+                continue;
+            }
+            let a = (lo as f64 - radius - 1. - p) / d * steps as f64;
+            let b = (hi as f64 + radius + 1. - p) / d * steps as f64;
+            first = first.max(a.min(b).floor() as usize);
+            last = last.min((a.max(b).ceil() as usize).saturating_add(1));
+        }
+    }
+    (first..last).map(move |i| start + v * (i as f64 / steps as f64))
+}
+fn line_at(img: &mut RgbaImage, start: Pos, end: Pos, c: Color, width: f64, origin: Pt) {
+    let radius = width.max(1.) / 2.;
+    let bounds = Rect::image(img).shift(origin);
+    for point in samples(start, end, 1.5, bounds, radius) {
+        disc(img, point - origin.into(), radius, c)
     }
 }
 fn rectangle(img: &mut RgbaImage, a: &Annotation) {
     let r = a.area().intersect(Rect::image(img));
-    let inner = r.grow(-(a.stroke_width.round() as i32).max(1));
-    for y in r.t..r.b {
-        for x in r.l..r.r {
-            if a.filled || !inner.contains(pt(x, y)) {
-                blend(img, x, y, a.color)
-            }
-        }
-    }
+    let hole = if a.filled {
+        Rect::default()
+    } else {
+        r.grow(-(a.stroke_width.round() as i32).max(1))
+    };
+    shade(img, r, &mut [hole], a.color)
 }
 fn ellipse(img: &mut RgbaImage, a: &Annotation) {
     let r = a.area();
@@ -73,24 +140,56 @@ fn ellipse(img: &mut RgbaImage, a: &Annotation) {
     }
     let (cx, cy) = (r.l as f64 + rx, r.t as f64 + ry);
     let sw = a.stroke_width.max(1.5);
-    let outer = r.grow(sw as i32);
-    for y in outer.t..=outer.b {
-        for x in outer.l..=outer.r {
-            let d = ((x as f64 - cx) / rx).hypot((y as f64 - cy) / ry);
+    let outer = r.grow(sw as i32).intersect(Rect::image(img));
+    let (w, h) = (img.width() as usize, img.height() as i32);
+    let pixels = img.as_chunks_mut::<4>().0;
+    let edge = sw / 2. + 0.5;
+    let margin = if a.filled { 0. } else { edge / rx.min(ry) };
+    for y in outer.t..=outer.b.min(h - 1) {
+        let dy = (y as f64 - cy) / ry;
+        // Skip the interior of a hollow ellipse. Evaluate the original
+        // coverage on both edges, leaving a pixel of rounding tolerance.
+        let extent = |k: f64| rx * (k * k - dy * dy).max(0.).sqrt();
+        let outside = extent(1. + margin) + 1.;
+        let inside = (extent((1. - margin).max(0.)) - 1.).max(0.);
+        let left = outer.l.max((cx - outside).floor() as i32);
+        let right = outer.r.min((cx + outside).ceil() as i32).min(w as i32 - 1);
+        if left > right {
+            continue;
+        }
+        let row = &mut pixels[y as usize * w..][..w];
+        let near = ((cx - inside).ceil() as i32).clamp(left, right + 1);
+        let far = ((cx + inside).ceil() as i32).clamp(left, right + 1);
+        if a.filled {
+            fill(&mut row[near as usize..far as usize], a.color);
+        }
+        for x in (left..near).chain(far..=right) {
+            let d = ((x as f64 - cx) / rx).hypot(dy);
             if a.filled {
                 if d <= 1. {
-                    blend(img, x, y, a.color)
+                    blend_pixel(&mut row[x as usize], a.color)
                 }
             } else {
-                let amount = sw / 2. + 0.5 - (d - 1.).abs() * rx.min(ry);
-                if amount >= 0. {
-                    blend(img, x, y, coverage(a.color, amount))
-                }
+                let amount = edge - (d - 1.).abs() * rx.min(ry);
+                blend_pixel(&mut row[x as usize], coverage(a.color, amount));
             }
         }
     }
 }
-fn arrow(img: &mut RgbaImage, a: &Annotation) {
+/// Sample strokes in selection coordinates. Translating the endpoints
+/// before interpolation can round antialiased coverage differently.
+pub fn stroke(img: &mut RgbaImage, a: &Annotation, origin: Pt) {
+    if a.kind != Tool::Arrow {
+        let (mut c, mut width) = (a.color, a.stroke_width);
+        if a.kind == Tool::Highlight {
+            c[3] = 96;
+            width = (width * 3.5).max(14.)
+        }
+        for pair in a.points.windows(2) {
+            line_at(img, pair[0], pair[1], c, width, origin)
+        }
+        return;
+    }
     let v = a.end - a.start;
     let d = v.len();
     if d < 2. {
@@ -100,15 +199,16 @@ fn arrow(img: &mut RgbaImage, a: &Annotation) {
     let unit = pos(v.x / d, v.y / d);
     let base = a.end - unit * len;
     let wing = pos(-unit.y, unit.x) * (len * 0.62 * 0.5);
-    line(
+    line_at(
         img,
         a.start,
         a.end - unit * len * 0.72,
         a.color,
         a.stroke_width,
+        origin,
     );
     let [a1, b, c] = [a.end, base + wing, base - wing];
-    let r = bounds(&[a1, b, c]);
+    let r = bounds(&[a1, b, c]).intersect(Rect::image(img).shift(origin));
     let edge = |a: Pos, b: Pos, p: Pos| (p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x);
     let area = edge(a1, b, c);
     if area.abs() < 1e-6 {
@@ -121,7 +221,7 @@ fn arrow(img: &mut RgbaImage, a: &Annotation) {
                 .iter()
                 .all(|v| *v * area >= 0.)
             {
-                blend(img, x, y, a.color)
+                blend(img, x - origin.x, y - origin.y, a.color)
             }
         }
     }
@@ -131,6 +231,9 @@ fn arrow(img: &mut RgbaImage, a: &Annotation) {
 /// row. Same 7×13 metrics and U+FFFD fallback as the baseline export font.
 /// Source and attribution are recorded in resources/fixed-7x13.LICENSE.
 pub fn text(img: &mut RgbaImage, origin: Pt, s: &str, c: Color) {
+    if origin.y >= img.height() as i32 || origin.y < -13 {
+        return;
+    }
     const GLYPHS: &[u8; 96 * 13] = include_bytes!("../../resources/fixed-7x13.bin");
     let alpha = c[3] as u32;
     let src = c.map(|v| v as u32 * 257 * alpha / 255);
@@ -209,7 +312,7 @@ fn rounded(src: &RgbaImage, style: &Style) -> RgbaImage {
             let start = (sy as usize * w as usize + inset as usize) * 4;
             let end = start + (w - 2 * inset) as usize * 4;
             let row = &src.as_raw()[start..end];
-            if row.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
+            if opaque(row) {
                 let at = (y as usize * width as usize + (pad + inset) as usize) * 4;
                 dst.as_mut()[at..at + row.len()].copy_from_slice(row);
                 (inset, w - inset)
@@ -267,12 +370,11 @@ fn compose(
     if annotations.is_empty() && style.plain() {
         return img;
     }
-    let alpha = img.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
+    let alpha = !is_opaque(&img);
     if alpha {
         for p in img.pixels_mut() {
-            for i in 0..3 {
-                p[i] = ((p[i] as u32 * 257 * p[3] as u32 / 255) >> 8) as u8;
-            }
+            let rgb = premul(&p.0);
+            p.0[..3].copy_from_slice(&rgb);
         }
     }
     let mut spots = Vec::new();
@@ -289,29 +391,16 @@ fn compose(
         }
     }
     if !spots.is_empty() {
-        for y in 0..img.height() as i32 {
-            for x in 0..img.width() as i32 {
-                if !spots.iter().any(|s| s.contains(pt(x, y))) {
-                    blend(&mut img, x, y, [15, 23, 42, 135]);
-                }
-            }
-        }
+        let area = Rect::image(&img);
+        shade(&mut img, area, &mut spots, [15, 23, 42, 135]);
     }
     let mut marked = false;
     for a in annotations {
         match a.kind {
             Tool::Rect => rectangle(&mut img, a),
             Tool::Ellipse => ellipse(&mut img, a),
-            Tool::Arrow => arrow(&mut img, a),
-            Tool::Brush | Tool::Polyline | Tool::Highlight => {
-                let (mut c, mut width) = (a.color, a.stroke_width);
-                if a.kind == Tool::Highlight {
-                    c[3] = 96;
-                    width = (width * 3.5).max(14.)
-                }
-                for pair in a.points.windows(2) {
-                    line(&mut img, pair[0], pair[1], c, width)
-                }
+            Tool::Arrow | Tool::Brush | Tool::Polyline | Tool::Highlight => {
+                stroke(&mut img, a, Pt::default())
             }
             Tool::Step => {
                 let r = (a.font_size * 0.75).max(14.);
@@ -321,8 +410,8 @@ fn compose(
                 text(
                     &mut img,
                     pt(
-                        a.start.x as i32 - label.len() as i32 * 7 / 2,
-                        a.start.y as i32 - 6,
+                        (a.start.x as i32).saturating_sub(label.len() as i32 * 7 / 2),
+                        (a.start.y as i32).saturating_sub(6),
                     ),
                     &label,
                     [255; 4],

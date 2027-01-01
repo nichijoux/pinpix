@@ -142,6 +142,116 @@ fn blocked_directory_low_space_and_corruption() {
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 #[test]
+fn sparse_spill_preserves_offsets_crc_and_trim_ownership() {
+    let dir = tempdir().unwrap();
+    let mut state = 789u32;
+    let reference = RgbaImage::from_fn(517, 137, |_, _| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        Rgba(state.to_le_bytes())
+    });
+    let len = reference.len();
+    let mut cache = Cache::new(dir.path().into(), reference.dimensions(), 15);
+    cache.budget = len;
+    cache.push(&reference).unwrap();
+    assert_eq!(cache.memory(), len);
+    let mut frames = Vec::new();
+    for offsets in [
+        &[0usize][..],
+        &[256],
+        &[567, 1089, len - 1],
+        &[len - 1],
+        &[len - 1],
+        &[],
+    ] {
+        let mut frame = reference.clone();
+        for &i in offsets {
+            frame.as_mut()[i] ^= 0xab;
+        }
+        cache.push(&frame).unwrap();
+        frames.push(frame);
+    }
+    assert!((1..=2048).contains(&cache.disk()));
+    let mut clip = cache.finish();
+    let part = clip.trim(1, 6);
+    clip.close();
+    for i in [4, 0, 1, 2, 5, 3] {
+        assert_eq!(part.repeated(i), i == 4);
+        assert_eq!(part.frame(i).unwrap(), frames[i]);
+    }
+    let Block::Disk(disk) = &part.blocks[2] else {
+        panic!()
+    };
+    // Corrupt the offset while leaving the actual pixels intact.
+    let mut id = [0u8; 4];
+    read_at(&disk.file, disk.at, &mut id).unwrap();
+    id[0] ^= 1;
+    append(&disk.file, disk.at, &id).unwrap();
+    assert!(part.frame(2).is_err());
+    assert_eq!(part.frame(3).unwrap(), frames[3]);
+    drop(part);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn stationary_compressed_frames_resume_after_a_change() {
+    let dir = tempdir().unwrap();
+    let mut frame = RgbaImage::from_pixel(768, 256, Rgba([124, 38, 16, 255]));
+    let mut cache = Cache::new(dir.path().into(), frame.dimensions(), 20);
+    for i in [7, 7, 7, 0, 0, 1, 1, 1] {
+        frame.put_pixel(651, 220, Rgba([i; 4]));
+        cache.push(&frame).unwrap();
+    }
+    let clip = cache.finish();
+    for (n, i) in [7, 7, 7, 0, 0, 1, 1, 1].into_iter().enumerate() {
+        assert_eq!(clip.repeated(n), !matches!(n, 0 | 3 | 5));
+        frame.put_pixel(651, 220, Rgba([i; 4]));
+        assert_eq!(clip.frame(n).unwrap(), frame);
+    }
+}
+
+#[test]
+fn full_index_is_shared_and_raw_disk_reads_still_verify_the_crc() {
+    let dir = tempdir().unwrap();
+    let mut cache = Cache::new(dir.path().into(), (1, 1), 15);
+    cache.budget = 0;
+    let pixel = sample(1, 1, 42);
+    cache.push(&pixel).unwrap();
+    cache.push(&pixel).unwrap();
+    let mut original = cache.finish();
+    let full = original.trim(-1, 100);
+    assert!(Arc::ptr_eq(&full.blocks, &original.blocks));
+    original.close();
+    let mut reader = Reader::default();
+    let mut dest = RgbaImage::new(0, 0);
+    reader.read(&full, 1, &mut dest).unwrap();
+    assert_eq!(dest, pixel);
+    assert!(reader.bytes.is_empty());
+    let Block::Disk(disk) = &full.blocks[0] else {
+        panic!()
+    };
+    append(&disk.file, disk.at, &[0; 4]).unwrap();
+    assert!(
+        reader
+            .read(&full, 0, &mut dest)
+            .unwrap_err()
+            .to_string()
+            .contains("corrupt")
+    );
+}
+
+#[test]
+fn raw_frames_use_only_the_visible_pixels() {
+    let img = RgbaImage::from_raw(1, 1, vec![10, 20, 30, 255, 0, 1, 2, 3]).unwrap();
+    let clip = Clip::raw(vec![Arc::new(img.clone())], 12);
+    let mut dest = img;
+    Reader::default().read(&clip, 0, &mut dest).unwrap();
+    assert_eq!(dest.as_raw(), &[10, 20, 30, 255]);
+    assert_eq!(clip.frame(0).unwrap(), dest);
+}
+
+#[test]
 fn nested_trim_and_recycled_buffer() {
     let dir = tempdir().unwrap();
     let mut cache = Cache::new(dir.path().to_owned(), (64, 35), 10);

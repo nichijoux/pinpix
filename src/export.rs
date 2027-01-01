@@ -10,25 +10,38 @@ use image::{
 };
 use std::{io::Write, sync::Arc};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Format {
-    #[default]
-    Png,
-    Jpeg,
-    WebP,
-    Pdf,
+// Keep the UI order, default (first item) and file extension in sync.
+macro_rules! formats {
+    ($($kind:ident => ($label:literal, $ext:literal)),+ $(,)?) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum Format { $($kind),+ }
+
+        impl Format {
+            pub const VALUES: [Self; [$($label),+].len()] = [$(Self::$kind),+];
+            pub const LABELS: [&'static str; Self::VALUES.len()] = [$($label),+];
+            pub fn ext(self) -> &'static str {
+                match self { $(Self::$kind => $ext,)+ }
+            }
+        }
+        impl Default for Format {
+            fn default() -> Self { Self::VALUES[0] }
+        }
+    };
+}
+pub(crate) use formats;
+
+formats! {
+    Png => ("PNG", "png"),
+    Jpeg => ("JPEG", "jpg"),
+    WebP => ("WebP", "webp"),
+    Pdf => ("PDF", "pdf"),
 }
 impl Format {
-    pub const VALUES: [Self; 4] = [Self::Png, Self::Jpeg, Self::WebP, Self::Pdf];
-    pub fn ext(self) -> &'static str {
-        match self {
-            Self::Png => "png",
-            Self::Jpeg => "jpg",
-            Self::WebP => "webp",
-            Self::Pdf => "pdf",
-        }
-    }
     pub fn parse(s: &str) -> Self {
+        let s = s.trim();
+        if s.eq_ignore_ascii_case("jpeg") {
+            return Self::Jpeg;
+        }
         Self::VALUES
             .into_iter()
             .find(|f| f.ext().eq_ignore_ascii_case(s))
@@ -46,24 +59,30 @@ pub fn size_text(n: usize) -> String {
 }
 pub fn jpeg(img: &RgbaImage, quality: i32) -> Result<Vec<u8>> {
     let mut data = Vec::new();
-    let mut rgb = Vec::with_capacity(img.len() / 4 * 3);
     // JPEG has no alpha channel. The baseline encodes premultiplied RGB.
-    for p in img.pixels() {
-        if p[3] == 255 {
-            rgb.extend_from_slice(&p.0[..3]);
-        } else {
-            for c in &p.0[..3] {
-                rgb.push(((*c as u32 * 257 * p[3] as u32 / 255) >> 8) as u8);
-            }
-        }
-    }
+    let rgb: Vec<_> = canvas::rgba(img)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(canvas::premul)
+        .collect();
     JpegEncoder::new_with_quality(&mut data, quality as u8).write_image(
-        &rgb,
+        rgb.as_flattened(),
         img.width(),
         img.height(),
         ExtendedColorType::Rgb8,
     )?;
     Ok(data)
+}
+/// Share the same fast, adaptive RGBA encoder for history, static exports
+/// and the IDAT streams of APNG frames.
+pub(crate) fn write_png(img: &RgbaImage, out: &mut Vec<u8>) -> image::ImageResult<()> {
+    PngEncoder::new(out).write_image(
+        canvas::rgba(img),
+        img.width(),
+        img.height(),
+        ExtendedColorType::Rgba8,
+    )
 }
 pub fn encode(img: &RgbaImage, format: Format, quality: i32) -> Result<Vec<u8>> {
     let (w, h) = img.dimensions();
@@ -75,9 +94,7 @@ pub fn encode(img: &RgbaImage, format: Format, quality: i32) -> Result<Vec<u8>> 
     };
     let mut bytes = Vec::new();
     match format {
-        Format::Png => {
-            PngEncoder::new(&mut bytes).write_image(img, w, h, ExtendedColorType::Rgba8)?
-        }
+        Format::Png => write_png(img, &mut bytes)?,
         Format::Jpeg => return jpeg(img, quality),
         Format::WebP => return crate::record::still(img),
         Format::Pdf => return pdf(&jpeg(img, quality)?, w, h),
@@ -160,6 +177,8 @@ pub struct Output {
     pub dimensions: (u32, u32),
     pub thumb: RgbaImage,
     pub bytes: Arc<[u8]>,
+    /// Copy can borrow an existing preview without extending the cache budget.
+    pub rendered: std::sync::Weak<RgbaImage>,
 }
 pub struct Update {
     pub request: Request,
@@ -178,24 +197,16 @@ impl Preview {
     ) -> std::io::Result<(Self, async_channel::Receiver<Update>)> {
         let (send, work) = async_channel::bounded::<Request>(1);
         let (deliver, events) = async_channel::bounded(1);
-        let jobs = jobs.clone();
         let stop = crate::task::Cancel::default();
         let lease = jobs.start(stop.clone());
         std::thread::Builder::new()
             .name("image-preview".into())
             .spawn(move || {
                 let _lease = lease;
-                let next = || {
-                    futures_lite::future::block_on(futures_lite::future::or(
-                        async {
-                            jobs.closing().await;
-                            None
-                        },
-                        async { work.recv().await.ok() },
-                    ))
-                };
                 let mut cached: Option<(Style, Arc<RgbaImage>)> = None;
-                while let Some(request) = next() {
+                let mut lossless: Option<(Format, Arc<[u8]>)> = None;
+                let mut thumb = None;
+                while let Ok(request) = stop.block_on(work.recv()) {
                     if work.is_closed() || stop.stopped() {
                         break;
                     }
@@ -203,21 +214,41 @@ impl Preview {
                         .take()
                         .filter(|(s, _)| s == &request.style)
                         .map(|(_, img)| img)
-                        .unwrap_or_else(|| source.render(&request.style));
+                        .unwrap_or_else(|| {
+                            lossless = None;
+                            thumb = None;
+                            source.render(&request.style)
+                        });
                     if Arc::ptr_eq(&source.image, &image) || image.len() <= 16 << 20 {
                         cached = Some((request.style.clone(), image.clone()))
                     }
                     if !work.is_empty() || work.is_closed() || stop.stopped() {
                         continue;
                     }
-                    let encoded = encode(&image, request.format, request.quality);
+                    // PNG and VP8L ignore JPEG quality. Share the last payload
+                    // for this render across duplicate or coalesced requests.
+                    let format = request.format;
+                    let encoded = match &lossless {
+                        Some((f, bytes)) if *f == format => Ok(bytes.clone()),
+                        _ => encode(&image, format, request.quality).map(Arc::<[u8]>::from),
+                    };
+                    if let Ok(bytes) = &encoded
+                        && matches!(format, Format::Png | Format::WebP)
+                        && bytes.len() <= 16 << 20
+                        && cached.is_some()
+                    {
+                        lossless = Some((format, bytes.clone()));
+                    }
                     if !work.is_empty() || work.is_closed() || stop.stopped() {
                         continue;
                     }
                     let result = encoded.map(|data| Output {
                         dimensions: image.dimensions(),
-                        thumb: history::thumbnail(&image, 460, 280),
-                        bytes: data.into(),
+                        rendered: Arc::downgrade(&image),
+                        thumb: thumb
+                            .get_or_insert_with(|| history::thumbnail(&image, 460, 280))
+                            .clone(),
+                        bytes: data,
                     });
                     if deliver.force_send(Update { request, result }).is_err() {
                         break;

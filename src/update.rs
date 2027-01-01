@@ -12,11 +12,10 @@ use reqwest::{
     header::{ACCEPT, LOCATION, USER_AGENT},
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
     fs,
-    io::{BufWriter, Read, Write},
+    io::BufWriter,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
@@ -30,7 +29,6 @@ const WEB: &str = "https://github.com";
 const API: &str = "https://api.github.com";
 const BODY_LIMIT: usize = 2 << 20;
 const CHECKSUM_LIMIT: usize = 64 << 10;
-const TRANSFER_BUFFER: usize = 128 * 1024;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -167,13 +165,9 @@ impl Metadata {
     }
 }
 
-async fn read_limited(mut response: Response, limit: usize, cancel: &Cancel) -> Result<Vec<u8>> {
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
-        cancel.check()?;
-        ensure!(body.len() + chunk.len() <= limit, "响应超出大小限制");
-        body.extend_from_slice(&chunk);
-    }
+async fn read_limited(response: Response, limit: usize, cancel: &Cancel) -> Result<Vec<u8>> {
+    let body = http::prefix(response, limit + 1, cancel).await?;
+    ensure!(body.len() <= limit, "响应超出大小限制");
     Ok(body)
 }
 
@@ -368,7 +362,7 @@ impl Asset {
         mut progress: impl FnMut(Progress),
     ) -> Result<PathBuf> {
         let target = dir.join(&self.name);
-        if matches_cache(&target, self.size, expected, cancel) {
+        if self.size > 0 && http::verified_file(&target, Some(self.size), expected, cancel) {
             cancel.check()?;
             progress(Progress {
                 percent: 100.,
@@ -380,7 +374,7 @@ impl Asset {
         }
 
         cancel.check()?;
-        let mut response = client
+        let response = client
             .get(&self.url)
             .header(USER_AGENT, "PinPix-Updater")
             .send()
@@ -398,19 +392,11 @@ impl Asset {
             .prefix("PinPix-")
             .suffix(".part")
             .tempfile_in(dir)?;
-        let mut writer = BufWriter::with_capacity(TRANSFER_BUFFER, part);
-        let mut hasher = Sha256::new();
-        let mut received = 0u64;
+        let mut writer = BufWriter::with_capacity(http::TRANSFER_BUFFER, part);
         let started = Instant::now();
-        let mut last = started;
         let speed = |bytes: u64| (bytes as f64 / started.elapsed().as_secs_f64().max(0.05)) as u64;
-        while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
-            cancel.check()?;
-            received += chunk.len() as u64;
-            ensure!(total == 0 || received <= total, "更新包超出预期大小");
-            hasher.update(&chunk);
-            writer.write_all(&chunk)?;
-            if last.elapsed() >= Duration::from_millis(80) {
+        let (received, digest) =
+            http::download_into(response, &mut writer, total, cancel, |received| {
                 let percent = if total == 0 {
                     0.
                 } else {
@@ -422,17 +408,14 @@ impl Asset {
                     total,
                     speed_bps: speed(received),
                 });
-                cancel.check()?;
-                last = Instant::now();
-            }
-        }
-        cancel.check()?;
+            })
+            .await?;
         ensure!(
             received > 0 && (total == 0 || received == total),
             "更新包不完整"
         );
         ensure!(
-            format!("{:x}", hasher.finalize()) == expected,
+            digest == expected,
             "更新包 SHA-256 校验失败，文件可能已损坏"
         );
         let part = writer.into_inner().map_err(|e| e.into_error())?;
@@ -449,29 +432,6 @@ impl Asset {
         });
         Ok(target)
     }
-}
-
-// A failed launcher can leave a complete package. Always revalidate it
-// against this request's manifest, even if the name and length are unchanged.
-fn matches_cache(path: &Path, size: u64, expected: &str, cancel: &Cancel) -> bool {
-    if size == 0
-        || !fs::symlink_metadata(path).is_ok_and(|m| storage::regular(&m) && m.len() == size)
-    {
-        return false;
-    }
-    let Ok(mut file) = fs::File::open(path) else {
-        return false;
-    };
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0; TRANSFER_BUFFER];
-    while !cancel.stopped() {
-        match file.read(&mut buffer) {
-            Ok(0) => return format!("{:x}", hasher.finalize()) == expected,
-            Ok(n) => hasher.update(&buffer[..n]),
-            Err(_) => return false,
-        }
-    }
-    false
 }
 
 #[cfg(test)]

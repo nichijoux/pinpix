@@ -8,7 +8,7 @@ use windows::{
         Graphics::Gdi::*,
         UI::{HiDpi::*, WindowsAndMessaging::*},
     },
-    core::BOOL,
+    core::{BOOL, Owned},
 };
 
 #[derive(Debug, Clone)]
@@ -158,18 +158,22 @@ pub struct Grabber {
     bounds: Rect,
     screen: HDC,
     memory: HDC,
-    bitmap: HBITMAP,
+    bitmap: Owned<HBITMAP>,
     old: HGDIOBJ,
     bits: *mut u8,
 }
 impl Grabber {
     pub fn new(bounds: Rect) -> Result<Self> {
         ensure!(!bounds.empty(), "empty capture region");
+        ensure!(
+            bounds.area() <= (isize::MAX / 4) as i64,
+            "capture region too large"
+        );
         let mut s = Self {
             bounds,
             screen: unsafe { GetDC(None) },
             memory: HDC::default(),
-            bitmap: HBITMAP::default(),
+            bitmap: Owned::default(),
             old: HGDIOBJ::default(),
             bits: ptr::null_mut(),
         };
@@ -189,11 +193,12 @@ impl Grabber {
             ..Default::default()
         };
         let mut raw = ptr::null_mut();
-        s.bitmap =
+        let bitmap =
             unsafe { CreateDIBSection(Some(s.screen), &info, DIB_RGB_COLORS, &mut raw, None, 0) }?;
+        s.bitmap = unsafe { Owned::new(bitmap) };
         ensure!(!raw.is_null(), "CreateDIBSection");
         s.bits = raw.cast();
-        s.old = unsafe { SelectObject(s.memory, s.bitmap.into()) };
+        s.old = unsafe { SelectObject(s.memory, bitmap.into()) };
         ensure!(!s.old.is_invalid(), "SelectObject");
         Ok(s)
     }
@@ -207,7 +212,8 @@ impl Grabber {
     }
     fn read_dc(&mut self, src: HDC, pos: Pt, out: &mut RgbaImage) -> Result<()> {
         let (w, h) = (self.bounds.w(), self.bounds.h());
-        if out.dimensions() != (w as u32, h as u32) {
+        let len = w as usize * h as usize * 4;
+        if out.dimensions() != (w as u32, h as u32) || out.len() != len {
             *out = RgbaImage::new(w as u32, h as u32)
         }
         unsafe {
@@ -222,16 +228,11 @@ impl Grabber {
                 pos.y,
                 SRCCOPY | CAPTUREBLT,
             )?;
-            let _ = GdiFlush();
-            let bytes = std::slice::from_raw_parts(self.bits, out.len());
-            for (pixel, bgra) in out
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(bytes.as_chunks::<4>().0)
-            {
-                pixel.copy_from_slice(&[bgra[2], bgra[1], bgra[0], 255]);
-            }
+            GdiFlush().ok()?;
+            // This DIB is 32-bpp, top down, with no extra row padding.
+            // Its mapping length is independent of the caller's buffer.
+            let bytes = std::slice::from_raw_parts(self.bits, len);
+            crate::canvas::swap_red_blue(bytes, out, true);
         }
         Ok(())
     }
@@ -241,9 +242,6 @@ impl Drop for Grabber {
         unsafe {
             if !self.old.is_invalid() {
                 let _ = SelectObject(self.memory, self.old);
-            }
-            if !self.bitmap.is_invalid() {
-                let _ = DeleteObject(self.bitmap.into());
             }
             if !self.memory.is_invalid() {
                 let _ = DeleteDC(self.memory);
@@ -266,12 +264,16 @@ mod tests {
         let source = Grabber::new(r).unwrap();
         let mut dest = Grabber::new(r).unwrap();
         let mut image = RgbaImage::new(0, 0);
+        dest.read_dc(source.memory, pt(0, 0), &mut image).unwrap();
+        assert_eq!(image.dimensions(), (11, 7));
+        let mut image = RgbaImage::from_raw(11, 7, vec![0; 11 * 7 * 4 + 2048]).unwrap();
         let mut address = ptr::null();
         for i in 0..50 {
             unsafe {
                 SetPixel(source.memory, 10, 6, COLORREF(0xDD3300 + i));
             }
             dest.read_dc(source.memory, pt(0, 0), &mut image).unwrap();
+            assert_eq!(image.len(), 11 * 7 * 4);
             assert_eq!(image.get_pixel(10, 6).0, [i as u8, 0x33, 0xDD, 255]);
             if i != 0 {
                 assert_eq!(address, image.as_ptr());

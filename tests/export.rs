@@ -45,6 +45,27 @@ fn extract_jpeg(pdf: &[u8]) -> &[u8] {
     stream.unwrap()
 }
 #[test]
+fn larger_backing_storage_never_reaches_image_outputs() {
+    use pinpix::{canvas::bgra_copy, history, native::clipboard};
+    let expected = RgbaImage::from_pixel(19, 7, Rgba([30, 20, 60, 255]));
+    let mut bytes = expected.as_raw().clone();
+    bytes.extend_from_slice(&[0, 1, 2, 3, 4, 5]);
+    let padded = RgbaImage::from_raw(19, 7, bytes).unwrap();
+    assert_eq!(clipboard::dib(&padded), clipboard::dib(&expected));
+    assert_eq!(bgra_copy(&padded), bgra_copy(&expected));
+    assert_eq!(
+        history::encode(&padded).unwrap(),
+        history::encode(&expected).unwrap()
+    );
+    for fmt in Format::VALUES {
+        assert_eq!(
+            encode(&padded, fmt, 90).unwrap(),
+            encode(&expected, fmt, 90).unwrap()
+        );
+    }
+}
+
+#[test]
 fn static_images_and_pdf_page() {
     let input = Arc::new(RgbaImage::from_pixel(96, 48, Rgba([20, 60, 184, 255])));
     let plain = Source::new(input.clone(), &[]);
@@ -119,6 +140,55 @@ fn transparency_quality_and_limits() {
         assert_eq!(size_text(n), expected)
     }
 }
+#[test]
+fn lossless_preview_reuses_bytes_only_for_the_same_render_and_format() {
+    let base = Arc::new(RgbaImage::from_pixel(84, 60, Rgba([4, 8, 9, 255])));
+    let (worker, rx) = Preview::new(Source::new(base.clone(), &[])).unwrap();
+    let preview = |format, quality, shadow_size| {
+        let request = Request {
+            format,
+            quality,
+            style: Style {
+                shadow_size,
+                ..Default::default()
+            },
+        };
+        worker.submit(request.clone());
+        let reply = rx.recv_blocking().unwrap();
+        assert_eq!(reply.request, request);
+        let out = reply.result.unwrap();
+        let rendered = out.rendered.upgrade().unwrap();
+        assert_eq!(rendered.as_ref(), &out.thumb);
+        assert_eq!(Arc::ptr_eq(&rendered, &base), shadow_size == 0);
+        assert_eq!(
+            out.bytes.as_ref(),
+            encode(&out.thumb, format, quality).unwrap()
+        );
+        out.bytes
+    };
+    for format in [Format::Png, Format::WebP] {
+        let a = preview(format, 65, 0);
+        assert!(Arc::ptr_eq(&a, &preview(format, 95, 0)));
+        assert_ne!(a, preview(format, 65, 5));
+    }
+    for format in [Format::Jpeg, Format::Pdf] {
+        assert_ne!(preview(format, 30, 0), preview(format, 99, 0));
+    }
+    worker.submit(Request {
+        style: Style {
+            shadow_size: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let first = rx.recv_blocking().unwrap().result.unwrap();
+    assert!(first.rendered.upgrade().is_some());
+    worker.submit(Request::default());
+    let second = rx.recv_blocking().unwrap().result.unwrap();
+    assert!(first.rendered.upgrade().is_none());
+    assert!(Arc::ptr_eq(&base, &second.rendered.upgrade().unwrap()));
+}
+
 #[test]
 fn preview_coalesces_errors_and_detaches_path() {
     let base = Arc::new(RgbaImage::new(16385, 3));

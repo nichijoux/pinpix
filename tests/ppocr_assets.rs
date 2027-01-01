@@ -12,6 +12,7 @@ fn download_verified_wheel_and_models() {
     models::install(&dir, &Cancel::default(), |p| {
         assert_eq!(p.count, 3);
         assert!((1..=3).contains(&p.index));
+        assert!((percent..=100.).contains(&p.percent));
         if p.stage != last {
             println!("{}", p.stage);
             last = p.stage;

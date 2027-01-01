@@ -2,10 +2,7 @@
 //! may outlast the history row and share its allocation.
 use crate::storage;
 use chrono::{DateTime, Local};
-use image::{
-    ImageEncoder, RgbaImage,
-    codecs::png::{CompressionType, FilterType, PngEncoder},
-};
+use image::RgbaImage;
 use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
@@ -19,33 +16,11 @@ pub const MAX_ENTRIES: usize = 18;
 pub type Png = Arc<[u8]>;
 pub fn encode(img: &RgbaImage) -> image::ImageResult<Png> {
     let mut out = Vec::new();
-    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Adaptive)
-        .write_image(
-            img,
-            img.width(),
-            img.height(),
-            image::ExtendedColorType::Rgba8,
-        )?;
+    crate::export::write_png(img, &mut out)?;
     Ok(out.into())
 }
 pub fn thumbnail(src: &RgbaImage, max_w: u32, max_h: u32) -> RgbaImage {
-    let (w, h) = src.dimensions();
-    if w == 0 || h == 0 {
-        return RgbaImage::new(1, 1);
-    }
-    let s = (max_w as f64 / w as f64)
-        .min(max_h as f64 / h as f64)
-        .min(1.);
-    RgbaImage::from_fn(
-        ((w as f64 * s).round() as u32).max(1),
-        ((h as f64 * s).round() as u32).max(1),
-        |x, y| {
-            *src.get_pixel(
-                ((x as f64 / s) as u32).min(w - 1),
-                ((y as f64 / s) as u32).min(h - 1),
-            )
-        },
-    )
+    crate::stitch::View::from(src).preview(max_w, max_h)
 }
 
 #[derive(Clone)]
@@ -181,9 +156,6 @@ impl History {
     }
     pub fn record(&mut self, img: &RgbaImage, png: Png, title: String) -> Entry {
         let digest: [u8; 32] = Sha256::digest(&png).into();
-        self.insert(img, png, title, digest)
-    }
-    fn insert(&mut self, img: &RgbaImage, png: Png, title: String, digest: [u8; 32]) -> Entry {
         let stamp = self.reserve();
         self.insert_at(stamp, img, png, title, digest)
     }
@@ -195,17 +167,14 @@ impl History {
         title: String,
         digest: [u8; 32],
     ) -> Entry {
-        let CaptureStamp {
-            sequence,
-            time: now,
-        } = stamp;
+        let CaptureStamp { sequence, time } = stamp;
         let item = if let Some(i) = self.entries.iter().position(|e| e.digest == digest) {
             if self.entries[i].sequence > sequence {
                 return self.entries[i].clone();
             }
             let mut old = self.entries.remove(i).unwrap();
             old.sequence = sequence;
-            old.time = now;
+            old.time = time;
             if old.title.is_empty() {
                 old.title = title
             }
@@ -216,7 +185,7 @@ impl History {
                 id: self.next,
                 sequence,
                 title,
-                time: now,
+                time,
                 size: img.dimensions(),
                 png,
                 thumb: Arc::new(thumbnail(img, 240, 140)),

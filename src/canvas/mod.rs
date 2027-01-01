@@ -5,7 +5,7 @@ mod paint;
 use crate::geometry::{Pt, Rect, pt, rect};
 pub use effects::{blur, erase};
 use image::RgbaImage;
-pub use paint::{disc, line, render, render_owned, text};
+pub use paint::{disc, line, render, render_owned, stroke, text};
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, Mul, Sub};
 
@@ -112,12 +112,18 @@ pub struct Annotation {
     pub points: Vec<Pos>,
 }
 impl Annotation {
+    pub fn extend_to(&mut self, point: Pos) {
+        self.end = point;
+        if self.kind.path() {
+            self.points.push(point);
+        }
+    }
     pub fn area(&self) -> Rect {
         Rect::between(self.start.pixel(), self.end.pixel())
     }
     pub fn bounds(&self) -> Rect {
         let (x, y) = (self.start.x as i32, self.start.y as i32);
-        let pad = self.stroke_width.ceil() as i32 + 6;
+        let pad = (self.stroke_width.ceil() as i32).saturating_add(6);
         let area = Rect::between(pt(x, y), pt(self.end.x as i32, self.end.y as i32));
         match self.kind {
             k if k.path() => {
@@ -129,8 +135,8 @@ impl Annotation {
             }
             Tool::Step => rect(x, y, x, y).grow((self.font_size * 0.85).max(14.) as i32),
             Tool::Text => Rect::xywh(
-                x - 4,
-                y - 4,
+                x.saturating_sub(4),
+                y.saturating_sub(4),
                 4 + (self.text.chars().count() as i32 * (self.font_size * 0.75) as i32 + 16)
                     .max(48),
                 4 + ((self.font_size * 1.5) as i32 + 8).max(24),
@@ -194,10 +200,98 @@ pub fn bounds(poly: &[Pos]) -> Rect {
         hi.y.ceil() as i32,
     )
 }
+/// ImageBuffer allows trailing storage. Encoders and native transfers must
+/// see exactly the visible image, even when the caller reused a larger Vec.
+pub(crate) fn rgba(img: &RgbaImage) -> &[u8] {
+    &img.as_raw()[..img.width() as usize * img.height() as usize * 4]
+}
+
+pub fn is_opaque(img: &RgbaImage) -> bool {
+    opaque(rgba(img))
+}
+
+/// AND the alpha bytes in batches, so opaque images can be checked in
+/// parallel and transparent ones still exit early.
+pub(crate) fn opaque(rgba: &[u8]) -> bool {
+    rgba.as_chunks::<4>().0.chunks(256).all(|pixels| {
+        pixels
+            .iter()
+            .fold(u32::MAX, |v, p| v & u32::from_le_bytes(*p))
+            >= 0xff00_0000
+    })
+}
+
+#[inline]
+pub(crate) fn premul(&[r, g, b, a]: &Color) -> [u8; 3] {
+    if a == 255 {
+        [r, g, b]
+    } else {
+        [r, g, b].map(|v| ((v as u32 * 257 * a as u32 / 255) >> 8) as u8)
+    }
+}
+
+/// Split a destination into disjoint full rows. The caller paints one
+/// strip. If a worker cannot start, finish synchronously after joining.
+pub(crate) fn draw_rows(
+    img: &mut RgbaImage,
+    budget: usize,
+    paint: impl Fn(usize, &mut [Color]) + Sync,
+) {
+    use std::thread;
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let out = &mut img.as_chunks_mut::<4>().0[..w * h];
+    let workers = if budget < 2 {
+        1
+    } else {
+        budget
+            .min(thread::available_parallelism().map_or(1, usize::from))
+            .min(h)
+    };
+    if workers > 1 {
+        let lines = h.div_ceil(workers);
+        let done = thread::scope(|scope| {
+            let (first, rest) = out.split_at_mut(lines * w);
+            let paint = &paint;
+            for (i, rows) in rest.chunks_mut(lines * w).enumerate() {
+                if thread::Builder::new()
+                    .spawn_scoped(scope, move || paint((i + 1) * lines, rows))
+                    .is_err()
+                {
+                    return false;
+                }
+            }
+            paint(0, first);
+            true
+        });
+        if done {
+            return;
+        }
+    }
+    paint(0, out)
+}
+
+/// RGBA and BGRA differ only in red and blue order. GDI and RGB32
+/// reserve the fourth byte, while clipboard and GPUI images may use it.
+#[inline]
+pub(crate) fn swap_red_blue(src: &[u8], dst: &mut [u8], force_opaque: bool) {
+    debug_assert_eq!(src.len(), dst.len());
+    for (&[r, g, b, a], out) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<4>().0)
+    {
+        *out = [b, g, r, if force_opaque { 255 } else { a }];
+    }
+}
+
 /// Copy straight RGBA to the GPUI frame format in one pass, leaving the
 /// capture available to the pixel picker, original-image export and OCR.
 pub fn bgra_copy(src: &RgbaImage) -> RgbaImage {
-    let data: Vec<[u8; 4]> = src
+    let data: Vec<[u8; 4]> = rgba(src)
         .as_chunks::<4>()
         .0
         .iter()
@@ -210,7 +304,7 @@ pub fn crop(src: &RgbaImage, r: Rect) -> RgbaImage {
     if r.empty() {
         return RgbaImage::new(1, 1);
     }
-    image::imageops::crop_imm(src, r.l as _, r.t as _, r.w() as _, r.h() as _).to_image()
+    crate::stitch::View::crop(src, r).to_image()
 }
 /// Fill paired scanline crossings at pixel centers, using the legacy edge
 /// convention. Avoid a per-pixel walk of every sampled freehand segment.
@@ -218,23 +312,41 @@ pub fn polygon(src: &RgbaImage, points: &[Pos]) -> RgbaImage {
     if points.len() < 3 {
         return src.clone();
     }
-    let r = bounds(points).intersect(Rect::image(src));
+    polygon_in(src, points, bounds(points))
+}
+pub(crate) fn polygon_in(src: &RgbaImage, points: &[Pos], region: Rect) -> RgbaImage {
+    let r = region.intersect(Rect::image(src));
     if r.empty() {
         return RgbaImage::new(1, 1);
     }
     let mut out = RgbaImage::new(r.w() as _, r.h() as _);
+    // Walk only edges crossing this row. Preserve their direction for the
+    // original fractional-pixel rule, including at shared vertices.
+    let mut prev = *points.last().unwrap();
+    let mut edges = Vec::with_capacity(points.len());
+    for &cur in points {
+        let row = |y: f64| ((y - 0.5).ceil() as i32).clamp(r.t, r.b);
+        let start = row(cur.y.min(prev.y));
+        let end = row(cur.y.max(prev.y));
+        if start < end {
+            edges.push((start, end, prev, cur));
+        }
+        prev = cur;
+    }
+    edges.sort_unstable_by_key(|e| std::cmp::Reverse(e.0));
+    let mut active = Vec::new();
     let mut intersections = Vec::new();
     for y in r.t..r.b {
         let scan = y as f64 + 0.5;
-        intersections.clear();
-        let mut prev = *points.last().unwrap();
-        for &cur in points {
-            if (cur.y > scan) != (prev.y > scan) {
-                let x = (prev.x - cur.x) * (scan - cur.y) / (prev.y - cur.y + 1e-9) + cur.x;
-                intersections.push(((x - 0.5).ceil() as i32).clamp(r.l, r.r));
-            }
-            prev = cur;
+        while edges.last().is_some_and(|e| e.0 == y) {
+            active.push(edges.pop().unwrap());
         }
+        intersections.clear();
+        active.retain(|&(_, end, prev, cur)| {
+            let x = (prev.x - cur.x) * (scan - cur.y) / (prev.y - cur.y + 1e-9) + cur.x;
+            intersections.push(((x - 0.5).ceil() as i32).clamp(r.l, r.r));
+            end > y + 1
+        });
         intersections.sort_unstable();
         for span in intersections.as_chunks::<2>().0 {
             let from = 4 * (y as usize * src.width() as usize + span[0] as usize);

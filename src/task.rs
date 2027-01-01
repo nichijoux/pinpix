@@ -3,21 +3,47 @@ use std::sync::{
     Arc, Condvar, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use tokio::sync::Notify;
 #[derive(Default)]
 struct Cancellation {
     stopped: AtomicBool,
     guard: Mutex<()>,
     changed: Condvar,
+    cancelled: Notify,
 }
 #[derive(Clone, Default)]
 pub struct Cancel(Arc<Cancellation>);
 impl Cancel {
     pub fn cancel(&self) {
         self.0.stopped.store(true, Ordering::Release);
+        self.0.cancelled.notify_waiters();
         self.wake();
     }
     pub fn stopped(&self) -> bool {
         self.0.stopped.load(Ordering::Acquire)
+    }
+    /// Register before checking so a cancellation before the first poll
+    /// also releases a blocked worker.
+    pub(crate) async fn interruptible<T, E: Into<anyhow::Error>>(
+        &self,
+        work: impl Future<Output = Result<T, E>>,
+    ) -> anyhow::Result<T> {
+        let event = self.0.cancelled.notified();
+        self.check()?;
+        futures_lite::future::or(
+            async {
+                event.await;
+                anyhow::bail!("cancelled")
+            },
+            async { work.await.map_err(Into::into) },
+        )
+        .await
+    }
+    pub(crate) fn block_on<T, E: Into<anyhow::Error>>(
+        &self,
+        work: impl Future<Output = Result<T, E>>,
+    ) -> anyhow::Result<T> {
+        futures_lite::future::block_on(self.interruptible(work))
     }
     pub fn check(&self) -> anyhow::Result<()> {
         anyhow::ensure!(!self.stopped(), "cancelled");
@@ -53,19 +79,10 @@ struct Active {
     next: usize,
     tokens: HashMap<usize, Cancel>,
 }
+#[derive(Default)]
 struct Group {
     active: Mutex<Active>,
     drained: Condvar,
-    shutdown: (async_channel::Sender<()>, async_channel::Receiver<()>),
-}
-impl Default for Group {
-    fn default() -> Self {
-        Self {
-            active: Mutex::default(),
-            drained: Condvar::new(),
-            shutdown: async_channel::bounded(1),
-        }
-    }
 }
 /// A lease covers just the background work. UI callbacks must never hold
 /// a lease while waiting for the main thread, which may be shutting down.
@@ -106,11 +123,6 @@ impl Jobs {
         for token in active.tokens.values() {
             token.cancel();
         }
-        drop(active);
-        self.0.shutdown.0.close();
-    }
-    pub(crate) async fn closing(&self) {
-        let _ = self.0.shutdown.1.recv().await;
     }
     pub fn idle(&self) -> bool {
         self.0.active.lock().unwrap().tokens.is_empty()

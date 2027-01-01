@@ -1,28 +1,18 @@
 use super::*;
 #[cfg(test)]
 mod delivery;
-use gpui_component::{
-    Root,
-    slider::{Slider, SliderEvent, SliderState},
-};
 use pinpix::record::{Clip, Format, Reader};
 
 pub(super) fn show(cx: &mut App, clip: Clip) {
     if clip.is_empty() {
         return;
     }
-    let opts = tool_options(
+    open_tool(
+        lang(cx).text("record.trim_title"),
+        [620., 480., 540., 420.],
         cx,
-        format!("PinPix · {}", t(cx, "record.trim_title")),
-        620.,
-        480.,
-        540.,
-        420.,
-    );
-    open(opts, cx, move |w, cx| {
-        let view = cx.new(|cx| Trimmer::new(clip, w, cx));
-        cx.new(|cx| Root::new(view, w, cx))
-    })
+        move |w, cx| Trimmer::new(clip, w, cx),
+    )
 }
 
 struct Trimmer {
@@ -41,20 +31,16 @@ impl Trimmer {
         let last = clip.len() - 1;
         let range = [0, last];
         let sliders = std::array::from_fn(|i| {
-            let value = cx.new(|_| {
-                SliderState::new()
-                    .min(0.)
-                    .max(last.max(1) as f32)
-                    .step(1.)
-                    .default_value(range[i] as f32)
-            });
-            cx.subscribe_in(&value, w, move |this, _, e: &SliderEvent, w, cx| {
-                if let SliderEvent::Change(pos) = e {
-                    this.move_to(i, pos.start().round() as usize, w, cx);
-                }
-            })
-            .detach();
-            value
+            slider(
+                w,
+                cx,
+                0.,
+                last.max(1) as f32,
+                range[i] as f32,
+                move |this, pos, w, cx| {
+                    this.move_to(i, pos as usize, w, cx);
+                },
+            )
         });
 
         // One active decode and only the newest queued seek. The UI owns the
@@ -96,9 +82,7 @@ impl Trimmer {
                         }
                         match result {
                             Ok(image) => {
-                                if let Some(old) = this.preview.replace(image) {
-                                    cx.drop_image(old, None);
-                                }
+                                replace_texture(&mut this.preview, Some(image), cx);
                             }
                             Err(_) => this.message = t(cx, "record.storage"),
                         }
@@ -113,9 +97,7 @@ impl Trimmer {
         .detach();
         cx.on_release(|this, cx| {
             this.seek.close();
-            if let Some(old) = this.preview.take() {
-                cx.drop_image(old, None);
-            }
+            replace_texture(&mut this.preview, None, cx);
         })
         .detach();
         let _ = seek.try_send(0);
@@ -175,50 +157,47 @@ impl Trimmer {
             .clip
             .trim(self.range[0] as isize, self.range[1] as isize);
         let format = self.format;
-        let exports = state(cx).jobs.clone();
         self.busy = true;
-        self.message = String::new();
+        self.message.clear();
         cx.notify();
-        cx.spawn(async move |weak, cx| {
-            let Some(path) = chosen.recv().await.ok().and_then(Result::ok).flatten() else {
-                let _ = weak.update(cx, |this, cx| {
-                    this.busy = false;
-                    cx.notify()
-                });
-                return;
+        let weak = cx.weak_entity();
+        let jobs = state(cx).jobs.clone();
+        let executor = cx.background_executor().clone();
+        let export = async move {
+            let Some(path) = chosen.recv().await?? else {
+                return Ok(None);
             };
             let stop = Cancel::default();
-            let lease = exports.start(stop.clone());
-            let (path, result) = cx
-                .background_spawn(async move {
+            let lease = jobs.start(stop.clone());
+            executor
+                .spawn(async move {
                     let _lease = lease;
-                    let result = clip.export_with_cancel(&path, format, &stop);
-                    (path, result)
+                    clip.export_with_cancel(&path, format, &stop)?;
+                    Ok(Some(path))
                 })
-                .await;
-            cx.update(|cx| {
-                if !cx.has_global::<Desktop>() {
+                .await
+        };
+        on_ready(
+            cx,
+            export,
+            move |cx, result: anyhow::Result<Option<PathBuf>>| {
+                if let Ok(Some(path)) = result {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let msg = lang(cx).format("toast.exported_file", &[&name]);
+                    toast::saved(cx, msg, path);
+                    close(Some(window), cx);
                     return;
                 }
-                match result {
-                    Ok(()) => {
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        let msg = lang(cx).format("toast.exported_file", &[&name]);
-                        toast::saved(cx, msg, path);
-                        close(Some(window), cx);
-                    }
-                    Err(error) => {
+                let _ = weak.update(cx, |this, cx| {
+                    if let Err(error) = result {
                         log::error!("recording export {format:?}: {error:#}");
-                        let _ = weak.update(cx, |this, cx| {
-                            this.message = lang(cx).format("toast.export_failed", &[&error]);
-                            this.busy = false;
-                            cx.notify();
-                        });
+                        this.message = lang(cx).format("toast.export_failed", &[&error]);
                     }
-                }
-            })
-        })
-        .detach()
+                    this.busy = false;
+                    cx.notify();
+                });
+            },
+        )
     }
 }
 impl Render for Trimmer {
@@ -230,19 +209,10 @@ impl Render for Trimmer {
         let fps = self.clip.fps();
         let seconds = count as f64 / fps.max(1) as f64;
         let meta = l.format("record.frames_meta", &[&w, &h, &fps, &seconds, &count]);
-        let title = row()
-            .justify_between()
+        let title = tool_header("scissors", l.text("record.trim_heading"), p)
             .w_full()
-            .child(tool_heading("scissors", l.t("record.trim_heading"), p))
             .child(tool_badge(meta, p));
-        let stage = preview_stage(p).when_some(self.preview.clone(), |el, image| {
-            el.child(
-                img(image)
-                    .absolute()
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
-            )
-        });
+        let stage = preview_stage(p, self.preview.clone());
         let mut sliders = col()
             .w_full()
             .px(px(14.))
@@ -254,18 +224,12 @@ impl Render for Trimmer {
             .iter()
             .enumerate()
         {
-            let label = format!("{} #{}", l.t(key), self.range[i] + 1);
+            let label = format!("{} #{}", l.text(key), self.range[i] + 1);
             sliders = sliders.child(
                 row()
                     .h(px(28.))
                     .gap(px(12.))
-                    .child(
-                        div()
-                            .w(px(79.))
-                            .text_size(px(11.5))
-                            .text_color(p.sub)
-                            .child(label.clone()),
-                    )
+                    .child(caption(11.5, p.sub).w(px(79.)).child(label.clone()))
                     .child(
                         div()
                             .flex_1()
@@ -273,20 +237,17 @@ impl Render for Trimmer {
                     ),
             );
         }
-        let weak = cx.weak_entity();
         let formats = segment(
             "record-format",
-            ["GIF", "MP4", "WebP", "APNG"].map(String::from).into(),
+            Format::LABELS,
             self.format as usize,
-            p,
-            move |i, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.format = Format::VALUES[i];
-                    cx.notify();
-                });
+            cx,
+            |this, i, cx| {
+                this.format = Format::VALUES[i];
+                cx.notify();
             },
         );
-        let label = l.t(if self.busy {
+        let label = l.text(if self.busy {
             "record.exporting"
         } else {
             "record.export_save"
@@ -296,23 +257,13 @@ impl Render for Trimmer {
                 .when(self.busy, |v| v.opacity(0.6).cursor_default())
                 .on_click(cx.listener(|this, _, w, cx| this.save(w, cx))),
         );
-        col()
-            .size_full()
-            .p(px(20.))
-            .gap(px(14.))
-            .bg(p.bg)
-            .text_color(p.text)
+        tool_surface(p)
             .text_size(px(13.))
             .child(title)
             .child(stage)
             .child(sliders)
             .when(!self.message.is_empty(), |v| {
-                v.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(p.danger)
-                        .child(self.message.clone()),
-                )
+                v.child(caption(12., p.danger).child(self.message.clone()))
             })
             .child(footer)
     }

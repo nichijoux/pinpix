@@ -1,7 +1,7 @@
 use crate::{locale, storage};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -51,58 +51,38 @@ fn presets() -> Vec<Profile> {
     .collect()
 }
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct Hotkeys {
-    pub capture: String,
-    pub pin_clipboard: String,
-    pub restore_pin: String,
-    pub scroll: String,
-    pub record: String,
-    pub fullscreen: String,
-    pub delay_capture: String,
-}
-impl Default for Hotkeys {
-    fn default() -> Self {
-        Self {
-            capture: "Ctrl+1".into(),
-            pin_clipboard: "Ctrl+2".into(),
-            restore_pin: "Ctrl+3".into(),
-            scroll: "Ctrl+Shift+L".into(),
-            record: "Ctrl+Shift+G".into(),
-            fullscreen: "Ctrl+Shift+S".into(),
-            delay_capture: "Ctrl+Shift+D".into(),
+// The settings file, registration slots and shortcut recorder all use
+// this order. Keep field names and their defaults in one place.
+macro_rules! hotkeys {
+    ($($key:ident => $default:literal),+ $(,)?) => {
+        #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+        #[serde(default)]
+        pub struct Hotkeys { $(pub $key: String,)+ }
+
+        impl Default for Hotkeys {
+            fn default() -> Self {Self { $($key: $default.into(),)+ }}
         }
-    }
-}
-impl Hotkeys {
-    pub fn entries(&self) -> [&str; 7] {
-        [
-            &self.capture,
-            &self.pin_clipboard,
-            &self.restore_pin,
-            &self.scroll,
-            &self.record,
-            &self.fullscreen,
-            &self.delay_capture,
-        ]
-    }
-    pub fn set(&mut self, index: usize, value: String) {
-        if let Some(target) = [
-            &mut self.capture,
-            &mut self.pin_clipboard,
-            &mut self.restore_pin,
-            &mut self.scroll,
-            &mut self.record,
-            &mut self.fullscreen,
-            &mut self.delay_capture,
-        ]
-        .into_iter()
-        .nth(index)
-        {
-            *target = value
+
+        impl Hotkeys {
+            pub fn entries(&self) -> [&str; 7] { [$(&self.$key,)+] }
+
+            pub fn set(&mut self, index: usize, value: String) {
+                if let Some(target) = [$(&mut self.$key,)+].into_iter().nth(index) {
+                    *target = value;
+                }
+            }
         }
-    }
+    };
+}
+
+hotkeys! {
+    capture => "Ctrl+1",
+    pin_clipboard => "Ctrl+2",
+    restore_pin => "Ctrl+3",
+    scroll => "Ctrl+Shift+L",
+    record => "Ctrl+Shift+G",
+    fullscreen => "Ctrl+Shift+S",
+    delay_capture => "Ctrl+Shift+D",
 }
 
 // Deliberately no Debug implementation: a complete dump would contain secrets.
@@ -160,11 +140,8 @@ impl Settings {
         }
     }
     pub fn load(path: &Path, captures: PathBuf, home: Option<&Path>) -> Self {
-        match fs::read(path) {
-            Ok(data) => match Self::decode(&data, &captures, home) {
-                Ok(s) => return s,
-                Err(_) => log::error!("invalid settings JSON; using defaults"),
-            },
+        match Self::try_load(path, &captures, home) {
+            Ok(s) => return s,
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
                 log::error!("settings unreadable: {:?}", e.kind())
             }
@@ -172,18 +149,38 @@ impl Settings {
         }
         Self::defaults(captures)
     }
+    /// Interactive import must propagate errors instead of saving startup defaults.
+    pub fn try_load(path: &Path, captures: &Path, home: Option<&Path>) -> io::Result<Self> {
+        let (settings, recognized) = Self::read_document(&fs::read(path)?, captures, home)?;
+        if !recognized {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "no PinPix settings found",
+            ));
+        }
+        Ok(settings)
+    }
     pub fn decode(data: &[u8], captures: &Path, home: Option<&Path>) -> serde_json::Result<Self> {
+        Self::read_document(data, captures, home).map(|(settings, _)| settings)
+    }
+    fn read_document(
+        data: &[u8],
+        captures: &Path,
+        home: Option<&Path>,
+    ) -> serde_json::Result<(Self, bool)> {
         // Go decodes a partial document into the existing defaults. Structs
         // merge recursively, while the profile array replaces the whole list.
         use serde_json::Value;
-        fn overlay(dst: &mut Value, v: Value) {
+        fn overlay(dst: &mut Value, v: Value) -> bool {
             match (dst, v) {
                 (Value::Object(old), Value::Object(new)) => {
+                    let mut found = false;
                     for (key, v) in new {
                         if let Some(target) = old.get_mut(&key.to_ascii_lowercase()) {
-                            overlay(target, v);
+                            found |= overlay(target, v);
                         }
                     }
+                    found
                 }
                 // encoding/json matches struct tags ignoring case and keeps
                 // zero-value fields for null elements in a profile list.
@@ -194,15 +191,19 @@ impl Settings {
                         overlay(&mut profile, entry);
                         profiles.push(profile);
                     }
+                    true
                 }
-                (_, Value::Null) => (),
-                (dst, v) => *dst = v,
+                (_, Value::Null) => false,
+                (dst, v) => {
+                    *dst = v;
+                    true
+                }
             }
         }
         let mut default = Self::defaults(captures.into());
         default.ai_profiles.clear();
-        let mut value = serde_json::to_value(default)?;
-        overlay(&mut value, serde_json::from_slice(data)?);
+        let mut value = serde_json::to_value(&default)?;
+        let recognized = overlay(&mut value, Value::Object(serde_json::from_slice(data)?));
         let mut s: Self = serde_json::from_value(value)?;
         if home.is_some_and(|h| {
             let old = h.join("Pictures").join("PinPix");
@@ -213,29 +214,29 @@ impl Settings {
                     && old.is_absolute()
                     && std::path::absolute(&s.save_dir).is_ok_and(|p| p == old))
         }) {
-            s.save_dir = captures.into();
+            s.save_dir = default.save_dir;
         }
         if !(20..=100).contains(&s.jpeg_quality) {
-            s.jpeg_quality = 92
+            s.jpeg_quality = default.jpeg_quality
         }
         if !(1..=15).contains(&s.delay_seconds) {
-            s.delay_seconds = 3
+            s.delay_seconds = default.delay_seconds
         }
         if !(5..=30).contains(&s.record_fps) {
-            s.record_fps = 15
+            s.record_fps = default.record_fps
         }
         if s.default_format.trim().is_empty() {
-            s.default_format = "png".into()
+            s.default_format = default.default_format
         }
         if s.target_lang.trim().is_empty() {
-            s.target_lang = "简体中文".into()
+            s.target_lang = default.target_lang
         }
         if s.hotkeys.capture.trim().is_empty() {
-            s.hotkeys = Hotkeys::default()
+            s.hotkeys = default.hotkeys
         }
         s.language = locale::normalize(&s.language).to_owned();
         s.repair();
-        Ok(s)
+        Ok((s, recognized))
     }
     pub fn repair(&mut self) {
         if self.ai_profiles.is_empty() {
@@ -247,17 +248,32 @@ impl Settings {
                 self.ai_profiles[0].config = self.ai.clone();
             }
         }
+        // Reserve explicit IDs before assigning any missing ones. A duplicate
+        // would silently select the first provider with the same ID.
+        let mut ids = HashSet::with_capacity(self.ai_profiles.len());
+        for p in &mut self.ai_profiles {
+            if !ids.insert(p.id.clone()) {
+                p.id.clear();
+            }
+        }
+        let mut next = self.ai_profiles.len() + 1;
         for (idx, p) in self.ai_profiles.iter_mut().enumerate() {
             if p.id.trim().is_empty() {
-                p.id = format!("ai-{}", idx + 1)
+                p.id = format!("ai-{}", idx + 1);
+                while !ids.insert(p.id.clone()) {
+                    p.id = format!("ai-{next}");
+                    next += 1;
+                }
             }
             if p.name.trim().is_empty() {
                 p.name = format!("AI {}", idx + 1)
             }
         }
         let p = &self.ai_profiles[self.active_index()];
-        self.active_ai_profile_id = p.id.clone();
-        self.ai = p.config.clone();
+        self.active_ai_profile_id.clone_from(&p.id);
+        if self.ai != p.config {
+            self.ai = p.config.clone();
+        }
     }
     pub fn active_index(&self) -> usize {
         self.ai_profiles
@@ -265,26 +281,41 @@ impl Settings {
             .position(|p| p.id == self.active_ai_profile_id)
             .unwrap_or(0)
     }
+    pub fn active(&self) -> &Profile {
+        &self.ai_profiles[self.active_index()]
+    }
     pub fn active_mut(&mut self) -> &mut Profile {
         let i = self.active_index();
         &mut self.ai_profiles[i]
     }
     pub fn labels(&self) -> Vec<String> {
-        let mut set = HashSet::new();
-        self.ai_profiles
+        let mut labels: Vec<_> = self
+            .ai_profiles
             .iter()
-            .map(|p| {
-                let name = p.name.trim();
-                let mut label = name.to_string();
-                for i in 2.. {
-                    if set.insert(label.clone()) {
-                        break;
-                    }
-                    label = format!("{name} ({i})");
-                }
-                label
-            })
-            .collect()
+            .map(|p| p.name.trim().to_owned())
+            .collect();
+        // Ordinary short lists need only the result strings.
+        if labels.len() <= 16
+            && labels
+                .iter()
+                .enumerate()
+                .all(|(i, name)| !labels[..i].contains(name))
+        {
+            return labels;
+        }
+        // Label strings stay in place while we index them. Explicit suffixes
+        // such as "Work (2)" must also occupy their own slot.
+        let mut used = HashMap::with_capacity(labels.len());
+        for (profile, label) in self.ai_profiles.iter().zip(&mut labels) {
+            while used.contains_key(label.as_str()) {
+                let name = profile.name.trim();
+                let suffix = used.get_mut(name).unwrap();
+                *suffix += 1;
+                *label = format!("{name} ({suffix})");
+            }
+            used.insert(label.as_str(), 1usize);
+        }
+        labels
     }
     pub fn add_profile(&mut self, name: &str) {
         let id = format!(

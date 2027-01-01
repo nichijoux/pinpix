@@ -31,7 +31,7 @@ fn cached_titles_track_theme_language_and_key_without_retaining_old_text() {
         cx.update(|cx| {
             let text = first.upgrade().unwrap();
             assert_eq!(text.title.text.as_ref(), t(cx, "home.capture_rect"));
-            assert_eq!(text.hint.text.as_ref(), "Ctrl+1");
+            assert_eq!(text.hint, "Ctrl+1");
             assert!(!text.dark);
             let s = edit(cx);
             s.settings.theme = "dark".into();
@@ -44,19 +44,19 @@ fn cached_titles_track_theme_language_and_key_without_retaining_old_text() {
         {
             let text = next.upgrade().unwrap();
             assert_eq!(text.title.text.as_ref(), "Area Capture");
-            assert_eq!(text.hint.text.as_ref(), "Alt+8");
+            assert_eq!(text.hint, "Alt+8");
             assert!(text.dark);
         }
-        // Font metrics vary between desktop Windows and hosted runners.
-        let short_width = next.upgrade().unwrap().hint.width;
+        // The cached width follows the keycap layout, including separators.
+        let short_width = next.upgrade().unwrap().key_width;
         let shortcut = "Ctrl+Alt+Shift+Super+PageDown";
         cx.update(|cx| edit(cx).settings.hotkeys.capture = shortcut.into());
         let wide = draw().unwrap();
         assert!(next.upgrade().is_none());
         {
             let text = wide.upgrade().unwrap();
-            assert_eq!(text.hint.text.as_ref(), shortcut);
-            assert!(text.hint.width > short_width);
+            assert_eq!(text.hint, shortcut);
+            assert!(text.key_width > short_width);
         }
         cx.update(|cx| edit(cx).settings.hotkeys.capture.clear());
         assert!(draw().is_none() && wide.upgrade().is_none());

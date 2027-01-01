@@ -16,6 +16,41 @@ fn base() -> RgbaImage {
     })
 }
 #[test]
+fn clipping_long_strokes_preserves_the_original_sample_grid() {
+    let color = [240, 29, 131, 109];
+    for end in [pos(120., 80.), pos(-30., -50.), pos(42., 12.), pos(0., 52.)] {
+        for start in [pos(-545.5, 12.), pos(54., 1964.), pos(2000., -14.5)] {
+            let mut expected = base();
+            let mut actual = expected.clone();
+            let v = end - start;
+            let n = (v.len() * 1.5).ceil() as usize;
+            for i in 0..=n {
+                disc(
+                    &mut expected,
+                    start + v * (i as f64 / n as f64),
+                    3.25,
+                    color,
+                );
+            }
+            line(&mut actual, start, end, color, 6.5);
+            assert!(expected == actual);
+        }
+    }
+    let mut img = base();
+    let points = [pos(i32::MIN as f64, 10.), pos(i32::MAX as f64, 10.)];
+    line(&mut img, points[0], points[1], [0, 0, 0, 255], 4.);
+    assert!(img.rows().nth(10).unwrap().all(|p| p.0 == [0, 0, 0, 255]));
+    erase(
+        &mut img,
+        &Annotation {
+            kind: Tool::Erase,
+            points: points.into(),
+            stroke_width: 3.,
+            ..Default::default()
+        },
+    );
+}
+#[test]
 fn reference_pixels() {
     #[derive(Deserialize)]
     struct Case {

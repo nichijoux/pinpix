@@ -55,6 +55,41 @@ impl State {
         }
     }
 
+    fn actions(&self, l: Language, p: Palette, dialog: Option<AnyWindowHandle>) -> Div {
+        let buttons = row().gap(px(8.));
+        if matches!(self.phase, Phase::Downloading(..)) {
+            let (id, label) = match dialog {
+                Some(_) => ("cancel-update-download", l.pick("取消下载", "Cancel")),
+                None => ("cancel-update", l.pick("取消", "Cancel")),
+            };
+            return buttons.child(
+                button(id, label, p, false)
+                    .text_color(p.danger)
+                    .on_click(|_, _, cx| cancel_download(cx)),
+            );
+        }
+        if !self.available() || self.percent().is_some() {
+            return buttons;
+        }
+        let (first, install_id) = match dialog {
+            Some(handle) => (
+                button("later-update", l.pick("稍后提醒", "Later"), p, false)
+                    .on_click(move |_, _, cx| close(Some(handle), cx)),
+                "dialog-install-update",
+            ),
+            None => (
+                button("view-update-notes", l.pick("查看详情", "Details"), p, false)
+                    .on_click(|_, _, cx| dialog::show(cx)),
+                "install-update",
+            ),
+        };
+        buttons.child(first).child(
+            button(install_id, l.text("about.update_now"), p, true)
+                .when(self.active(), |b| b.opacity(0.6).cursor_default())
+                .on_click(|_, _, cx| install(cx)),
+        )
+    }
+
     fn text(&self, l: Language) -> String {
         match &self.phase {
             Phase::Idle => match &self.release {
@@ -160,57 +195,50 @@ fn check_with(
     refresh(cx);
     let cancel = Cancel::default();
     let worker = background(cx, Some(cancel.clone()), async move { request(&cancel) });
-    cx.spawn(async move |cx| {
-        let result = worker.await;
-        cx.update(move |cx| {
-            if !cx.has_global::<Desktop>() {
-                return;
+    on_ready(cx, worker, move |cx, result| {
+        let l = lang(cx);
+        let desk = edit(cx);
+        let s = &mut desk.updates;
+        match result {
+            Err(err) => {
+                // A transient failure must not discard an earlier offer.
+                log::warn!(
+                    "update check failed: {}",
+                    pinpix::diagnostics::remote_error(&err)
+                );
+                s.phase = Phase::Failed(format!("{err:#}"));
             }
-            let l = lang(cx);
-            let desk = edit(cx);
-            let s = &mut desk.updates;
-            match result {
-                Err(err) => {
-                    // A transient failure must not discard an earlier offer.
-                    log::warn!(
-                        "update check failed: {}",
-                        pinpix::diagnostics::remote_error(&err)
-                    );
-                    s.phase = Phase::Failed(format!("{err:#}"));
-                }
-                Ok(None) => {
-                    s.phase = Phase::Idle;
-                    s.release = None;
-                    let dialog = s.dialog.take();
-                    close(dialog, cx);
-                    if !silent {
-                        toast::show(cx, format!("{} v{VERSION}", state(cx).updates.text(l)));
-                    }
-                }
-                Ok(Some(release)) => {
-                    let prompt = desk.system_integration
-                        && s.release
-                            .as_ref()
-                            .is_none_or(|old| old.version != release.version);
-                    s.phase = Phase::Idle;
-                    s.release = Some(Arc::new(release));
-                    let text = s.text(l);
-                    toast::show(
-                        cx,
-                        match l {
-                            Language::Chinese => format!("{text}，可在「关于」中下载升级"),
-                            Language::English => format!("{text}. Open About to update."),
-                        },
-                    );
-                    if prompt {
-                        dialog::show(cx);
-                    }
+            Ok(None) => {
+                s.phase = Phase::Idle;
+                s.release = None;
+                let dialog = s.dialog.take();
+                close(dialog, cx);
+                if !silent {
+                    toast::show(cx, format!("{} v{VERSION}", state(cx).updates.text(l)));
                 }
             }
-            refresh(cx);
-        })
+            Ok(Some(release)) => {
+                let prompt = desk.system_integration
+                    && s.release
+                        .as_ref()
+                        .is_none_or(|old| old.version != release.version);
+                s.phase = Phase::Idle;
+                s.release = Some(Arc::new(release));
+                let text = s.text(l);
+                toast::show(
+                    cx,
+                    match l {
+                        Language::Chinese => format!("{text}，可在「关于」中下载升级"),
+                        Language::English => format!("{text}. Open About to update."),
+                    },
+                );
+                if prompt {
+                    dialog::show(cx);
+                }
+            }
+        }
+        refresh(cx);
     })
-    .detach()
 }
 
 fn format_progress(l: Language, file: &str, p: Progress) -> String {
@@ -267,67 +295,52 @@ fn install_with(
     refresh(cx);
 
     let dir = state(cx).paths.updates();
-    let (tx, rx) = async_channel::bounded(1);
-    let worker = background(cx, Some(cancel.clone()), async move {
-        transfer(&release, &dir, &cancel, &mut |p| {
-            let _ = tx.force_send(p);
-        })
-    });
-    cx.spawn(async move |cx| {
-        while let Ok(p) = rx.recv().await {
-            cx.update(|cx| {
-                if cx.has_global::<Desktop>()
-                    && let Phase::Downloading(cancel, progress) = &mut edit(cx).updates.phase
-                    && !cancel.stopped()
-                {
-                    *progress = p;
-                    refresh(cx);
-                }
-            });
-        }
-        let result = worker.await;
-        let launch_task = cx.update(move |cx| {
-            if !cx.has_global::<Desktop>() {
-                return None;
-            }
-            let l = lang(cx);
-            let s = &mut edit(cx).updates;
-            let Phase::Downloading(cancel, _) = &s.phase else {
-                return None;
-            };
-            // A cancel click still vetoes a file already saved by the worker.
-            if cancel.stopped() {
-                s.phase = Phase::Idle;
-                toast::show(cx, l.pick("已取消下载更新", "Update download cancelled"));
+    let task = with_progress(
+        cx,
+        cancel,
+        move |cancel, report| transfer(&release, &dir, cancel, report),
+        |cx, p| {
+            if let Phase::Downloading(cancel, progress) = &mut edit(cx).updates.phase
+                && !cancel.stopped()
+            {
+                *progress = p;
                 refresh(cx);
-                return None;
             }
-            let path = match result {
-                Ok(path) => path,
-                Err(err) => {
-                    log::error!(
-                        "update download failed: {}",
-                        pinpix::diagnostics::remote_error(&err)
-                    );
-                    s.phase = Phase::Failed(format!("{err:#}"));
-                    refresh(cx);
-                    return None;
-                }
-            };
-            let cancel = cancel.clone();
-            s.phase = Phase::Launching(mode);
+        },
+    );
+    on_ready(cx, task, move |cx, result| {
+        let l = lang(cx);
+        let s = &mut edit(cx).updates;
+        let Phase::Downloading(cancel, _) = &s.phase else {
+            return;
+        };
+        // A cancel click still vetoes a file already saved by the worker.
+        if cancel.stopped() {
+            s.phase = Phase::Idle;
+            toast::show(cx, l.pick("已取消下载更新", "Update download cancelled"));
             refresh(cx);
-            Some(background(cx, Some(cancel.clone()), async move {
-                cancel.check()?;
-                launch(&path, mode)
-            }))
-        });
-        let Some(task) = launch_task else { return };
-        let opened = task.await;
-        cx.update(move |cx| {
-            if !cx.has_global::<Desktop>() {
+            return;
+        }
+        let path = match result {
+            Ok(path) => path,
+            Err(err) => {
+                log::error!(
+                    "update download failed: {}",
+                    pinpix::diagnostics::remote_error(&err)
+                );
+                s.phase = Phase::Failed(format!("{err:#}"));
+                refresh(cx);
                 return;
             }
+        };
+        let cancel = cancel.clone();
+        s.phase = Phase::Launching(mode);
+        refresh(cx);
+        let worker = background(cx, Some(cancel.clone()), async move {
+            cancel.check()?;
+            launch(&path, mode)
+        });
+        on_ready(cx, worker, move |cx, opened| {
             let l = lang(cx);
             let s = &mut edit(cx).updates;
             match opened {
@@ -359,23 +372,7 @@ fn install_with(
             }
             refresh(cx);
         });
-    })
-    .detach();
-}
-
-fn progress_bar(p: Palette, percent: f64, height: f32) -> Div {
-    div()
-        .h(px(height))
-        .w_full()
-        .bg(p.line)
-        .rounded_full()
-        .child(
-            div()
-                .h_full()
-                .w(relative((percent / 100.).clamp(0., 1.) as f32))
-                .rounded_full()
-                .bg(p.accent),
-        )
+    });
 }
 
 pub(super) fn status(cx: &App, p: Palette) -> Div {
@@ -388,41 +385,21 @@ pub(super) fn status(cx: &App, p: Palette) -> Div {
     };
     let checking = matches!(s.phase, Phase::Checking);
     let percent = s.percent();
-    let actions = row()
-        .gap(px(8.))
-        .when(matches!(s.phase, Phase::Downloading(..)), |el| {
-            el.child(
-                button("cancel-update", l.pick("取消", "Cancel"), p, false)
-                    .text_color(p.danger)
-                    .on_click(|_, _, cx| cancel_download(cx)),
-            )
-        })
-        .when(s.available() && percent.is_none(), |el| {
-            el.child(
-                button("view-update-notes", l.pick("查看详情", "Details"), p, false)
-                    .on_click(|_, _, cx| dialog::show(cx)),
-            )
-            .child(
-                button("install-update", l.t("about.update_now"), p, true)
-                    .when(checking, |b| b.opacity(0.6).cursor_default())
-                    .on_click(|_, _, cx| install(cx)),
-            )
-        })
-        .child(
-            labeled_button(
-                "check-updates",
-                "rotate-cw",
-                l.t(if checking {
-                    "about.checking"
-                } else {
-                    "about.check_updates"
-                }),
-                p,
-                false,
-            )
-            .when(s.active(), |b| b.opacity(0.6).cursor_default())
-            .on_click(|_, _, cx| check(cx, false)),
-        );
+    let actions = s.actions(l, p, None).child(
+        labeled_button(
+            "check-updates",
+            "rotate-cw",
+            l.text(if checking {
+                "about.checking"
+            } else {
+                "about.check_updates"
+            }),
+            p,
+            false,
+        )
+        .when(s.active(), |b| b.opacity(0.6).cursor_default())
+        .on_click(|_, _, cx| check(cx, false)),
+    );
     col()
         .px(px(18.))
         .py(px(14.))
@@ -432,23 +409,15 @@ pub(super) fn status(cx: &App, p: Palette) -> Div {
                 .w_full()
                 .gap(px(12.))
                 .child(
-                    col()
-                        .flex_1()
-                        .min_w_0()
+                    expanding_column()
                         .gap(px(3.))
                         .child(
                             div()
                                 .text_size(px(13.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(l.t("about.version_status")),
+                                .child(l.text("about.version_status")),
                         )
-                        .child(
-                            div()
-                                .text_color(color)
-                                .text_size(px(11.5))
-                                .truncate()
-                                .child(s.text(l)),
-                        ),
+                        .child(caption(11.5, color).truncate().child(s.text(l))),
                 )
                 .child(actions),
         )

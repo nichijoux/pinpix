@@ -1,17 +1,9 @@
 use super::*;
+use crate::canvas::premul;
 use std::cmp::Reverse;
 use weezl::{BitOrder, encode::Encoder};
 
 type Rgb = [i32; 3];
-
-fn premul(p: &[u8]) -> [u8; 3] {
-    let rgb = [p[0], p[1], p[2]];
-    if p[3] == 255 {
-        rgb
-    } else {
-        rgb.map(|n| ((n as u32 * 257 * p[3] as u32 / 255) >> 8) as u8)
-    }
-}
 
 // Plan 9's color-cube permutation in index order.
 fn plan9(i: usize) -> [u8; 3] {
@@ -148,9 +140,9 @@ pub(super) fn write(c: &Clip, out: &mut Stream) -> Result<()> {
         "record: GIF dimensions exceed 65535"
     );
     let mut reader = Reader::default();
-    let mut frame = RgbaImage::new(0, 0);
-    reader.read(c, 0, &mut frame)?;
-    let pal = palette(&frame);
+    let mut buf = RgbaImage::new(0, 0);
+    let mut frame = reader.pixels(c, 0, &mut buf)?;
+    let pal = palette(frame);
     let mut header = Vec::with_capacity(781);
     header.extend_from_slice(b"GIF89a");
     header.extend_from_slice(&(width as u16).to_le_bytes());
@@ -174,9 +166,9 @@ pub(super) fn write(c: &Clip, out: &mut Stream) -> Result<()> {
     for i in 0..c.len() {
         if !c.repeated(i) {
             if i > 0 {
-                reader.read(c, i, &mut frame)?;
+                frame = reader.pixels(c, i, &mut buf)?;
             }
-            dither.indices(&frame, &mut indices);
+            dither.indices(frame, &mut indices);
             compressed.clear();
             encoder.reset();
             encoder

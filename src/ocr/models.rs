@@ -3,12 +3,11 @@
 use crate::{http, task::Cancel};
 use anyhow::{Context, Result, ensure};
 use reqwest::Client;
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, Write},
     path::Path,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tempfile::NamedTempFile;
 
@@ -118,17 +117,27 @@ fn extract(wheel: &mut File, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn install(dir: &Path, cancel: &Cancel, mut progress: impl FnMut(Progress)) -> Result<()> {
+pub fn install(dir: &Path, cancel: &Cancel, progress: impl FnMut(Progress)) -> Result<()> {
+    install_assets(dir, cancel, &ASSETS, progress)
+}
+
+fn install_assets(
+    dir: &Path,
+    cancel: &Cancel,
+    assets: &[Asset<'_>],
+    mut progress: impl FnMut(Progress),
+) -> Result<()> {
     ensure!(!dir.as_os_str().is_empty(), "未配置模型存储目录");
     fs::create_dir_all(dir).context("创建模型目录失败")?;
     http::run(cancel, async {
         let client = http::client(300)?;
-        let count = ASSETS.len();
-        for (i, asset) in ASSETS.into_iter().enumerate() {
+        let count = assets.len();
+        let mut shown = 0_f64;
+        for (i, &asset) in assets.iter().enumerate() {
             cancel.check()?;
             let index = i + 1;
             let wheel = asset.name.ends_with(".whl");
-            if !wheel && size(dir, asset.name) > 1024 {
+            if !wheel && http::verified_file(&dir.join(asset.name), None, asset.sha, cancel) {
                 progress(Progress {
                     stage: format!("{} 已就绪", asset.label),
                     percent: index as f64 * 100. / count as f64,
@@ -144,9 +153,15 @@ pub fn install(dir: &Path, cancel: &Cancel, mut progress: impl FnMut(Progress)) 
                 } else {
                     0.
                 };
+                let percent = (i as f64 + fraction) * 100. / count as f64;
+                shown = shown.max(if wheel {
+                    percent.min(96.)
+                } else {
+                    percent.min(99.)
+                });
                 progress(Progress {
                     stage: format!("正在下载 {} ({index}/{count})", asset.label),
-                    percent: (i as f64 + fraction) * 100. / count as f64,
+                    percent: shown,
                     index,
                     count,
                     downloaded,
@@ -221,7 +236,7 @@ async fn fetch(
     progress: &mut impl FnMut(u64, u64),
 ) -> Result<NamedTempFile> {
     let req = client.get(asset.url).build()?;
-    let mut res = tokio::time::timeout(Duration::from_secs(30), client.execute(req))
+    let res = tokio::time::timeout(Duration::from_secs(30), client.execute(req))
         .await
         .map_err(|_| Retry(anyhow::anyhow!("下载 {} 超时", asset.label)))?
         .map_err(|e| {
@@ -242,26 +257,19 @@ async fn fetch(
         .suffix(".download")
         .tempfile_in(dir)?;
     let total = res.content_length().unwrap_or(0);
-    let mut hash = Sha256::new();
-    let mut downloaded = 0;
-    let mut last = Instant::now();
-    while let Some(chunk) = res
-        .chunk()
-        .await
-        .map_err(|_| Retry(anyhow::anyhow!("读取 {} 失败（网络连接中断）", asset.label)))?
-    {
-        cancel.check()?;
-        file.write_all(&chunk)?;
-        hash.update(&chunk);
-        downloaded += chunk.len() as u64;
-        if last.elapsed() >= Duration::from_millis(80) {
-            progress(downloaded, total);
-            last = Instant::now();
-        }
-    }
+    let (downloaded, digest) =
+        http::download_into(res, &mut file, total, cancel, |n| progress(n, total))
+            .await
+            .map_err(|e| {
+                if e.is::<reqwest::Error>() {
+                    Retry(anyhow::anyhow!("读取 {} 失败（网络连接中断）", asset.label)).into()
+                } else {
+                    e
+                }
+            })?;
     file.flush()?;
     progress(downloaded, total);
-    if !asset.sha.is_empty() && !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(asset.sha) {
+    if !asset.sha.is_empty() && !digest.eq_ignore_ascii_case(asset.sha) {
         return Err(Retry(anyhow::anyhow!("{} 校验失败 (SHA256 不匹配)", asset.label)).into());
     }
     Ok(file)

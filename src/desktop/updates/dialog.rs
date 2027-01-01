@@ -2,7 +2,6 @@
 //! cancellation and one-click upgrade.
 use super::*;
 use gpui_base::TextView;
-use gpui_component::Root;
 
 pub(super) fn show(cx: &mut App) {
     if !state(cx).updates.available() {
@@ -20,17 +19,19 @@ pub(super) fn show(cx: &mut App) {
         return;
     }
     let l = lang(cx);
-    let title = format!("PinPix · {}", l.pick("发现新版本", "Software Update"));
-    let opts = tool_options(cx, title, 500., 400., 440., 330.);
-    open(opts, cx, move |w, cx| {
-        edit(cx).updates.dialog = Some(w.window_handle());
-        win::foreground(win::hwnd(w));
-        let view = cx.new(|cx| UpdateDialog {
-            focus: cx.focus_handle(),
-            notes: SharedString::default(),
-        });
-        cx.new(|cx| Root::new(view, w, cx))
-    });
+    open_tool(
+        l.pick("发现新版本", "Software Update"),
+        [500., 400., 440., 330.],
+        cx,
+        move |w, cx| {
+            edit(cx).updates.dialog = Some(w.window_handle());
+            win::foreground(win::hwnd(w));
+            UpdateDialog {
+                focus: cx.focus_handle(),
+                notes: SharedString::default(),
+            }
+        },
+    );
 }
 
 struct UpdateDialog {
@@ -72,7 +73,6 @@ impl Render for UpdateDialog {
         if self.notes != notes {
             self.notes = notes.into();
         }
-        let checking = matches!(s.phase, Phase::Checking);
         let percent = s.percent();
         let has_error = matches!(s.phase, Phase::Failed(_));
         let handle = w.window_handle();
@@ -82,9 +82,7 @@ impl Render for UpdateDialog {
             .items_center()
             .child(brand(p, 40., 22.))
             .child(
-                col()
-                    .flex_1()
-                    .min_w_0()
+                expanding_column()
                     .gap(px(4.))
                     .child(
                         row()
@@ -148,41 +146,10 @@ impl Render for UpdateDialog {
                     .on_click(move |_, _, cx| cx.open_url(&release.html_url)),
                 )
             }))
-            .child(
-                row()
-                    .gap(px(8.))
-                    .when(matches!(s.phase, Phase::Downloading(..)), |el| {
-                        el.child(
-                            button(
-                                "cancel-update-download",
-                                l.pick("取消下载", "Cancel"),
-                                p,
-                                false,
-                            )
-                            .text_color(p.danger)
-                            .on_click(|_, _, cx| cancel_download(cx)),
-                        )
-                    })
-                    .when(percent.is_none(), |el| {
-                        el.child(
-                            button("later-update", l.pick("稍后提醒", "Later"), p, false)
-                                .on_click(move |_, _, cx| close(Some(handle), cx)),
-                        )
-                        .child(
-                            button("dialog-install-update", l.t("about.update_now"), p, true)
-                                .when(checking, |b| b.opacity(0.6).cursor_default())
-                                .on_click(|_, _, cx| install(cx)),
-                        )
-                    }),
-            );
+            .child(s.actions(l, p, Some(handle)));
 
-        col()
+        tool_surface(p)
             .track_focus(&self.focus)
-            .size_full()
-            .bg(p.bg)
-            .text_color(p.text)
-            .p(px(20.))
-            .gap(px(14.))
             .on_key_down(move |e, w, _| {
                 if e.keystroke.key.as_str() == "escape" && percent.is_none() {
                     w.remove_window();
@@ -195,9 +162,7 @@ impl Render for UpdateDialog {
                     col()
                         .gap(px(6.))
                         .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(if has_error { p.danger } else { p.sub })
+                            caption(11.5, if has_error { p.danger } else { p.sub })
                                 .truncate()
                                 .child(s.text(l)),
                         )

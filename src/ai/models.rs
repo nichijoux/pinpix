@@ -1,6 +1,6 @@
 use super::*;
 use crate::settings::Profile;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 /// Display state deliberately excludes the URL and credential.
 #[derive(Default, Clone)]
@@ -10,39 +10,38 @@ pub struct List {
     pub models: Vec<String>,
     pub error: String,
 }
-struct Entry {
-    url: String,
-    key: String,
-    state: List,
-    serial: u64,
+struct Fetch {
+    cfg: Provider,
     token: Cancel,
+}
+struct Entry {
+    fetch: Arc<Fetch>,
+    state: List,
 }
 impl Entry {
     fn matches(&self, p: &Profile) -> bool {
-        p.config.base_url == self.url && p.config.api_key == self.key
+        let cfg = &self.fetch.cfg;
+        p.config.base_url == cfg.base_url && p.config.api_key == cfg.api_key
     }
 }
 impl Drop for Entry {
     fn drop(&mut self) {
-        self.token.cancel()
+        self.fetch.token.cancel()
     }
 }
 pub struct Request {
-    cfg: Provider,
     id: String,
-    serial: u64,
-    token: Cancel,
+    fetch: Arc<Fetch>,
 }
 impl Request {
     pub fn execute(&self) -> Result<Vec<String>> {
-        list(&self.cfg, &self.token)
+        list(&self.fetch.cfg, &self.fetch.token)
     }
 }
 
 #[derive(Default)]
 pub struct Catalog {
     entries: HashMap<String, Entry>,
-    serial: u64,
 }
 impl Catalog {
     pub fn get(&self, p: &Profile) -> Option<&List> {
@@ -55,37 +54,33 @@ impl Catalog {
         self.entries.remove(id);
     }
     pub fn begin(&mut self, p: &Profile) -> Option<Request> {
-        if self.get(p).is_some_and(|l| l.loading) {
-            return None;
-        }
-        let mut state = self.get(p).cloned().unwrap_or_default();
+        let mut state = match self.entries.get_mut(&p.id).filter(|e| e.matches(p)) {
+            Some(e) if e.state.loading => return None,
+            Some(e) => std::mem::take(&mut e.state),
+            None => List::default(),
+        };
         state.loading = true;
         state.error.clear();
-        self.serial += 1;
-        let serial = self.serial;
-        let token = Cancel::default();
+        // Each fetch has a distinct identity even after deleting and re-adding a profile.
+        let fetch = Arc::new(Fetch {
+            cfg: p.config.clone(),
+            token: Cancel::default(),
+        });
+        let id = p.id.clone();
         self.entries.insert(
-            p.id.clone(),
+            id.clone(),
             Entry {
-                url: p.config.base_url.clone(),
-                key: p.config.api_key.clone(),
-                token: token.clone(),
-                serial,
+                fetch: fetch.clone(),
                 state,
             },
         );
-        Some(Request {
-            cfg: p.config.clone(),
-            id: p.id.clone(),
-            serial,
-            token,
-        })
+        Some(Request { id, fetch })
     }
     pub fn finish(&mut self, req: Request, result: Result<Vec<String>>) {
         let Some(slot) = self
             .entries
             .get_mut(&req.id)
-            .filter(|e| e.serial == req.serial)
+            .filter(|e| Arc::ptr_eq(&e.fetch, &req.fetch))
         else {
             return;
         };

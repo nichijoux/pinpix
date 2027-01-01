@@ -140,6 +140,116 @@ fn masks_keyboard_loupe_and_snap() {
     assert_eq!(s.key(&nodes, "enter", false, false), Reply::Copy);
 }
 #[test]
+fn mask_moves_and_resizes_with_the_selection_without_drift() {
+    let src = RgbaImage::from_fn(960, 600, |x, y| Rgba([x as u8, y as u8, 17, 255]));
+    for shape in [Shape::Freehand, Shape::Polygon] {
+        let mut e = ready();
+        e.shape = shape;
+        e.contour = vec![pos(40., 50.), pos(140., 50.), pos(40., 140.)];
+        e.key(&[], "right", false, false);
+        let pixels = e.pixels(&src);
+        assert_eq!(pixels.get_pixel(1, 1), src.get_pixel(42, 51));
+        assert_eq!(pixels.get_pixel(99, 89)[3], 0);
+        e.press(&[], pt(90, 95), false, 1.);
+        e.release(pt(125, 110), false);
+        assert_eq!(e.region, rect(76, 65, 176, 155));
+        assert_eq!(canvas::bounds(&e.contour), e.region);
+        let original = e.contour.clone();
+        e.press(&[], e.region.end(), false, 1.);
+        for i in 1..=100 {
+            e.motion(&[], pt(190 + i, 190 + i));
+        }
+        e.motion(&[], pt(176, 155));
+        assert_eq!(e.contour, original);
+        e.release(pt(226, 185), false);
+        assert_eq!(e.region, rect(76, 65, 226, 185));
+        assert_eq!(canvas::bounds(&e.contour), e.region);
+        let pixels = e.pixels(&src);
+        assert_eq!(pixels.dimensions(), (150, 120));
+        assert_eq!(pixels.get_pixel(1, 1), src.get_pixel(77, 66));
+        assert_eq!(pixels.get_pixel(149, 119)[3], 0);
+    }
+}
+
+#[test]
+fn release_uses_the_final_sample_and_moves_stay_on_screen() {
+    let mut e = ready();
+    e.press(&[], pt(80, 90), false, 1.);
+    e.release(pt(-100, -100), false);
+    assert_eq!(e.region, rect(0, 0, 100, 90));
+    e.key(&[], "left", false, false);
+    assert_eq!(e.region, rect(0, 0, 100, 90));
+    e.tool(Tool::Brush);
+    e.press(&[], pt(4, 4), false, 1.);
+    e.release(pt(20, 15), false);
+    assert_eq!(e.annotations[0].points, [pos(4., 4.), pos(20., 15.)]);
+    e.press(&[], pt(8, 8), false, 1.);
+    e.release(pt(70, 70), true);
+    assert_eq!(e.annotations.len(), 1);
+}
+
+#[test]
+fn freehand_extrema_match_full_scan_across_screen_edges() {
+    let mut s = start();
+    s.choose_shape(Shape::Freehand);
+    s.press(&[], pt(500, 300), false, 1.);
+    for p in [
+        pt(500, 300),
+        pt(600, 300),
+        pt(5, 300),
+        pt(5, 250),
+        pt(-40, 870),
+        pt(1500, -30),
+    ] {
+        s.motion(&[], p);
+        assert_eq!(
+            s.region,
+            canvas::bounds(&s.contour).intersect(s.screen.local())
+        );
+    }
+}
+
+#[test]
+fn history_round_trips_batches_and_only_records_real_edits() {
+    let mut s = ready();
+    let mark = |x| canvas::Annotation {
+        kind: Tool::Rect,
+        start: pos(x, 10.),
+        end: pos(x + 15., 40.),
+        ..Default::default()
+    };
+    s.append([mark(5.), mark(40.), mark(75.)]);
+    let original = s.annotations.clone();
+    s.tool(Tool::Select);
+    let at = pt(90, 70);
+    s.press(&[], at, false, 1.);
+    s.motion(&[], pt(91, 71));
+    s.motion(&[], pt(94, 79));
+    s.release(pt(94, 79), false);
+    let moved = s.annotations.clone();
+    s.set_ink([1, 2, 3, 255]);
+    let colored = s.annotations.clone();
+    s.key(&[], "delete", false, false);
+    assert_eq!(s.annotations, [mark(5.), mark(75.)]);
+    for expected in [&colored, &moved, &original] {
+        s.undo();
+        assert_eq!(&s.annotations, expected);
+    }
+    s.undo();
+    assert!(s.annotations.is_empty());
+    s.redo();
+    s.press(&[], at, false, 1.);
+    s.release(at, false);
+    s.append([]);
+    s.redo();
+    assert_eq!(s.annotations, moved);
+    s.right(&[], at);
+    s.undo();
+    s.redo();
+    assert!(s.annotations.is_empty());
+}
+
+#[test]
 fn legacy_path_move_and_branch() {
     for kind in [Tool::Brush, Tool::Polyline] {
         let mut s = ready();

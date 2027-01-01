@@ -4,6 +4,8 @@ use crate::{
     settings::Settings,
 };
 use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::io::Write;
 
 #[test]
 fn repository_and_legacy_settings() {
@@ -278,17 +280,16 @@ fn cancel_during_body_removes_only_partial() {
         let mut request = vec![0; 1024];
         assert!(socket.read(&mut request).unwrap() > 0);
         socket
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc")
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\na")
             .unwrap();
-        thread::sleep(Duration::from_millis(120));
-        socket.write_all(b"xyz").unwrap();
+        // No second chunk to trigger a time-based progress callback.
         stop.wait(Duration::from_secs(3)).unwrap_err();
     });
     let err = a
         .download(d.path(), &cancel, |p| {
-            assert_eq!(p.received, 6);
+            assert_eq!(p.received, 1);
             assert_eq!(p.total, 100);
-            assert_eq!(p.percent, 6.);
+            assert_eq!(p.percent, 1.);
             assert!(
                 fs::read_dir(d.path())
                     .unwrap()

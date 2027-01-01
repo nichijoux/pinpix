@@ -8,13 +8,6 @@ use windows::Win32::{
     UI::{Accessibility::*, WindowsAndMessaging::GetWindowThreadProcessId},
 };
 
-struct Apartment;
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        unsafe { CoUninitialize() }
-    }
-}
-
 fn buttons(desktop: usize, window: usize) -> windows::core::Result<Vec<(String, i32)>> {
     unsafe {
         SetThreadDesktop(HDESK(desktop as _))?;
@@ -23,8 +16,7 @@ fn buttons(desktop: usize, window: usize) -> windows::core::Result<Vec<(String, 
         let tid = GetWindowThreadProcessId(h, Some(&mut pid));
         assert_eq!(pid, std::process::id());
         assert_eq!(GetThreadDesktop(tid)?.0 as usize, desktop);
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-        let _com = Apartment;
+        let _com = pinpix::native::apartment(COINIT_MULTITHREADED)?;
         let uia: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         uia.SetConnectionTimeout(1500)?;
         uia.SetTransactionTimeout(1500)?;

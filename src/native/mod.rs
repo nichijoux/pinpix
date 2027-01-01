@@ -12,7 +12,24 @@ pub mod snapshot;
 pub mod window;
 
 use crate::geometry::{Pt, Rect, pt, rect};
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::{
+    Foundation::{POINT, RECT},
+    System::Com::{COINIT, CoInitializeEx, CoUninitialize},
+};
+
+/// Successful COM initialization, including S_FALSE, must be balanced once
+/// on this thread. Keep the guard until after the last interface is dropped.
+pub fn apartment(mode: COINIT) -> windows::core::Result<impl Drop> {
+    struct Guard(std::marker::PhantomData<*mut ()>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    unsafe { CoInitializeEx(None, mode).ok()? };
+    Ok(Guard(std::marker::PhantomData))
+}
+
 impl From<POINT> for Pt {
     fn from(p: POINT) -> Self {
         pt(p.x, p.y)

@@ -7,7 +7,7 @@ use pinpix::{
 mod trim;
 
 pub(super) struct Session {
-    group: hud::Group,
+    pub(super) group: hud::Group,
     recorder: Recorder,
 }
 
@@ -38,68 +38,45 @@ pub(super) fn start(cx: &mut App, area: Rect, scale: f32) {
 fn listen(cx: &mut App, recorder: Recorder, scale: f32) {
     let done = recorder.done.clone();
     let layout = hud::Layout::new(recorder.options().region, scale);
-    let group = hud::Group::default();
+    let group = hud::Group::new(stop);
     edit(cx).recording = Some(Session {
         group: group.clone(),
         recorder,
     });
-    group.add(
-        cx,
-        layout.px(layout.frame),
-        "PinPix Record Frame",
-        true,
-        hud::Border(true),
-        stop,
-    );
-    group.add(
+    group.frame(cx, layout, true);
+    group.open(
         cx,
         layout.px(layout.record),
         "PinPix Record Bar",
         false,
-        Bar { ticking: false },
-        stop,
+        Bar::default(),
     );
-    cx.spawn(async move |cx| {
-        let _ = done.recv().await;
-        cx.update(|cx| {
-            if !cx.has_global::<Desktop>() {
-                return;
-            }
-            let Some(session) = edit(cx).recording.take() else {
-                return;
-            };
-            session.group.close(cx);
-            let Some(out) = session.recorder.stop() else {
-                return;
-            };
-            if let Some(err) = out.error {
-                log::error!("recording stopped: {err}");
-                toast::show(cx, t(cx, "record.storage"));
-            } else if out.clip.is_empty() {
-                toast::show(cx, t(cx, "toast.no_recorded_frame"));
-            }
-            if !out.clip.is_empty() {
-                trim::show(cx, out.clip);
-            }
-        });
+    on_ready(cx, async move { done.recv().await }, |cx, _| {
+        let Some(session) = edit(cx).recording.take() else {
+            return;
+        };
+        session.group.close(cx);
+        let Some(out) = session.recorder.stop() else {
+            return;
+        };
+        if let Some(err) = out.error {
+            log::error!("recording stopped: {err}");
+            toast::show(cx, t(cx, "record.storage"));
+        } else if out.clip.is_empty() {
+            toast::show(cx, t(cx, "toast.no_recorded_frame"));
+        }
+        if !out.clip.is_empty() {
+            trim::show(cx, out.clip);
+        }
     })
-    .detach()
 }
 fn stop(cx: &mut App) {
     if let Some(session) = &state(cx).recording {
         session.recorder.request_stop();
     }
 }
-pub(super) fn closed(cx: &mut App, id: WindowId) {
-    if state(cx)
-        .recording
-        .as_ref()
-        .is_some_and(|s| s.group.contains(id))
-    {
-        stop(cx);
-    }
-}
 
+#[derive(Default)]
 struct Bar {
     ticking: bool,
 }
@@ -107,17 +84,10 @@ impl Render for Bar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.ticking {
             self.ticking = true;
-            cx.spawn(async move |weak, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(250))
-                        .await;
-                    if weak.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            })
-            .detach();
+            every(cx, 250, |_, cx| {
+                cx.notify();
+                true
+            });
         }
         let Some(session) = &state(cx).recording else {
             return div();
@@ -125,13 +95,13 @@ impl Render for Bar {
         let s = session.recorder.status();
         let area = session.recorder.options().region;
         let p = palette(cx);
-        let (pause, tip, color, opacity) = if s.paused {
-            ("play", t(cx, "record.resume"), rgb(0xffa31a), 1.)
+        let (pause, help, color, opacity) = if s.paused {
+            ("play", "record.resume", rgb(0xffa31a), 1.)
         } else {
             let phase = (s.elapsed.as_millis() % 1400) as f32 / 1400.;
             (
                 "pause",
-                t(cx, "record.pause"),
+                "record.pause",
                 p.danger,
                 0.55 + 0.45 * (std::f32::consts::TAU * phase).sin(),
             )
@@ -152,7 +122,7 @@ impl Render for Bar {
                         sec / 60,
                         sec % 60
                     )))
-                    .child(div().text_color(p.muted).text_size(px(10.5)).child(format!(
+                    .child(caption(10.5, p.muted).child(format!(
                         "{}×{} · {}f",
                         area.w(),
                         area.h(),
@@ -160,11 +130,9 @@ impl Render for Bar {
                     ))),
             )
             .child(
-                icon_button("pause", pause, tip.clone(), p, false)
+                icon_button("pause", pause, lang(cx).text(help), p, false)
                     .size(px(28.))
-                    .tooltip(move |w, cx| {
-                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
-                    })
+                    .tooltip(tip(help))
                     .on_click(cx.listener(|_, _, _, cx| {
                         if let Some(s) = &state(cx).recording {
                             s.recorder.toggle_pause();
@@ -173,12 +141,7 @@ impl Render for Bar {
                     })),
             )
             .child(
-                row()
-                    .id("stop")
-                    .role(Role::Button)
-                    .aria_label(t(cx, "record.stop_trim"))
-                    .tab_stop(true)
-                    .cursor_pointer()
+                button_row("stop", lang(cx).text("record.stop_trim"))
                     .flex_shrink_0()
                     .gap(px(5.))
                     .rounded(px(8.))
@@ -189,7 +152,7 @@ impl Render for Bar {
                     .text_size(px(12.))
                     .hover(move |d| d.bg(p.danger).opacity(0.88))
                     .child(icon("square", rgb(0xffffff), 12.))
-                    .child(t(cx, "ov.done"))
+                    .child(lang(cx).text("ov.done"))
                     .on_click(|_, _, cx| stop(cx)),
             )
     }

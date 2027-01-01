@@ -35,36 +35,24 @@ pub(in crate::desktop) fn start(cx: &mut App) {
         cx.new(|cx: &mut Context<Countdown>| {
             let focus = cx.focus_handle();
             focus.focus(w, cx);
-            cx.spawn(async move |weak, cx| {
-                for n in (0..left).rev() {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    if weak
-                        .update(cx, |this, cx| {
-                            if !cx.has_global::<Desktop>() || state(cx).capture.delay_id != id {
-                                return false;
-                            }
-                            if n == 0 {
-                                let handle = edit(cx).capture.delay.take();
-                                close(handle, cx);
-                                cx.defer(move |cx| {
-                                    if state(cx).capture.delay_id == id {
-                                        super::start(cx)
-                                    }
-                                });
-                            } else {
-                                this.left = n;
-                                cx.notify();
-                            }
-                            true
-                        })
-                        .ok()
-                        != Some(true)
-                    {
-                        break;
-                    }
+            every(cx, 1000, move |this, cx| {
+                if state(cx).capture.delay_id != id {
+                    return false;
                 }
-            })
-            .detach();
+                this.left -= 1;
+                if this.left > 0 {
+                    cx.notify();
+                    return true;
+                }
+                let handle = edit(cx).capture.delay.take();
+                close(handle, cx);
+                cx.defer(move |cx| {
+                    if cx.has_global::<Desktop>() && state(cx).capture.delay_id == id {
+                        super::start(cx)
+                    }
+                });
+                false
+            });
             Countdown { focus, left }
         })
     })
@@ -85,7 +73,7 @@ impl Render for Countdown {
             .child(icon("timer", p.accent, 16.))
             .child(lang(cx).format("delay.countdown", &[&self.left]))
             .child(
-                icon_button("cancel", "x", t(cx, "ov.cancel"), p, false)
+                icon_button("cancel", "x", lang(cx).text("ov.cancel"), p, false)
                     .on_click(|_, w, _| w.remove_window()),
             )
             .on_key_down(|e, window, _| {

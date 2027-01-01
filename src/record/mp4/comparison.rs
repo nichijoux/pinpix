@@ -1,9 +1,8 @@
 //! Compare the system default to explicit worker hints. All modes get
 //! identical RGB32 samples, bitrate, timestamps and H.264 output settings.
 use super::*;
+use crate::resources;
 use std::{process::Command, time::Instant};
-#[path = "../../../tests/support/resources.rs"]
-mod resources;
 
 const N: usize = 180;
 const W: u32 = 1920;
@@ -52,8 +51,14 @@ fn average_error(file: &Path) -> f64 {
     );
     assert_eq!(decoded.stdout.len(), N * 240 * 135 * 3);
     let mut error = 0u64;
-    for (i, frame) in decoded.stdout.chunks_exact(240 * 135 * 3).enumerate() {
-        for (j, pixel) in frame.chunks_exact(3).enumerate() {
+    for (i, frame) in decoded
+        .stdout
+        .as_chunks::<{ 240 * 135 * 3 }>()
+        .0
+        .iter()
+        .enumerate()
+    {
+        for (j, pixel) in frame.as_chunks::<3>().0.iter().enumerate() {
             let x = j % 240;
             let y = j / 240;
             let target = if y < 6 {

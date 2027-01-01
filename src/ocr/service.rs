@@ -7,12 +7,13 @@ use image::RgbaImage;
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, OnceLock, Weak,
+        Arc, OnceLock, Weak,
         mpsc::{self, RecvTimeoutError, Sender},
     },
     thread::{self, JoinHandle},
     time::Duration,
 };
+use tokio::sync::{Semaphore, oneshot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Engine {
@@ -37,9 +38,12 @@ impl Engine {
 }
 
 const IDLE: Duration = Duration::from_secs(60);
-const POLL: Duration = Duration::from_millis(20);
 enum Request {
-    Run(Weak<RgbaImage>, Cancel, Sender<Result<Recognition>>),
+    Run(
+        Weak<RgbaImage>,
+        Cancel,
+        oneshot::Sender<Result<Recognition>>,
+    ),
     Release {
         remove: bool,
         done: Sender<Result<()>>,
@@ -68,23 +72,13 @@ impl Worker {
             .spawn(move || {
                 let mut sessions = None;
                 loop {
-                    let request = if sessions.is_none() {
-                        match rx.recv() {
-                            Ok(r) => r,
-                            Err(_) => break,
-                        }
+                    let request = if sessions.is_some() {
+                        rx.recv_timeout(idle)
                     } else {
-                        match rx.recv_timeout(idle) {
-                            Ok(r) => r,
-                            Err(RecvTimeoutError::Timeout) => {
-                                sessions = None;
-                                continue;
-                            }
-                            Err(_) => break,
-                        }
+                        rx.recv().map_err(RecvTimeoutError::from)
                     };
                     match request {
-                        Request::Run(img, stop, reply) => {
+                        Ok(Request::Run(img, stop, reply)) => {
                             let result = (|| {
                                 stop.check()?;
                                 let img =
@@ -93,14 +87,15 @@ impl Worker {
                                     img.width() >= 2 && img.height() >= 2,
                                     "图像为空或尺寸过小"
                                 );
-                                if sessions.is_none() {
-                                    sessions = Some(paddle::Engine::load(&dir)?)
-                                }
-                                sessions.as_ref().unwrap().recognize(&img, &stop)
+                                let engine = match &sessions {
+                                    Some(engine) => engine,
+                                    None => sessions.insert(paddle::Engine::load(&dir)?),
+                                };
+                                engine.recognize(&img, &stop)
                             })();
                             let _ = reply.send(result);
                         }
-                        Request::Release { remove, done } => {
+                        Ok(Request::Release { remove, done }) => {
                             sessions = None;
                             let result = if remove {
                                 models::remove(&dir).map_err(Into::into)
@@ -109,7 +104,8 @@ impl Worker {
                             };
                             let _ = done.send(result);
                         }
-                        Request::Stop => break,
+                        Err(RecvTimeoutError::Timeout) => sessions = None,
+                        Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
             })?;
@@ -120,37 +116,12 @@ impl Worker {
     }
 }
 
-#[derive(Default)]
-struct Slots {
-    busy: Mutex<usize>,
-    changed: Condvar,
-}
-struct Permit<'a>(&'a Slots);
-impl Slots {
-    fn enter(&self, cancel: &Cancel) -> Result<Permit<'_>> {
-        let mut busy = self.busy.lock().unwrap();
-        while *busy >= 2 {
-            cancel.check()?;
-            busy = self.changed.wait_timeout(busy, POLL).unwrap().0;
-        }
-        cancel.check()?;
-        *busy += 1;
-        Ok(Permit(self))
-    }
-}
-impl Drop for Permit<'_> {
-    fn drop(&mut self) {
-        *self.0.busy.lock().unwrap() -= 1;
-        self.0.changed.notify_one();
-    }
-}
-
 #[derive(Clone)]
 pub struct Service(Arc<State>);
 struct State {
     dir: PathBuf,
     worker: OnceLock<Worker>,
-    pins: Slots,
+    pins: Semaphore,
     idle: Duration,
 }
 impl Service {
@@ -162,28 +133,31 @@ impl Service {
             dir,
             idle,
             worker: OnceLock::new(),
-            pins: Slots::default(),
+            pins: Semaphore::new(2),
         }))
     }
     pub fn path(&self) -> &Path {
         &self.0.dir
     }
-    fn worker(&self) -> Result<&Worker> {
-        if let Some(worker) = self.0.worker.get() {
-            return Ok(worker);
-        }
-        let worker = Worker::start(self.0.dir.clone(), self.0.idle)?;
-        Ok(self.0.worker.get_or_init(|| worker))
+    fn send(&self, request: Request) -> Result<()> {
+        let worker = match self.0.worker.get() {
+            Some(worker) => worker,
+            None => {
+                let worker = Worker::start(self.0.dir.clone(), self.0.idle)?;
+                self.0.worker.get_or_init(|| worker)
+            }
+        };
+        worker
+            .tx
+            .send(request)
+            .map_err(|_| anyhow::anyhow!("OCR worker stopped"))
     }
     fn reset(&self, remove: bool) -> Result<()> {
         if !remove && self.0.worker.get().is_none() {
             return Ok(());
         }
         let (done, rx) = mpsc::channel();
-        self.worker()?
-            .tx
-            .send(Request::Release { remove, done })
-            .map_err(|_| anyhow::anyhow!("OCR worker stopped"))?;
+        self.send(Request::Release { remove, done })?;
         rx.recv()?
     }
     pub fn release(&self) -> Result<()> {
@@ -194,19 +168,9 @@ impl Service {
     }
     pub fn paddle(&self, img: &Arc<RgbaImage>, stop: &Cancel) -> Result<Recognition> {
         stop.check()?;
-        let (tx, rx) = mpsc::channel();
-        self.worker()?
-            .tx
-            .send(Request::Run(Arc::downgrade(img), stop.clone(), tx))
-            .map_err(|_| anyhow::anyhow!("OCR worker stopped"))?;
-        loop {
-            stop.check()?;
-            match rx.recv_timeout(POLL) {
-                Ok(r) => return r,
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(e) => return Err(e.into()),
-            }
-        }
+        let (tx, rx) = oneshot::channel();
+        self.send(Request::Run(Arc::downgrade(img), stop.clone(), tx))?;
+        stop.block_on(rx)?
     }
     pub fn recognize(
         &self,
@@ -232,7 +196,7 @@ impl Service {
         img: &Arc<RgbaImage>,
         stop: &Cancel,
     ) -> Result<Recognition> {
-        let _permit = self.0.pins.enter(stop)?;
+        let _permit = stop.block_on(self.0.pins.acquire())?;
         self.recognize(engine, img, stop)
     }
 }
@@ -259,23 +223,26 @@ mod checks {
         }
         service.release().unwrap();
         service.release().unwrap();
-        let first = service.0.pins.enter(&stop).unwrap();
-        let second = service.0.pins.enter(&stop).unwrap();
+        let first = stop.block_on(service.0.pins.acquire()).unwrap();
+        let second = stop.block_on(service.0.pins.acquire()).unwrap();
         let (tx, rx) = mpsc::channel();
         let pending = stop.clone();
         let queue = service.clone();
         let task = thread::spawn(move || {
-            tx.send(queue.0.pins.enter(&pending).is_err()).unwrap();
+            tx.send(pending.block_on(queue.0.pins.acquire()).is_err())
+                .unwrap();
         });
         assert!(matches!(
-            rx.recv_timeout(POLL * 2),
+            rx.recv_timeout(Duration::from_millis(40)),
             Err(RecvTimeoutError::Timeout)
         ));
         stop.cancel();
         assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
         task.join().unwrap();
         drop((first, second));
-        assert_eq!(*service.0.pins.busy.lock().unwrap(), 0);
+        assert_eq!(service.0.pins.available_permits(), 2);
+        assert!(stop.block_on(service.0.pins.acquire()).is_err());
+        assert_eq!(service.0.pins.available_permits(), 2);
     }
 
     #[cfg(feature = "winrt-test")]

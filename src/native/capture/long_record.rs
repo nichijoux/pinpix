@@ -1,6 +1,7 @@
 //! Release-only workload with real elapsed time. Use two GDI memory DCs,
 //! never the user's display, cursor, keyboard, or clipboard.
 use super::*;
+use crate::resources::Snapshot;
 use crate::{
     geometry::pt,
     record::{Format, Options, Reader, Recorder, Source},
@@ -10,9 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::Foundation::COLORREF;
-#[path = "../../../tests/support/resources.rs"]
-mod resources;
-use resources::Snapshot;
 
 struct ClockImage {
     source: Grabber,

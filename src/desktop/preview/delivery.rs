@@ -4,6 +4,51 @@ use control_probe::{click, pick};
 use std::{fs, prelude::v1::test};
 
 #[test]
+fn saved_export_defaults_reach_the_controls_and_file() {
+    probe::run(async |cx| {
+        let img = Arc::new(RgbaImage::from_pixel(
+            96,
+            72,
+            image::Rgba([51, 67, 119, 255]),
+        ));
+        let path = cx.update(|cx| {
+            let s = &mut edit(cx).settings;
+            s.default_format = "JPEG".into();
+            s.jpeg_quality = 20;
+            s.corner_radius = 32;
+            show(cx, img.clone(), &[]);
+            state(cx).paths.captures().join("defaults.jpg")
+        });
+        probe::until(cx, |cx| cx.windows().len() == 1).await;
+        let (h, v) = cx.update(|cx| {
+            let h = cx.windows()[0];
+            (h, probe::root::<ExportView>(h, cx))
+        });
+        probe::until(cx, |cx| v.read(cx).bytes.is_some()).await;
+        let expected = cx.update(|cx| {
+            let view = v.read(cx);
+            assert_eq!(view.request.format, Format::Jpeg);
+            for (slider, want) in view.sliders.iter().zip([20., 32., 0.]) {
+                assert_eq!(slider.read(cx).value().start(), want);
+            }
+            pinpix::export::jpeg(&view.source.render(&view.request.style), 20).unwrap()
+        });
+        pick(
+            cx,
+            h,
+            "保存文件",
+            "export.save_title",
+            "jpg",
+            None,
+            Some(&path),
+        )
+        .await;
+        probe::until(cx, |cx| !cx.windows().contains(&h)).await;
+        assert_eq!(fs::read(path).unwrap(), expected);
+    });
+}
+
+#[test]
 fn save_all_four_formats_from_preview_buttons_and_keep_history_unchanged() {
     probe::run(async |cx| {
         let base = Arc::new(RgbaImage::from_fn(188, 96, |x, y| {

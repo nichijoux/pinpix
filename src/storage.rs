@@ -164,7 +164,7 @@ fn migrate_file(src: &Path, dst: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    fs::create_dir_all(dst.parent().unwrap())?;
+    fs::create_dir_all(parent_dir(dst))?;
     // Do not allow Win32 to copy directly to the final path across volumes.
     // The fallback stages and verifies every byte, then commits without
     // replacing a file created after the existence check.
@@ -182,7 +182,7 @@ fn migrate_file(src: &Path, dst: &Path) -> io::Result<()> {
 
 fn copy_verified(src: &Path, dst: &Path, len: u64) -> io::Result<()> {
     let mut file = File::open(src)?;
-    let mut temp = NamedTempFile::new_in(dst.parent().unwrap())?;
+    let mut temp = NamedTempFile::new_in(parent_dir(dst))?;
     if io::copy(&mut file, &mut temp)? != len {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
@@ -195,14 +195,30 @@ fn copy_verified(src: &Path, dst: &Path, len: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// Read a complete region from an immutable shared temporary file.
+pub(crate) fn read_at(file: &File, mut pos: u64, mut dest: &mut [u8]) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !dest.is_empty() {
+        let n = file.seek_read(dest, pos)?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        pos += n as u64;
+        dest = &mut dest[n..]
+    }
+    Ok(())
+}
+
+pub(crate) fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
 pub fn write_atomic(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let dir = parent_dir(path);
     fs::create_dir_all(dir)?;
     let mut tmp = NamedTempFile::new_in(dir)?;
     write(tmp.as_file_mut())?;

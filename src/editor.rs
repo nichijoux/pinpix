@@ -2,11 +2,11 @@
 //! Window management, pasteboard and disk effects belong to the caller.
 use crate::{
     canvas::{self, Annotation, Color, Pos, Tool, pos},
-    geometry::{Pt, Rect, pt},
+    geometry::{Pt, Rect, pt, rect},
     snap::{self, Node},
 };
 use image::RgbaImage;
-use std::collections::VecDeque;
+use std::{collections::VecDeque, ops::Range};
 
 pub const SWATCHES: [Color; 8] = [
     [239, 68, 68, 255],
@@ -48,21 +48,41 @@ pub enum SelectionHandle {
     BottomRight,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
 enum Gesture {
     Select(Pt),
     Resize {
         handle: SelectionHandle,
         anchor: Pt,
         original: Rect,
+        contour: Vec<Pos>,
     },
     Move {
         index: usize,
         last: Pt,
+        moved: bool,
     },
     Paint,
 }
 
+// A history entry replaces one contiguous range. Applying it yields its
+// inverse, moving deleted marks (including their paths) into the other stack.
+struct Edit {
+    range: Range<usize>,
+    saved: Vec<Annotation>,
+}
+impl Edit {
+    fn apply(self, marks: &mut Vec<Annotation>) -> Option<Self> {
+        // The owner can take the public annotation list during export.
+        marks.get(self.range.clone())?;
+        let start = self.range.start;
+        Some(Self {
+            range: start..start + self.saved.len(),
+            saved: marks.splice(self.range, self.saved).collect(),
+        })
+    }
+}
+
+#[derive(Default)]
 pub struct Editor {
     pub screen: Rect,
     pub cursor: Pt,
@@ -86,36 +106,20 @@ pub struct Editor {
     pub revision: u64,
     gesture: Option<Gesture>,
     step: i32,
-    undo: VecDeque<Vec<Annotation>>,
-    redo: Vec<Vec<Annotation>>,
+    undo: VecDeque<Edit>,
+    redo: Vec<Edit>,
 }
 impl Editor {
     pub fn new(screen: Rect) -> Self {
         Self {
             screen,
-            cursor: Pt::default(),
             snap_enabled: true,
             snap: screen.local(),
-            title: String::new(),
-            shape: Shape::Rectangle,
-            contour: vec![],
-            region: Rect::default(),
-            selected: false,
-            tool: Tool::None,
             ink: SWATCHES[0],
             width: 3.,
-            filled: false,
             block: 10,
-            color_mode: 0,
-            annotations: vec![],
-            current: None,
-            target: None,
-            text_at: None,
-            revision: 0,
-            gesture: None,
             step: 1,
-            undo: VecDeque::new(),
-            redo: Vec::new(),
+            ..Self::default()
         }
     }
     pub fn locked(&self) -> bool {
@@ -160,19 +164,23 @@ impl Editor {
     }
     pub fn snap_at(&mut self, nodes: &[Node], p: Pt) {
         self.cursor = p;
-        self.title.clear();
-        self.snap = if !self.snap_enabled {
-            Rect::default()
-        } else if self.screen.local().contains(p)
+        if self.snap_enabled
+            && self.screen.local().contains(p)
             && let Some(hit) = snap::at(nodes, p + self.screen.start())
         {
-            self.title = hit.title.to_owned();
-            hit.bounds
+            hit.title.clone_into(&mut self.title);
+            self.snap = hit
+                .bounds
                 .intersect(self.screen)
-                .shift(pt(0, 0) - self.screen.start())
+                .shift(pt(0, 0) - self.screen.start());
         } else {
-            self.screen.local()
-        };
+            self.title.clear();
+            self.snap = if self.snap_enabled {
+                self.screen.local()
+            } else {
+                Rect::default()
+            };
+        }
     }
     pub fn choose_shape(&mut self, shape: Shape) {
         self.shape = shape;
@@ -190,37 +198,48 @@ impl Editor {
         self.ink = c;
         if let Some(i) = self.target
             && let Some(a) = self.annotations.get_mut(i)
+            && a.color != c
         {
+            let prior = a.clone();
             a.color = c;
-            self.revision += 1;
+            self.checkpoint(i..i + 1, vec![prior]);
         }
     }
-    fn checkpoint(&mut self) {
+    fn checkpoint(&mut self, range: Range<usize>, saved: Vec<Annotation>) {
         if self.undo.len() >= 24 {
             self.undo.pop_front();
         }
-        self.undo.push_back(self.annotations.clone());
+        self.undo.push_back(Edit { range, saved });
         self.redo.clear();
-    }
-    pub fn append(&mut self, batch: impl IntoIterator<Item = Annotation>) {
-        self.checkpoint();
-        self.annotations.extend(batch);
         self.revision += 1;
     }
+    pub fn append(&mut self, batch: impl IntoIterator<Item = Annotation>) {
+        let start = self.annotations.len();
+        self.annotations.extend(batch);
+        if self.annotations.len() > start {
+            self.checkpoint(start..self.annotations.len(), vec![]);
+        }
+    }
+    fn replay(&mut self, edit: Edit) -> Option<Edit> {
+        let inverse = edit.apply(&mut self.annotations)?;
+        self.end_move();
+        self.target = None;
+        self.revision += 1;
+        Some(inverse)
+    }
     pub fn undo(&mut self) {
-        if let Some(prev) = self.undo.pop_back() {
-            self.redo
-                .push(std::mem::replace(&mut self.annotations, prev));
-            self.target = None;
-            self.revision += 1;
+        if let Some(edit) = self.undo.pop_back().and_then(|e| self.replay(e)) {
+            self.redo.push(edit);
         }
     }
     pub fn redo(&mut self) {
-        if let Some(next) = self.redo.pop() {
-            self.undo
-                .push_back(std::mem::replace(&mut self.annotations, next));
-            self.target = None;
-            self.revision += 1;
+        if let Some(edit) = self.redo.pop().and_then(|e| self.replay(e)) {
+            self.undo.push_back(edit);
+        }
+    }
+    fn end_move(&mut self) {
+        if matches!(self.gesture, Some(Gesture::Move { .. })) {
+            self.gesture = None;
         }
     }
     pub fn watermark(&mut self, text: &str) {
@@ -275,6 +294,9 @@ impl Editor {
             self.selected = false;
             self.tool = Tool::None;
             self.annotations.clear();
+            self.undo.clear();
+            self.redo.clear();
+            self.step = 1;
             self.contour.clear();
             self.text_at = None;
             self.current = None;
@@ -305,7 +327,10 @@ impl Editor {
             } else {
                 self.snap_at(nodes, p);
                 self.gesture = Some(Gesture::Select(p));
-                self.contour = vec![point];
+                self.contour.clear();
+                if self.shape == Shape::Freehand {
+                    self.contour.push(point);
+                }
                 self.region = Rect::default()
             }
             return Reply::Stay;
@@ -352,8 +377,12 @@ impl Editor {
                 if self.tool == Tool::Select {
                     self.target = canvas::hit(&self.annotations, q);
                     if let Some(index) = self.target {
-                        self.checkpoint();
-                        self.gesture = Some(Gesture::Move { index, last: p });
+                        self.gesture = Some(Gesture::Move {
+                            index,
+                            last: p,
+                            moved: false,
+                        });
+                        self.revision += 1;
                         return Reply::Stay;
                     }
                 }
@@ -362,6 +391,7 @@ impl Editor {
                         handle,
                         anchor: p,
                         original: self.region,
+                        contour: self.contour.clone(),
                     });
                 }
             }
@@ -391,7 +421,14 @@ impl Editor {
             Some(Gesture::Select(start)) => {
                 self.region = if self.shape == Shape::Freehand {
                     self.contour.push(p.into());
-                    canvas::bounds(&self.contour)
+                    // The outline can have zero width or height for many
+                    // samples. Keep those extrema until it encloses an area.
+                    let r = if self.contour.len() == 2 {
+                        Rect::between(start, start)
+                    } else {
+                        self.region
+                    };
+                    rect(r.l.min(p.x), r.t.min(p.y), r.r.max(p.x), r.b.max(p.y))
                 } else {
                     Rect::between(start, p)
                 }
@@ -401,6 +438,7 @@ impl Editor {
                 handle,
                 anchor,
                 original,
+                ref contour,
             }) => {
                 let delta = p - anchor;
                 let mut r = original;
@@ -416,30 +454,48 @@ impl Editor {
                     Bottom | BottomLeft | BottomRight => r.b += delta.y,
                     Move | Left | Right => {}
                 }
-                r = Rect::between(r.start(), r.end()).intersect(clip);
+                r = if handle == Move {
+                    r.fit(clip)
+                } else {
+                    Rect::between(r.start(), r.end()).intersect(clip)
+                };
                 if r.w() >= 16 && r.h() >= 16 {
+                    // Map from the press-time outline. Repeated resizes must
+                    // not accumulate rounding error or sample the old region.
+                    let sx = r.w() as f64 / original.w().max(1) as f64;
+                    let sy = r.h() as f64 / original.h().max(1) as f64;
+                    for (p, src) in self.contour.iter_mut().zip(contour) {
+                        p.x = r.l as f64 + (src.x - original.l as f64) * sx;
+                        p.y = r.t as f64 + (src.y - original.t as f64) * sy;
+                    }
                     self.region = r;
                 }
             }
-            Some(Gesture::Move { index, last }) => {
-                if let Some(a) = self.annotations.get_mut(index) {
+            Some(Gesture::Move { index, last, moved }) => {
+                if last != p && index < self.annotations.len() {
+                    if !moved {
+                        self.checkpoint(index..index + 1, vec![self.annotations[index].clone()]);
+                    }
+                    let a = &mut self.annotations[index];
                     a.translate((p - last).into());
-                    // Preserve the observed 1.1.1 path-move undo result without
-                    // sharing mutable data with export/preview snapshots.
+                    // The legacy undo entry keeps this move's translated path.
                     if a.kind.path()
-                        && let Some(prior) = self.undo.back_mut().and_then(|v| v.get_mut(index))
+                        && let Some(edit) = self.undo.back_mut()
+                        && edit.range == (index..index + 1)
+                        && let [prior] = &mut edit.saved[..]
                     {
                         prior.points.clone_from(&a.points);
                     }
-                    self.gesture = Some(Gesture::Move { index, last: p });
+                    self.gesture = Some(Gesture::Move {
+                        index,
+                        last: p,
+                        moved: true,
+                    });
                 }
             }
             Some(Gesture::Paint) => {
                 if let Some(a) = &mut self.current {
-                    a.end = (p - self.region.start()).into();
-                    if a.kind.path() {
-                        a.points.push(a.end)
-                    }
+                    a.extend_to((p - self.region.start()).into());
                 }
             }
             None if !self.selected => {
@@ -457,6 +513,10 @@ impl Editor {
         self.revision += 1;
     }
     pub fn release(&mut self, p: Pt, canceled: bool) -> Reply {
+        // A mouse-up can arrive without a final move event.
+        if !canceled && self.dragging() && self.cursor != p {
+            self.motion(&[], p);
+        }
         self.cursor = p;
         match self.gesture.take() {
             Some(Gesture::Select(start)) => {
@@ -512,9 +572,9 @@ impl Editor {
             }
             (false, false, "delete") if self.selected => {
                 if let Some(i) = self.target.take().filter(|&i| i < self.annotations.len()) {
-                    self.checkpoint();
-                    self.annotations.remove(i);
-                    self.revision += 1;
+                    self.end_move();
+                    let mark = self.annotations.remove(i);
+                    self.checkpoint(i..i, vec![mark]);
                 }
             }
             (false, false, key) if self.selected => {
@@ -528,7 +588,12 @@ impl Editor {
                         "down" => pt(0, 1),
                         _ => return Reply::Stay,
                     };
-                    self.region = self.region.shift(delta);
+                    let next = self.region.shift(delta).fit(self.screen.local());
+                    let by = Pos::from(next.start() - self.region.start());
+                    for p in &mut self.contour {
+                        *p = *p + by;
+                    }
+                    self.region = next;
                     self.revision += 1;
                 }
             }
@@ -543,7 +608,7 @@ impl Editor {
 impl Shape {
     pub fn crop(self, src: &RgbaImage, region: Rect, contour: &[Pos]) -> RgbaImage {
         if self != Shape::Rectangle && contour.len() >= 3 {
-            canvas::polygon(src, contour)
+            canvas::polygon_in(src, contour, region)
         } else {
             canvas::crop(src, region)
         }

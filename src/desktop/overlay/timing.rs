@@ -6,6 +6,71 @@ use std::{prelude::v1::test, time::Instant};
 #[path = "../../../tests/support/timing.rs"]
 mod metrics;
 
+// Compare the previous full-selection operation with the compositor's
+// actual patch path, including BGRA conversion and texture preparation.
+#[test]
+fn rectangle_drag_preview() {
+    let screen = RgbaImage::from_fn(3840, 2160, |x, y| {
+        image::Rgba([x as u8, y as u8, (x * y) as u8, 255])
+    });
+    let area = Rect::image(&screen);
+    let marks = [paint::Annotation {
+        kind: Tool::Ellipse,
+        start: pt(812, 645).into(),
+        end: pt(1121, 851).into(),
+        color: [20, 120, 181, 159],
+        filled: true,
+        ..Default::default()
+    }];
+    let committed = paint::render(&screen, &marks, &Style::default());
+    for round in 1..=5 {
+        let mut cached = None;
+        let mut layered = draft::Base::matching(None, area, &marks).render(&screen, None);
+        let (mut full, mut local) = (Vec::new(), Vec::new());
+        let (mut repaint, mut patch) = (Vec::new(), Vec::new());
+        for i in 0..30 {
+            let a = paint::Annotation {
+                kind: Tool::Rect,
+                start: pt(960, 680).into(),
+                end: pt(1110 + i * 2, 785 + i).into(),
+                color: [247, 60, 0, 255],
+                stroke_width: 3.,
+                ..Default::default()
+            };
+            let t = Instant::now();
+            let texture = render_image(paint::render(
+                &screen,
+                std::slice::from_ref(&a),
+                &Style::default(),
+            ));
+            full.push(t.elapsed());
+            drop(std::hint::black_box(texture));
+            let t = Instant::now();
+            let base = draft::Base::matching(cached.as_ref(), area, &[]);
+            let preview = base.render(&screen, Some(a.clone()));
+            local.push(t.elapsed());
+            cached = Some(std::hint::black_box(preview));
+            let t = Instant::now();
+            let texture = render_image(paint::render(
+                &committed,
+                std::slice::from_ref(&a),
+                &Style::default(),
+            ));
+            repaint.push(t.elapsed());
+            drop(std::hint::black_box(texture));
+            let t = Instant::now();
+            let base = draft::Base::matching(Some(&layered), area, &marks);
+            let preview = base.render(&screen, Some(a));
+            patch.push(t.elapsed());
+            layered = std::hint::black_box(preview);
+        }
+        metrics::report("FullPreview4K", round, &mut full);
+        metrics::report("LocalPreview4K", round, &mut local);
+        metrics::report("RepaintMarked4K", round, &mut repaint);
+        metrics::report("PatchMarked4K", round, &mut patch);
+    }
+}
+
 #[test]
 fn interaction_after_freeze_and_loupe_redraw() {
     probe::run(async |cx| {

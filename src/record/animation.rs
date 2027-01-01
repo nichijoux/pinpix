@@ -13,24 +13,11 @@ mod apng;
 mod gif;
 pub(super) mod webp;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Format {
-    #[default]
-    Gif,
-    Mp4,
-    WebP,
-    Apng,
-}
-impl Format {
-    pub const VALUES: [Self; 4] = [Self::Gif, Self::Mp4, Self::WebP, Self::Apng];
-    pub fn ext(self) -> &'static str {
-        match self {
-            Self::Gif => "gif",
-            Self::Mp4 => "mp4",
-            Self::WebP => "webp",
-            Self::Apng => "apng",
-        }
-    }
+crate::export::formats! {
+    Gif => ("GIF", "gif"),
+    Mp4 => ("MP4", "mp4"),
+    WebP => ("WebP", "webp"),
+    Apng => ("APNG", "apng"),
 }
 struct Stream<'a> {
     out: &'a mut dyn Write,
@@ -48,11 +35,11 @@ impl Stream<'_> {
     }
 }
 
-pub(super) fn parent(target: &Path) -> &Path {
-    target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
+pub(super) fn staging(target: &Path, suffix: &str) -> io::Result<tempfile::NamedTempFile> {
+    tempfile::Builder::new()
+        .prefix(".pinpix-")
+        .suffix(suffix)
+        .tempfile_in(crate::storage::parent_dir(target))
 }
 
 struct Checked<'a, W>(&'a mut W, &'a Cancel);
@@ -114,10 +101,7 @@ impl Clip {
         if format == Format::Mp4 {
             return super::mp4::export(self, target, cancel);
         }
-        let mut f = tempfile::Builder::new()
-            .prefix(".pinpix-")
-            .suffix(".tmp")
-            .tempfile_in(parent(target))?;
+        let mut f = staging(target, ".tmp")?;
         let mut buf = BufWriter::with_capacity(64 << 10, f.as_file_mut());
         let riff = self.write(&mut Checked(&mut buf, cancel), format)?;
         buf.flush()?;

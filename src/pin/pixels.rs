@@ -36,12 +36,8 @@ impl Transform {
         let transpose = matches!(rotation, 90 | 270);
         let (dw, dh) = if transpose { (h, w) } else { (w, h) };
         let mut dst = RgbaImage::new(dw, dh);
-        if dst.is_empty() {
-            return dst;
-        }
-        let (w, h, dw, dh) = (w as usize, h as usize, dw as usize, dh as usize);
+        let (w, h, dw) = (w as usize, h as usize, dw as usize);
         let input = src.as_chunks::<4>().0;
-        let output = dst.as_chunks_mut::<4>().0;
         let color = |[r, g, b, a]: [u8; 4]| {
             if self.gray {
                 let v = (r as f64 * 0.299 + g as f64 * 0.587 + b as f64 * 0.114) as u8;
@@ -86,25 +82,23 @@ impl Transform {
                 }
             }
         };
-        if output.len() < 1024 * 1024 {
-            draw(0, output);
-        } else {
-            let workers = std::thread::available_parallelism()
-                .map_or(1, usize::from)
-                .min(4);
-            let lines = dh.div_ceil(workers);
-            std::thread::scope(|scope| {
-                let mut strips = output.chunks_mut(lines * dw).enumerate();
-                let (_, first) = strips.next().unwrap();
-                for (i, rows) in strips {
-                    let draw = &draw;
-                    scope.spawn(move || draw(i * lines, rows));
-                }
-                draw(0, first);
-            });
-        }
+        let workers = if dst.len() < 4 << 20 { 1 } else { 4 };
+        canvas::draw_rows(&mut dst, workers, draw);
         dst
     }
+}
+
+#[test]
+fn large_rotated_texture_covers_partial_worker_strips() {
+    let img = RgbaImage::from_fn(1051, 1007, |x, y| image::Rgba([x as u8, y as u8, 97, 217]));
+    let transform = Transform {
+        rotation: 90,
+        flipped: true,
+        ..Default::default()
+    };
+    let expected = image::imageops::rotate90(&image::imageops::flip_horizontal(&img));
+    assert!(transform.display_bgra(&img, &[]) == canvas::bgra_copy(&expected));
+    assert!(transform.display(&RgbaImage::new(0, 0), &[]).is_empty());
 }
 
 #[test]

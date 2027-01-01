@@ -49,7 +49,7 @@ use pinpix::{
         host::{Host, Signal},
         window as win,
     },
-    settings::Settings,
+    settings::{Hotkeys, Settings},
     storage::Paths,
     task::{Cancel, Jobs},
 };
@@ -82,6 +82,18 @@ struct Desktop {
     idle_id: u64,
 }
 impl Global for Desktop {}
+// The native slot, preferences entry and menu action share one binding.
+type Shortcut = (&'static str, &'static str, fn(&mut App));
+const SLOTS: [usize; SHORTCUTS.len()] = [0, 1, 2, 3, 4, 5, 6];
+const SHORTCUTS: [Shortcut; 7] = [
+    ("hk.capture", "scan", overlay::start),
+    ("hk.pin_clipboard", "pin", pins::clipboard_pin),
+    ("hk.restore_pin", "rotate-ccw-clock", pins::restore),
+    ("hk.scroll", "arrow-down-to-line", scroll::select),
+    ("hk.record", "video", recording::select),
+    ("hk.fullscreen", "monitor", fullscreen),
+    ("hk.delay", "timer", overlay::countdown),
+];
 fn state(cx: &App) -> &Desktop {
     cx.global::<Desktop>()
 }
@@ -94,15 +106,66 @@ fn lang(cx: &App) -> Language {
 fn t(cx: &App, key: &str) -> String {
     lang(cx).t(key)
 }
+// Hand a result back to the UI only while the application is still live.
+fn update_live(cx: &AsyncApp, apply: impl FnOnce(&mut App)) {
+    cx.update(|cx| {
+        if cx.has_global::<Desktop>() {
+            apply(cx);
+        }
+    });
+}
+fn on_ready<T: 'static>(
+    cx: &App,
+    task: impl Future<Output = T> + 'static,
+    done: impl FnOnce(&mut App, T) + 'static,
+) {
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        update_live(cx, |cx| done(cx, result));
+    })
+    .detach()
+}
+// Pending work must not keep a closed view or its textures alive.
+fn on_entity<V: 'static, T: 'static>(
+    cx: &Context<V>,
+    task: Task<T>,
+    done: impl FnOnce(&mut V, T, &mut Context<V>) + 'static,
+) {
+    let weak = cx.weak_entity();
+    on_ready(cx, task, move |cx, result| {
+        let _ = weak.update(cx, |view, cx| done(view, result, cx));
+    });
+}
+fn on_window<T: 'static>(
+    cx: &App,
+    handle: AnyWindowHandle,
+    task: Task<T>,
+    done: impl FnOnce(&mut Window, T, &mut App) + 'static,
+) {
+    on_ready(cx, task, move |cx, result| {
+        let _ = handle.update(cx, |_, window, cx| done(window, result, cx));
+    });
+}
 fn after(cx: &App, ms: u64, f: impl FnOnce(&mut App) + 'static) {
     let timer = cx.background_executor().timer(Duration::from_millis(ms));
-    cx.spawn(async move |cx| {
-        timer.await;
-        cx.update(|cx| {
-            if cx.has_global::<Desktop>() {
-                f(cx)
+    on_ready(cx, timer, move |cx, _| f(cx));
+}
+// Stop when the owner disappears or the callback finishes the sequence.
+fn every<V: 'static>(
+    cx: &Context<V>,
+    ms: u64,
+    mut step: impl FnMut(&mut V, &mut Context<V>) -> bool + 'static,
+) {
+    cx.spawn(async move |weak, cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(ms))
+                .await;
+            let keep = weak.update(cx, |view, cx| cx.has_global::<Desktop>() && step(view, cx));
+            if !matches!(keep, Ok(true)) {
+                break;
             }
-        });
+        }
     })
     .detach();
 }
@@ -111,23 +174,34 @@ fn close(handle: Option<AnyWindowHandle>, cx: &mut App) {
         let _ = w.update(cx, |_, w, _| w.remove_window());
     }
 }
+fn close_windows(cx: &mut App, windows: Vec<AnyWindowHandle>) {
+    cx.defer(move |cx| {
+        for window in windows {
+            close(Some(window), cx)
+        }
+    });
+}
 fn open<V: Render + 'static>(
     opts: WindowOptions,
     cx: &mut App,
     view: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) {
+    open_or_else(opts, cx, |_| {}, view)
+}
+
+fn open_or_else<V: Render + 'static>(
+    opts: WindowOptions,
+    cx: &mut App,
+    failed: impl FnOnce(&mut App) + 'static,
+    view: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) {
     let task = cx.open_window(opts, view);
-    cx.spawn(async move |cx| {
-        if let Err(e) = task.await {
+    on_ready(cx, task, move |cx, result| {
+        if let Err(e) = result {
             log::error!("open window: {e}");
-            cx.update(|cx| {
-                if cx.has_global::<Desktop>() {
-                    edit(cx).opening = false
-                }
-            });
+            failed(cx)
         }
     })
-    .detach()
 }
 
 fn background<T: Send + 'static>(
@@ -166,16 +240,40 @@ fn run_background<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     done: impl FnOnce(&mut App, T) + 'static,
 ) {
-    let job = background(cx, None, async move { work() });
+    on_ready(cx, background(cx, None, async move { work() }), done)
+}
+
+fn on_events<T: 'static>(
+    cx: &App,
+    events: async_channel::Receiver<T>,
+    handle: impl Fn(&mut App, T) + 'static,
+) -> Task<()> {
     cx.spawn(async move |cx| {
-        let result = job.await;
-        cx.update(|cx| {
-            if cx.has_global::<Desktop>() {
-                done(cx, result);
-            }
-        });
+        while let Ok(event) = events.recv().await {
+            update_live(cx, |cx| handle(cx, event));
+        }
     })
-    .detach()
+}
+
+/// A slow UI only needs the newest progress value. Drain it before
+/// delivering the result so a late update cannot revive a finished job.
+fn with_progress<P: Send + 'static, T: Send + 'static>(
+    cx: &App,
+    cancel: Cancel,
+    work: impl FnOnce(&Cancel, &mut dyn FnMut(P)) -> T + Send + 'static,
+    report: impl Fn(&mut App, P) + 'static,
+) -> impl Future<Output = T> + 'static {
+    let (tx, rx) = async_channel::bounded(1);
+    let worker = background(cx, Some(cancel.clone()), async move {
+        work(&cancel, &mut |p| {
+            let _ = tx.force_send(p);
+        })
+    });
+    let events = on_events(cx, rx, report);
+    async move {
+        events.await;
+        worker.await
+    }
 }
 
 // Use the window-capable platform including its real DirectWrite system.
@@ -224,7 +322,7 @@ pub fn start_with_jobs(
             log::error!("tray: {e}");
             tray_error = true;
         }
-        host.bind(&settings.hotkeys, &[0, 1, 2, 3, 4, 5, 6]);
+        host.bind(&settings.hotkeys, &SLOTS);
     }
     if cx.graphical_environment().is_none() {
         // GPUI 0.3's Windows backend attaches synchronously. Never wait on
@@ -266,53 +364,40 @@ pub fn start_with_jobs(
         idle_id: 0,
     });
     kit::apply_theme(cx);
-    cx.spawn(async move |cx| {
-        while let Ok(event) = rx.recv().await {
-            cx.update(|cx| {
-                if !cx.has_global::<Desktop>() {
-                    return;
-                }
-                match event {
-                    Signal::Open => panel::show(cx, 0),
-                    Signal::Menu => menu::tray(cx),
-                    Signal::Shortcut(0) => overlay::start(cx),
-                    Signal::Shortcut(1) => pins::clipboard_pin(cx),
-                    Signal::Shortcut(2) => pins::restore(cx),
-                    Signal::Shortcut(3) => scroll::select(cx),
-                    Signal::Shortcut(4) => recording::select(cx),
-                    Signal::Shortcut(5) => fullscreen(cx),
-                    Signal::Shortcut(6) => overlay::countdown(cx),
-                    Signal::Recreate if state(cx).system_integration => {
-                        if edit(cx).host.attach_tray().is_err() {
-                            log::warn!("could not recreate tray icon")
-                        }
-                    }
-                    Signal::Quit => cx.quit(),
-                    Signal::MotionChanged => cx.set_reduce_motion(win::reduce_motion()),
-                    Signal::AppearanceChanged => kit::refresh_appearance(cx),
-                    _ => {}
-                }
-            });
+    on_events(cx, rx, |cx, event| match event {
+        Signal::Open => panel::show(cx, 0),
+        Signal::Menu => menu::tray(cx),
+        Signal::Shortcut(i) => {
+            if let Some((_, _, action)) = SHORTCUTS.get(i) {
+                action(cx)
+            }
         }
+        Signal::Recreate if state(cx).system_integration => {
+            if edit(cx).host.attach_tray().is_err() {
+                log::warn!("could not recreate tray icon")
+            }
+        }
+        Signal::Quit => cx.quit(),
+        Signal::MotionChanged => cx.set_reduce_motion(win::reduce_motion()),
+        Signal::AppearanceChanged => kit::refresh_appearance(cx),
+        _ => {}
     })
     .detach();
-    cx.spawn(async move |cx| {
-        while launches.recv().await.is_ok() {
-            cx.update(|cx| {
-                if cx.has_global::<Desktop>() {
-                    panel::show(cx, 0)
-                }
-            });
-        }
-    })
-    .detach();
+    on_events(cx, launches, |cx, _| panel::show(cx, 0)).detach();
     cx.on_window_closed(|cx, id| {
         if !cx.has_global::<Desktop>() {
             return;
         }
         overlay::closed(cx, id);
-        scroll::closed(cx, id);
-        recording::closed(cx, id);
+        let s = state(cx);
+        let stop = s
+            .scroll
+            .as_ref()
+            .and_then(|v| v.group.on_close(id))
+            .or_else(|| s.recording.as_ref().and_then(|v| v.group.on_close(id)));
+        if let Some(stop) = stop {
+            stop(cx)
+        }
         updates::closed(cx, id);
         menu::closed(cx, id);
         toast::closed(cx, id);
@@ -348,23 +433,13 @@ fn schedule_fullscreen(
     grab: impl FnOnce() -> anyhow::Result<RgbaImage> + Send + 'static,
 ) {
     after(cx, 120, move |cx| {
-        let frame = background(cx, None, async move { grab() });
-        cx.spawn(async move |cx| {
-            let img = frame.await;
-            cx.update(|cx| {
-                if !cx.has_global::<Desktop>() {
-                    return;
-                }
-                match img {
-                    Ok(img) => copy_image(cx, Arc::new(img), Some(t(cx, "home.fullscreen"))),
-                    Err(e) => {
-                        log::warn!("primary capture: {e}");
-                        toast::show(cx, t(cx, "toast.fullscreen_failed"))
-                    }
-                }
-            });
+        run_background(cx, grab, |cx, result| match result {
+            Ok(img) => copy_image(cx, Arc::new(img), Some(t(cx, "home.fullscreen"))),
+            Err(e) => {
+                log::warn!("primary capture: {e}");
+                toast::show(cx, t(cx, "toast.fullscreen_failed"))
+            }
         })
-        .detach()
     });
 }
 
@@ -380,10 +455,28 @@ fn explore(path: &std::path::Path) {
     let _ = cmd.spawn();
 }
 
-fn rebind(cx: &mut App) {
+fn rebind(cx: &mut App) -> Vec<usize> {
     let s = edit(cx);
-    if s.system_integration {
-        s.host.bind(&s.settings.hotkeys, &[0, 1, 2, 3, 4, 5, 6]);
+    bind(s.system_integration, &mut s.host, &s.settings.hotkeys)
+}
+fn bind(enabled: bool, host: &mut Host, keys: &Hotkeys) -> Vec<usize> {
+    if enabled {
+        host.bind(keys, &SLOTS)
+    } else {
+        vec![]
+    }
+}
+fn binding_notice(cx: &mut App, failures: Vec<usize>, success: &str) {
+    if failures.is_empty() {
+        toast::show(cx, t(cx, success));
+    } else {
+        toast::show(
+            cx,
+            lang(cx).pick(
+                "部分全局快捷键不可用，请检查快捷键设置",
+                "Some global shortcuts are unavailable. Check shortcut settings.",
+            ),
+        );
     }
 }
 fn save(cx: &mut App) -> bool {
@@ -396,8 +489,8 @@ fn save(cx: &mut App) -> bool {
     }
     true
 }
-fn apply_settings(cx: &mut App) {
+fn apply_settings(cx: &mut App) -> bool {
     edit(cx).lang = Language::resolve(&state(cx).settings.language);
     kit::apply_theme(cx);
-    save(cx);
+    save(cx)
 }

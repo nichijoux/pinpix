@@ -52,6 +52,9 @@ pub fn foreground(h: HWND) {
 }
 pub fn move_top(h: HWND, r: Rect) -> Result<()> {
     ensure!(!r.empty(), "empty window rectangle");
+    place_top(h, r, SET_WINDOW_POS_FLAGS::default())
+}
+fn place_top(h: HWND, r: Rect, flags: SET_WINDOW_POS_FLAGS) -> Result<()> {
     unsafe {
         SetWindowPos(
             h,
@@ -60,7 +63,7 @@ pub fn move_top(h: HWND, r: Rect) -> Result<()> {
             r.t,
             r.w(),
             r.h(),
-            SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | flags,
         )?;
     }
     Ok(())
@@ -92,15 +95,7 @@ pub fn popup(h: HWND, r: Rect, interactive: bool, exclude: bool) -> Result<()> {
         if exclude && SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE).is_err() {
             log::warn!("capture exclusion unavailable")
         }
-        SetWindowPos(
-            h,
-            Some(HWND_TOPMOST),
-            r.l,
-            r.t,
-            r.w(),
-            r.h(),
-            SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
-        )?;
+        place_top(h, r, SWP_FRAMECHANGED)?;
         // Mixed DPI transitions can change the frame on the first WM_DPICHANGED.
         let actual = client(h)?;
         if actual != r {

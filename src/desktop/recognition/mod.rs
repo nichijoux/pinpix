@@ -4,10 +4,6 @@ mod codes;
 mod manager;
 use super::{kit::*, *};
 pub(super) use codes::{generator, scan};
-use gpui_component::{
-    Root,
-    input::{Textarea, TextareaState},
-};
 pub(super) use manager::Local;
 use pinpix::{
     ocr::{Engine, Service},
@@ -23,66 +19,50 @@ pub(super) fn selected(cx: &App) -> (Service, Engine) {
     )
 }
 fn surface(p: Palette) -> Div {
-    col()
-        .size_full()
-        .p(px(20.))
-        .gap(px(14.))
-        .bg(p.bg)
-        .text_color(p.text)
-        .text_size(px(14.))
+    tool_surface(p).text_size(px(14.))
 }
-fn badge(text: String, p: Palette) -> Div {
-    div()
+fn badge(text: impl Into<SharedString>, p: Palette) -> Div {
+    caption(12., p.accent)
         .px(px(9.))
         .py(px(4.))
         .rounded(px(10.))
         .bg(p.soft)
-        .text_size(px(12.))
-        .text_color(p.accent)
-        .child(text)
+        .child(text.into())
 }
-fn actions(field: &Entity<TextareaState>, labels: [&'static str; 2], p: Palette, cx: &App) -> Div {
-    let mut buttons = row().gap(px(8.));
-    for (i, label) in labels.into_iter().enumerate() {
+fn actions(
+    field: &Entity<TextareaState>,
+    [pin, copy]: [&'static str; 2],
+    p: Palette,
+    cx: &App,
+) -> Div {
+    let enabled = field.read(cx).text().len() > 0;
+    let controls = [(pin, "pin", false), (copy, "copy", true)].map(|(key, icon, copy)| {
         let input = field.clone();
-        let enabled = !field.read(cx).value().is_empty();
-        buttons = buttons.child(
-            labeled_button(
-                label,
-                if i == 0 { "pin" } else { "copy" },
-                t(cx, label),
-                p,
-                i == 1,
-            )
+        labeled_button(key, icon, lang(cx).text(key), p, copy)
             .when(!enabled, |v| v.opacity(0.45))
             .when(enabled, |v| {
                 v.on_click(move |_, _, cx| {
-                    let value = input.read(cx).value();
-                    if !value.is_empty() {
-                        if i == 0 {
-                            pins::open_card(cx, Payload::Text(value.to_string()))
-                        } else {
-                            copy_text(cx, &value)
-                        }
+                    let value = input.read(cx).text().clone();
+                    if value.len() == 0 {
+                        return;
+                    }
+                    if copy {
+                        copy_text(cx, value)
+                    } else {
+                        pins::open_card(cx, Payload::Text(value.into()))
                     }
                 })
-            }),
-        )
-    }
-    buttons
+            })
+    });
+    row().gap(px(8.)).children(controls)
 }
 pub(super) fn ocr(cx: &mut App, img: Arc<RgbaImage>) {
-    let opts = tool_options(
-        cx,
-        format!("PinPix · {}", t(cx, "ocr.win_title")),
-        620.,
-        420.,
-        520.,
-        360.,
-    );
     let (service, kind) = selected(cx);
-    open(opts, cx, move |w, cx| {
-        let view = cx.new(|cx: &mut Context<Results>| {
+    open_tool(
+        lang(cx).text("ocr.win_title"),
+        [620., 420., 520., 360.],
+        cx,
+        move |w, cx: &mut Context<Results>| {
             let thumb = render_image(history::thumbnail(&img, 360, 260));
             let input = cx.new(|cx| TextareaState::new(w, cx));
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
@@ -92,28 +72,20 @@ pub(super) fn ocr(cx: &mut App, img: Arc<RgbaImage>) {
             let job = background(cx, Some(token.clone()), async move {
                 service.recognize(kind, &source, &token)
             });
-            cx.spawn_in(w, async move |weak, cx| {
-                let result = job.await;
-                let _ = cx.update(|w, cx| {
-                    if !cx.has_global::<Desktop>() {
-                        return;
+            let weak = cx.weak_entity();
+            on_window(cx, w.window_handle(), job, move |w, result, cx| {
+                let _ = weak.update(cx, |view, cx| {
+                    view.busy = false;
+                    match result {
+                        Err(e) => view.error = e.to_string(),
+                        Ok(got) if got.text.trim().is_empty() => view.error = t(cx, "ocr.no_text"),
+                        Ok(got) => view
+                            .input
+                            .update(cx, |field, cx| field.set_value(got.text, w, cx)),
                     }
-                    let _ = weak.update(cx, |view, cx| {
-                        view.busy = false;
-                        match result {
-                            Err(e) => view.error = e.to_string(),
-                            Ok(got) if got.text.trim().is_empty() => {
-                                view.error = t(cx, "ocr.no_text")
-                            }
-                            Ok(got) => view
-                                .input
-                                .update(cx, |field, cx| field.set_value(got.text, w, cx)),
-                        }
-                        cx.notify();
-                    });
+                    cx.notify();
                 });
-            })
-            .detach();
+            });
             cx.on_release(|view, cx| {
                 view.stop.cancel();
                 cx.drop_image(view.thumb.clone(), None);
@@ -127,9 +99,8 @@ pub(super) fn ocr(cx: &mut App, img: Arc<RgbaImage>) {
                 busy: true,
                 error: String::new(),
             }
-        });
-        cx.new(|cx| Root::new(view, w, cx))
-    });
+        },
+    );
 }
 struct Results {
     img: Arc<RgbaImage>,
@@ -142,6 +113,7 @@ struct Results {
 impl Render for Results {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let l = lang(cx);
         let right = col()
             .flex_1()
             .h_full()
@@ -170,19 +142,12 @@ impl Render for Results {
                     self.error.clone()
                 })
         } else {
-            right.child(
-                Textarea::new(&self.input)
-                    .aria_label(t(cx, "ocr.heading"))
-                    .h(relative(1.))
-                    .w_full(),
-            )
+            right.child(text_area(&self.input, l.text("ocr.heading")))
         };
         surface(p)
             .child(
-                row()
-                    .justify_between()
-                    .child(tool_heading("scan-text", t(cx, "ocr.heading"), p))
-                    .child(badge(t(cx, "ocr.privacy_badge"), p)),
+                tool_header("scan-text", l.text("ocr.heading"), p)
+                    .child(badge(l.text("ocr.privacy_badge"), p)),
             )
             .child(
                 row()
@@ -197,11 +162,7 @@ impl Render for Results {
                             .overflow_hidden()
                             .p(px(6.))
                             .bg(p.surface)
-                            .child(
-                                img(self.thumb.clone())
-                                    .size_full()
-                                    .object_fit(ObjectFit::Contain),
-                            ),
+                            .child(fitted(self.thumb.clone())),
                     )
                     .child(right),
             )
@@ -212,7 +173,7 @@ impl Render for Results {
                         labeled_button(
                             "translate",
                             "languages",
-                            t(cx, "ov.ai_translate"),
+                            l.text("ov.ai_translate"),
                             p,
                             false,
                         )

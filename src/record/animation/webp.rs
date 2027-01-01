@@ -37,33 +37,18 @@ impl Crop {
 fn changes(last: &RgbaImage, now: &RgbaImage) -> Crop {
     let (w, h) = now.dimensions();
     let (mut left, mut right, mut top, mut bottom) = (w as usize, 0, h as usize, 0);
-    let rows = |f: &RgbaImage| f.as_raw().len() / h as usize;
-    for (y, (a, b)) in last
-        .chunks_exact(rows(last))
-        .zip(now.chunks_exact(rows(now)))
-        .enumerate()
-    {
+    let frame = Crop { x: 0, y: 0, w, h };
+    for (y, (a, b)) in frame.lines(last).zip(frame.lines(now)).enumerate() {
         if a == b {
             continue;
         }
         top = top.min(y);
         bottom = y + 1;
-        if let Some(x) = a[..4 * left]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(b.as_chunks::<4>().0)
-            .position(|(p, q)| p != q)
-        {
+        let pixels = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0);
+        if let Some(x) = pixels.clone().take(left).position(|(p, q)| p != q) {
             left = x;
         }
-        if let Some(x) = a[4 * right..]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(b[4 * right..].as_chunks::<4>().0)
-            .rposition(|(p, q)| p != q)
-        {
+        if let Some(x) = pixels.skip(right).rposition(|(p, q)| p != q) {
             right += x + 1;
         }
     }
@@ -115,11 +100,18 @@ impl Bits<'_> {
 }
 
 fn lossless(buf: &mut Vec<u8>, img: &RgbaImage, r: Crop) {
-    let alpha = r
-        .lines(img)
-        .any(|row| row.as_chunks::<4>().0.iter().any(|p| p[3] != 255));
-    let channels = if alpha { 4 } else { 3 };
-    buf.reserve(r.w as usize * r.h as usize * channels + 128);
+    if r.lines(img).all(crate::canvas::opaque) {
+        literals::<3>(buf, img, r)
+    } else {
+        literals::<4>(buf, img, r)
+    }
+}
+
+fn literals<const N: usize>(buf: &mut Vec<u8>, img: &RgbaImage, r: Crop) {
+    let alpha = N == 4;
+    let stride = r.w as usize * N;
+    let len = stride * r.h as usize;
+    buf.reserve(len + 128);
     let mut bits = Bits {
         buf,
         pending: 0,
@@ -130,7 +122,7 @@ fn lossless(buf: &mut Vec<u8>, img: &RgbaImage, r: Crop) {
     bits.put(r.h - 1, 14);
     bits.put(alpha as u32, 1);
     bits.put(0, 6);
-    for _ in 0..channels {
+    for _ in 0..N {
         bits.literal_code();
     }
     if !alpha {
@@ -138,20 +130,22 @@ fn lossless(buf: &mut Vec<u8>, img: &RgbaImage, r: Crop) {
         bits.put(255, 8);
     }
     bits.put(1, 4);
-    for line in r.lines(img) {
-        for p in line.as_chunks::<4>().0 {
-            // Source images use straight RGBA, VP8L uses G,R,B,A.
-            let pixel = u32::from_le_bytes([
-                p[1].reverse_bits(),
-                p[0].reverse_bits(),
-                p[2].reverse_bits(),
-                if alpha { p[3].reverse_bits() } else { 0 },
-            ]);
-            if alpha {
-                bits.put(pixel, 32)
-            } else {
-                bits.put(pixel, 24)
-            }
+    // Every literal has eight bits. Keep the fixed header offset and
+    // emit a complete GRB(A) pixel at once, carrying only the high bits.
+    let start = bits.buf.len();
+    bits.buf.resize(start + len, 0);
+    let shift = bits.used;
+    for (line, dest) in r.lines(img).zip(bits.buf[start..].chunks_exact_mut(stride)) {
+        for (&[r, g, b, a], out) in line
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dest.as_chunks_mut::<N>().0)
+        {
+            let literal = u32::from_be_bytes([g, r, b, a]).reverse_bits();
+            let packed = ((literal as u64) << shift) | bits.pending;
+            out.copy_from_slice(&packed.to_le_bytes()[..N]);
+            bits.pending = ((literal as u64) >> (8 * N as u32 - shift)) & ((1 << shift) - 1);
         }
     }
     if bits.used > 0 {
@@ -184,12 +178,7 @@ pub(super) fn write(c: &Clip, out: &mut Stream) -> Result<()> {
     let mut last = RgbaImage::new(0, 0);
     let mut reader = Reader::default();
     if c.len() == 1 {
-        if let Some(img) = c.borrowed(0) {
-            out.put(&still(img)?)?;
-            return Ok(());
-        }
-        reader.read(c, 0, &mut current)?;
-        out.put(&still(&current)?)?;
+        out.put(&still(reader.pixels(c, 0, &mut current)?)?)?;
         return Ok(());
     }
     let mut header = [0; 44];
@@ -204,30 +193,21 @@ pub(super) fn write(c: &Clip, out: &mut Stream) -> Result<()> {
     out.put(&header)?;
     let fps = if c.fps() == 0 { 12 } else { c.fps() };
     let mut encoded = Vec::new();
-    let mut original = None;
     for i in 0..c.len() {
-        let rect = if c.repeated(i) {
-            Crop::DOT
-        } else if let Some(pixels) = c.borrowed(i) {
-            ensure!(
-                pixels.dimensions() == c.dimensions(),
-                "record: invalid frame {i}"
-            );
-            let rect = original.map_or(canvas, |prev| changes(prev, pixels));
-            original = Some(pixels);
-            rect
+        let (pixels, rect) = if c.repeated(i) {
+            (c.borrowed(i).unwrap_or(&current), Crop::DOT)
         } else {
-            reader.read(c, i, &mut current)?;
+            std::mem::swap(&mut last, &mut current);
+            let pixels = reader.pixels(c, i, &mut current)?;
             let rect = if i == 0 {
                 canvas
             } else {
-                changes(&last, &current)
+                changes(c.borrowed(i - 1).unwrap_or(&last), pixels)
             };
-            std::mem::swap(&mut last, &mut current);
-            rect
+            (pixels, rect)
         };
         encoded.clear();
-        lossless(&mut encoded, original.unwrap_or(&last), rect);
+        lossless(&mut encoded, pixels, rect);
         let len = encoded.len() as u32;
         let size = 24 + len + (len & 1);
         ensure!(

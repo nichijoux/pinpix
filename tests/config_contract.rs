@@ -47,16 +47,71 @@ fn unknown_fields_empty_bindings_and_legacy_path_lexical_relocation() {
 }
 
 #[test]
+fn labels_skip_taken_suffixes_and_preserve_nested_names() {
+    let mut s = Settings::defaults(Default::default());
+    let names = ["Work", "Work (2)", " Work ", "Work (2)", "Work (4)", "Work"];
+    s.ai_profiles = names
+        .into_iter()
+        .map(|name| pinpix::settings::Profile {
+            name: name.into(),
+            ..Default::default()
+        })
+        .collect();
+    assert_eq!(
+        s.labels(),
+        [
+            "Work",
+            "Work (2)",
+            "Work (3)",
+            "Work (2) (2)",
+            "Work (4)",
+            "Work (5)"
+        ]
+    );
+    s.ai_profiles = vec![s.ai_profiles[0].clone(); 1024];
+    let labels = s.labels();
+    assert_eq!(labels.last().unwrap(), "Work (1024)");
+    assert_eq!(
+        labels
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        1024
+    );
+}
+
+#[test]
+fn imports_keep_profile_ids_unique_and_stable() {
+    let mut s = load(json!({
+        "active_ai_profile_id":"ai-1",
+        "ai_profiles":[{},{"id":"ai-1","model":"first"},{"id":"ai-1","model":"second"},{"id":"ai-5"}]
+    }));
+    assert_eq!(s.ai.model, "first");
+    let ids: Vec<_> = s.ai_profiles.iter().map(|p| p.id.clone()).collect();
+    assert_eq!(
+        ids.iter().collect::<std::collections::HashSet<_>>().len(),
+        4
+    );
+    s.active_ai_profile_id = ids[2].clone();
+    s.repair();
+    assert_eq!(s.ai.model, "second");
+    assert!(s.ai_profiles.iter().map(|p| &p.id).eq(&ids));
+}
+
+#[test]
 fn bad_document_fully_resets_while_synced_profiles_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("settings.json");
     let defaults = serde_json::to_value(Settings::defaults("captures".into())).unwrap();
     for data in [
+        "null",
+        "[]",
         r#"{"language":"en","#,
         r#"{"target_lang":"English","record_fps":"bad"}"#,
         r#"{"theme":"dark","ai_profiles":[{"id":false}]}"#,
     ] {
         fs::write(&p, data).unwrap();
+        assert!(Settings::try_load(&p, dir.path(), None).is_err(), "{data}");
         assert_eq!(
             serde_json::to_value(Settings::load(&p, "captures".into(), None)).unwrap(),
             defaults

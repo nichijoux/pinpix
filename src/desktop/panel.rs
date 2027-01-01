@@ -153,20 +153,23 @@ pub(super) fn refresh_home(cx: &mut App) {
     }
 }
 
-pub(super) fn save_placement(cx: &mut App) {
-    if let Some(h) = state(cx).panel {
-        let _ = h.update(cx, |root, w, cx| {
-            let Ok(root) = root.downcast::<Root>() else {
-                return;
-            };
-            let Ok(panel) = root.read(cx).view().clone().downcast::<Panel>() else {
-                return;
-            };
-            let mut pos = panel.read(cx).placement;
-            pos.record(w);
-            pos.save(cx);
+fn with_panel(cx: &mut App, action: impl FnOnce(Entity<Panel>, &mut Window, &mut App)) {
+    if let Some(handle) = state(cx).panel {
+        let _ = handle.update(cx, |root, w, cx| {
+            if let Ok(root) = root.downcast::<Root>()
+                && let Ok(panel) = root.read(cx).view().clone().downcast::<Panel>()
+            {
+                action(panel, w, cx);
+            }
         });
     }
+}
+pub(super) fn save_placement(cx: &mut App) {
+    with_panel(cx, |panel, w, cx| {
+        let mut pos = panel.read(cx).placement;
+        pos.record(w);
+        pos.save(cx);
+    });
 }
 pub(super) fn show(cx: &mut App, tab: usize) {
     edit(cx).tab = tab;
@@ -194,69 +197,69 @@ pub(super) fn show(cx: &mut App, tab: usize) {
         app_id: Some(pinpix::ID.into()),
         ..Default::default()
     };
-    open(opts, cx, move |w, cx| {
-        edit(cx).opening = false;
-        edit(cx).panel = Some(w.window_handle());
-        w.set_window_title("PinPix");
-        if let Some(r) = target {
-            use windows::Win32::UI::WindowsAndMessaging::*;
-            unsafe {
-                let _ = SetWindowPos(win::hwnd(w), None, r.l, r.t, r.w(), r.h(), SWP_NOZORDER);
+    open_or_else(
+        opts,
+        cx,
+        |cx| edit(cx).opening = false,
+        move |w, cx| {
+            edit(cx).opening = false;
+            edit(cx).panel = Some(w.window_handle());
+            w.set_window_title("PinPix");
+            if let Some(r) = target {
+                use windows::Win32::UI::WindowsAndMessaging::*;
+                unsafe {
+                    let _ = SetWindowPos(win::hwnd(w), None, r.l, r.t, r.w(), r.h(), SWP_NOZORDER);
+                }
             }
-        }
-        let panel = cx.new(|cx| {
-            cx.observe_global_in::<Desktop>(w, |this: &mut Panel, w, cx| {
-                if cx.has_global::<Desktop>() && state(cx).tab != this.tab {
-                    this.drag.cancel();
-                    this.stop_recording(cx);
-                    this.tab = state(cx).tab;
-                    this.mount_inputs(this.tab, w, cx);
-                    cx.notify();
-                    sync_targets(w, cx)
-                }
-            })
-            .detach();
-            cx.observe_window_bounds(w, |this: &mut Panel, w, _| this.placement.record(w))
+            let panel = cx.new(|cx| {
+                cx.observe_global_in::<Desktop>(w, |this: &mut Panel, w, cx| {
+                    if cx.has_global::<Desktop>() && state(cx).tab != this.tab {
+                        this.switch_to(state(cx).tab, w, cx);
+                    }
+                })
                 .detach();
-            cx.on_release(|this: &mut Panel, cx| {
-                for (_, image) in this.thumbs.drain() {
-                    cx.drop_image(image, None);
-                }
-                if cx.has_global::<Desktop>() {
-                    this.placement.save(cx);
-                    this.stop_recording(cx);
-                }
-            })
-            .detach();
-            cx.observe_window_appearance(w, |_, _, cx| refresh_appearance(cx))
+                cx.observe_window_bounds(w, |this: &mut Panel, w, _| this.placement.record(w))
+                    .detach();
+                cx.on_release(|this: &mut Panel, cx| {
+                    for (_, image) in this.thumbs.drain() {
+                        cx.drop_image(image, None);
+                    }
+                    if cx.has_global::<Desktop>() {
+                        this.placement.save(cx);
+                        this.stop_recording(cx);
+                    }
+                })
                 .detach();
-            let mut placement = saved;
-            placement.record(w);
-            Panel {
-                placement,
-                motion: PageMotion::default(),
-                command_faces: home::Commands::default(),
-                home_list: ListState::new(0, ListAlignment::Top, px(0.)),
-                thumbs: HashMap::new(),
-                drag: home::Drag::default(),
-                inputs: HashMap::new(),
-                provider_picker: None,
-                model_picker: None,
-                input_profile: String::new(),
-                input_language: lang(cx),
-                tab: state(cx).tab,
-                recorder: None,
-                focus: cx.focus_handle(),
+                cx.observe_window_appearance(w, |_, _, cx| refresh_appearance(cx))
+                    .detach();
+                let mut placement = saved;
+                placement.record(w);
+                Panel {
+                    placement,
+                    motion: PageMotion::default(),
+                    command_faces: home::Commands::default(),
+                    home_list: ListState::new(0, ListAlignment::Top, px(0.)),
+                    thumbs: HashMap::new(),
+                    drag: home::Drag::default(),
+                    inputs: HashMap::new(),
+                    provider_picker: Default::default(),
+                    model_picker: Default::default(),
+                    input_profile: String::new(),
+                    input_language: lang(cx),
+                    tab: state(cx).tab,
+                    recorder: None,
+                    focus: cx.focus_handle(),
+                }
+            });
+            if saved.full_screen {
+                w.toggle_fullscreen();
+            } else if saved.maximized {
+                w.zoom_window();
             }
-        });
-        if saved.full_screen {
-            w.toggle_fullscreen();
-        } else if saved.maximized {
-            w.zoom_window();
-        }
-        win::foreground(win::hwnd(w));
-        cx.new(|cx| Root::new(panel, w, cx))
-    })
+            win::foreground(win::hwnd(w));
+            cx.new(|cx| Root::new(panel, w, cx))
+        },
+    )
 }
 
 struct Panel {
@@ -266,8 +269,8 @@ struct Panel {
     drag: home::Drag,
     placement: Placement,
     inputs: HashMap<&'static str, Entity<InputState>>,
-    provider_picker: Option<preferences::Picker>,
-    model_picker: Option<preferences::Picker>,
+    provider_picker: preferences::Picker,
+    model_picker: preferences::Picker,
     input_profile: String,
     input_language: Language,
     tab: usize,
@@ -292,13 +295,7 @@ impl PageMotion {
         if let Some(prev) = self.previous.replace(tab)
             && prev != tab
         {
-            self.direction = if reduced {
-                0
-            } else if tab > prev {
-                1
-            } else {
-                -1
-            };
+            self.direction = if tab > prev { 1 } else { -1 };
         }
         if reduced {
             self.direction = 0;
@@ -342,14 +339,24 @@ impl PageMotion {
             .into_any()
     }
 }
+impl Panel {
+    fn switch_to(&mut self, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.drag.cancel();
+        self.stop_recording(cx);
+        self.tab = tab;
+        self.mount_inputs(tab, w, cx);
+        cx.notify();
+        sync_targets(w, cx);
+    }
+}
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let active = state(cx).tab;
         self.motion.update(active, cx.reduce_motion());
         if self.tab != active {
-            self.provider_picker = None;
-            self.model_picker = None;
+            self.provider_picker = Default::default();
+            self.model_picker = Default::default();
             self.drag.cancel();
             self.stop_recording(cx);
             self.tab = active;
@@ -370,13 +377,7 @@ impl Render for Panel {
                     .px(px(4.))
                     .mb(px(14.))
                     .h(px(32.))
-                    .on_mouse_down(MouseButton::Left, |e, w, _| {
-                        if e.click_count == 2 {
-                            w.titlebar_double_click()
-                        } else {
-                            win::drag(win::hwnd(w))
-                        }
-                    })
+                    .on_mouse_down(MouseButton::Left, titlebar_press)
                     .child(brand(p, 28., 16.))
                     .child(
                         col()
@@ -388,25 +389,17 @@ impl Render for Panel {
                                     .child("PinPix"),
                             )
                             .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .font_family("Cascadia Mono")
+                                mono(10., p.muted)
                                     .line_height(px(14.))
-                                    .text_color(p.muted)
                                     .child(l.format("app.version_prefix", &[&pinpix::VERSION])),
                             ),
                     ),
             );
         for (i, (key, symbol)) in PAGES.into_iter().enumerate() {
             let fg = if active == i { p.text } else { p.sub };
-            let label = t(cx, key);
+            let label = l.text(key);
             sidebar = sidebar.child(
-                row()
-                    .id(("page", i))
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .cursor_pointer()
-                    .tab_stop(true)
+                button_row(("page", i), label)
                     .gap(px(10.))
                     .h(px(36.))
                     .px(px(12.))
@@ -425,13 +418,8 @@ impl Render for Panel {
                     ))
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.drag.cancel();
-                        this.stop_recording(cx);
-                        this.tab = i;
                         edit(cx).tab = i;
-                        this.mount_inputs(i, window, cx);
-                        cx.notify();
-                        sync_targets(window, cx);
+                        this.switch_to(i, window, cx);
                     })),
             );
         }
@@ -444,12 +432,7 @@ impl Render for Panel {
             },
         );
         let sidebar = sidebar.child(div().flex_1()).child(
-            row()
-                .id("theme")
-                .role(Role::Button)
-                .aria_label(theme_label.clone())
-                .tab_stop(true)
-                .cursor_pointer()
+            button_row("theme", theme_label.clone())
                 .rounded_full()
                 .bg(p.surface)
                 .gap(px(9.))
@@ -462,7 +445,7 @@ impl Render for Panel {
                 .child(theme_label)
                 .on_click(move |_, _, cx| {
                     edit(cx).settings.theme = if p.dark { "light" } else { "dark" }.into();
-                    apply_settings(cx)
+                    apply_settings(cx);
                 }),
         );
         let title = row()
@@ -473,16 +456,13 @@ impl Render for Panel {
             .w_full()
             .justify_end()
             .flex_shrink_0()
-            .child(div().flex_1().h(px(18.)).self_start().on_mouse_down(
-                MouseButton::Left,
-                |e, w, _| {
-                    if e.click_count == 2 {
-                        w.titlebar_double_click()
-                    } else {
-                        win::drag(win::hwnd(w))
-                    }
-                },
-            ))
+            .child(
+                div()
+                    .flex_1()
+                    .h(px(18.))
+                    .self_start()
+                    .on_mouse_down(MouseButton::Left, titlebar_press),
+            )
             .child(
                 icon_button("min", "minus", l.pick("最小化", "Minimize"), p, false)
                     .on_click(|_, w, _| w.minimize_window()),
@@ -553,6 +533,14 @@ impl Render for Panel {
     }
 }
 
+fn titlebar_press(e: &MouseDownEvent, w: &mut Window, _: &mut App) {
+    if e.click_count == 2 {
+        w.titlebar_double_click()
+    } else {
+        win::drag(win::hwnd(w))
+    }
+}
+
 fn heading(tab: usize, cx: &App) -> Div {
     div()
         .flex_1()
@@ -560,13 +548,7 @@ fn heading(tab: usize, cx: &App) -> Div {
         .line_height(px(27.))
         .text_size(px(20.))
         .font_weight(FontWeight::SEMIBOLD)
-        .on_mouse_down(MouseButton::Left, |e, w, _| {
-            if e.click_count == 2 {
-                w.titlebar_double_click()
-            } else {
-                win::drag(win::hwnd(w))
-            }
-        })
+        .on_mouse_down(MouseButton::Left, titlebar_press)
         .child(t(
             cx,
             match tab {
@@ -591,18 +573,13 @@ fn hide_then(cx: &mut App, action: impl FnOnce(&mut App) + 'static) {
 }
 
 pub(super) fn launch(i: usize, cx: &mut App) {
-    match i {
-        1 => pins::clipboard_pin(cx),
-        2 => pins::restore(cx),
-        _ => {
-            hide_then(cx, move |cx| match i {
-                0 => overlay::start(cx),
-                3 => scroll::select(cx),
-                4 => recording::select(cx),
-                5 => fullscreen(cx),
-                _ => overlay::countdown(cx),
-            });
-        }
+    let Some(&(_, _, action)) = SHORTCUTS.get(i) else {
+        return;
+    };
+    if matches!(i, 1 | 2) {
+        action(cx)
+    } else {
+        hide_then(cx, action)
     }
 }
 

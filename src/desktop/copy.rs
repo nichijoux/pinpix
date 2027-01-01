@@ -31,11 +31,9 @@ impl Delivery {
             }
         }
         if let Some((copy, stamp)) = self.record {
-            cx.update(|cx| {
-                if cx.has_global::<Desktop>() {
-                    copy.record_delivery(&mut edit(cx).history, Some(stamp));
-                    panel::refresh_home(cx);
-                }
+            update_live(cx, |cx| {
+                copy.record_delivery(&mut edit(cx).history, Some(stamp));
+                panel::refresh_home(cx);
             });
         }
         Ok(())
@@ -54,14 +52,12 @@ fn write(
             Ok(copy) => copy.publish(cx).await,
             Err(e) => Err(e),
         };
-        cx.update(|cx| {
-            if cx.has_global::<Desktop>() {
-                let message = match result {
-                    Ok(()) => message,
-                    Err(e) => lang(cx).format("toast.copy_failed", &[&e]),
-                };
-                toast::show(cx, message);
-            }
+        update_live(cx, |cx| {
+            let message = match result {
+                Ok(()) => message,
+                Err(e) => lang(cx).format("toast.copy_failed", &[&e]),
+            };
+            toast::show(cx, message);
         });
     });
 }
@@ -91,24 +87,52 @@ pub(super) fn render(
 
 pub(super) fn entry(cx: &mut App, entry: &history::Entry) {
     let entry = entry.clone();
+    encoded(cx, move || Ok((Arc::new(entry.decode()?), entry.png)));
+}
+
+/// A matching PNG can go straight to the clipboard. Its RGBA pixels
+/// still supply CF_DIB for applications without PNG support.
+pub(super) fn snapshot(
+    cx: &mut App,
+    png: Option<history::Png>,
+    pixels: impl FnOnce() -> Arc<RgbaImage> + Send + 'static,
+) {
+    if let Some(png) = png {
+        encoded(cx, move || Ok((pixels(), png)));
+    } else {
+        render(cx, None, pixels);
+    }
+}
+fn encoded(
+    cx: &mut App,
+    load: impl FnOnce() -> image::ImageResult<(Arc<RgbaImage>, history::Png)> + Send + 'static,
+) {
     write(cx, t(cx, "toast.copied"), move |native| {
-        let image = entry.decode()?;
+        let (image, png) = load()?;
         let data = native
-            .then(|| PreparedWrite::image(&image, &entry.png))
+            .then(|| PreparedWrite::image(&image, &png))
             .transpose()?;
         Ok(Delivery { data, record: None })
     });
 }
 
-pub(super) fn copy_text(cx: &mut App, text: &str) {
+pub(super) fn copy_text(cx: &mut App, text: impl Into<String> + Send + 'static) {
     copy_with_message(cx, text, t(cx, "toast.copied_text"))
 }
 pub(super) fn copy_color(cx: &mut App, value: &str) {
-    copy_with_message(cx, value, lang(cx).format("toast.copied_color", &[&value]))
+    copy_with_message(
+        cx,
+        value.to_owned(),
+        lang(cx).format("toast.copied_color", &[&value]),
+    )
 }
-pub(super) fn copy_with_message(cx: &mut App, text: &str, message: String) {
-    let text = text.to_owned();
+pub(super) fn copy_with_message(
+    cx: &mut App,
+    text: impl Into<String> + Send + 'static,
+    message: String,
+) {
     write(cx, message, move |native| {
+        let text = text.into();
         let data = native.then(|| PreparedWrite::text(&text)).transpose()?;
         Ok(Delivery { data, record: None })
     });

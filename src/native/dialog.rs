@@ -64,20 +64,16 @@ impl Dialog {
     }
     pub fn open(title: String, directory: PathBuf, ext: &str) -> Self {
         Self {
-            title,
-            directory,
-            filename: String::new(),
-            extension: ext.into(),
             kind: Kind::Open,
+            extension: ext.into(),
+            ..Self::folder(title, directory)
         }
     }
     pub fn save(title: String, directory: PathBuf, filename: String, ext: &str) -> Self {
         Self {
-            title,
-            directory,
-            filename,
-            extension: ext.into(),
             kind: Kind::Save,
+            filename,
+            ..Self::open(title, directory, ext)
         }
     }
     pub fn show(self, owner: HWND) -> async_channel::Receiver<Result<Option<PathBuf>>> {
@@ -92,12 +88,16 @@ impl Dialog {
         let owner = owner.0 as usize;
         let cancel = Cancel::default();
         let lease = jobs.start(cancel.clone());
-        let _ = std::thread::Builder::new()
+        let failed = tx.clone();
+        if let Err(e) = std::thread::Builder::new()
             .name("file-picker".into())
             .spawn(move || {
                 let _lease = lease;
                 let _ = tx.send_blocking(self.choose(HWND(owner as _), cancel));
-            });
+            })
+        {
+            let _ = failed.try_send(Err(e.into()));
+        }
         rx
     }
     // Keep the filter strings alive until the picker is released. Dialogs
@@ -122,6 +122,11 @@ impl Dialog {
                     | FOS_PATHMUSTEXIST,
             )?;
             dialog.SetTitle(&HSTRING::from(&self.title))?;
+            // A configured save folder may be remote. Keep creation and
+            // shell lookup together on the dialog thread.
+            if matches!(self.kind, Kind::Save) && !self.directory.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(&self.directory);
+            }
             if self.directory.is_dir() {
                 let folder: IShellItem =
                     SHCreateItemFromParsingName(&HSTRING::from(self.directory.as_path()), None)?;
@@ -146,17 +151,8 @@ impl Dialog {
         if cancel.stopped() {
             return Ok(None);
         }
-        struct Sta;
-        impl Drop for Sta {
-            fn drop(&mut self) {
-                unsafe {
-                    CoUninitialize();
-                }
-            }
-        }
+        let _sta = super::apartment(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)?;
         unsafe {
-            CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
-            let _sta = Sta;
             let (dialog, _filter, _description) = self.prepare()?;
             ensure!(IsWindow(Some(owner)).as_bool(), "dialog owner closed");
             if cancel.stopped() {

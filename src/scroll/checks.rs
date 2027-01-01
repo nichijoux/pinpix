@@ -71,6 +71,7 @@ fn controls_and_reset() {
     assert!(s.preview.is_some());
     let s = send(Command::Axis);
     assert_eq!(s.direction, Direction::Horizontal);
+    assert_eq!((s.top, s.bottom), (0, 0));
     assert!(s.preview.is_none());
     assert_eq!(s.size, (0, 0));
     assert_eq!(send(Command::Axis).direction, Direction::Vertical);
@@ -81,6 +82,21 @@ fn controls_and_reset() {
     assert!(metrics.closed.load(SeqCst));
     assert_eq!(metrics.reads.load(SeqCst), 1);
     assert_eq!(metrics.wheels.load(SeqCst), 0);
+}
+#[test]
+fn auto_restart_after_stalling_gets_a_fresh_retry_budget() {
+    let mut state = State::new(true);
+    let mut src = Fixture(Arc::default());
+    assert!(state.sample(&mut src, true));
+    for _ in 0..2 {
+        state.command(Command::Auto);
+        for _ in 0..10 {
+            assert!(!state.sample(&mut src, false));
+            assert!(state.status.auto);
+        }
+        assert!(state.sample(&mut src, false));
+        assert!(!state.status.auto);
+    }
 }
 #[test]
 fn cancel_interrupts_wheel_wait_and_escape_closes() {
