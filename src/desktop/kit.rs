@@ -152,7 +152,10 @@ pub(super) fn icon_path(name: &str) -> SharedString {
             let path = format!("icons/{name}.svg");
             #[cfg(all(test, feature = "render-test"))]
             assert!(
-                gpui_kit_assets::AllAssets::get(&path).is_some(),
+                matches!(
+                    gpui::AssetSource::load(&super::icons::Assets, &path),
+                    Ok(Some(_))
+                ),
                 "missing action icon {path}"
             );
             path

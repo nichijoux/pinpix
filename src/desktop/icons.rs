@@ -2,16 +2,35 @@
 use gpui::{AssetSource, SharedString};
 use std::borrow::Cow;
 
+gpui_kit_assets::icon_assets!(
+    ExtraIcons,
+    [
+        Contrast,
+        Droplets,
+        FlipHorizontal2,
+        LayoutGrid,
+        Minimize2,
+        Power,
+        Server,
+        TextAlignStart,
+    ]
+);
+
 pub(super) struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         if let Some(svg) = path.strip_prefix("pinpix/").and_then(art) {
             return Ok(Some(Cow::Borrowed(svg)));
         }
-        gpui_kit_assets::AllAssets.load(path)
+        if let Some(svg) = ExtraIcons.load(path)? {
+            return Ok(Some(svg));
+        }
+        gpui_kit_assets::Assets.load(path)
     }
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
-        gpui_kit_assets::AllAssets.list(path)
+        let mut names = gpui_kit_assets::Assets.list(path)?;
+        names.extend(ExtraIcons.list(path)?);
+        Ok(names)
     }
 }
 
